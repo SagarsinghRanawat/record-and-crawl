@@ -1,0 +1,33 @@
+{
+  "name": "webcrawler",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "spikes/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b && tsc -p tsconfig.tests.json",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "license-check": "node scripts/license-check.mjs",
+    "image-check": "node scripts/check-playwright-image.mjs",
+    "check": "npm run lint && npm run typecheck && npm test && npm run license-check && npm run image-check"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "tsx": "^4.23.15",
+    "typescript": "~6.0",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "playwright": "1.65.2"
+  }
+}

@@ -1,0 +1,213 @@
+{
+  "title": "Filings list (recorded in Chrome DevTools)",
+  "timeout": 10000,
+  "selectorAttribute": "data-testid",
+  "steps": [
+    {
+      "type": "customStep",
+      "name": "webcrawler.flow",
+      "parameters": {
+        "flowFormat": "webcrawler.flow/v0",
+        "flowId": "example-filings",
+        "version": 1
+      }
+    },
+    {
+      "type": "setViewport",
+      "width": 1280,
+      "height": 800,
+      "deviceScaleFactor": 1,
+      "isMobile": false,
+      "hasTouch": false,
+      "isLandscape": false
+    },
+    {
+      "type": "navigate",
+      "assertedEvents": [
+        {
+          "type": "navigation",
+          "url": "https://example.test/markets",
+          "title": "Markets"
+        }
+      ],
+      "url": "https://example.test/markets"
+    },
+    {
+      "type": "waitForElement",
+      "selectors": [
+        [
+          "aria/Company filings"
+        ],
+        [
+          "[data-testid=filings-tile]"
+        ]
+      ]
+    },
+    {
+      "type": "click",
+      "target": "main",
+      "selectors": [
+        [
+          "aria/Company filings"
+        ],
+        [
+          "[data-testid=filings-tile]"
+        ],
+        [
+          "xpath///*[@data-testid=\"filings-tile\"]"
+        ],
+        [
+          "text/Company filings"
+        ]
+      ],
+      "offsetX": 20,
+      "offsetY": 12
+    },
+    {
+      "type": "waitForElement",
+      "selectors": [
+        [
+          "ul.filings-list > li"
+        ]
+      ],
+      "operator": ">=",
+      "count": 1
+    },
+    {
+      "type": "customStep",
+      "name": "webcrawler.paginate",
+      "parameters": {
+        "type": "paginate",
+        "id": "pages",
+        "strategy": "nextButton",
+        "selectors": [
+          [
+            "aria/Next page"
+          ],
+          [
+            "a.next"
+          ]
+        ],
+        "maxPages": 50,
+        "steps": [
+          {
+            "type": "customStep",
+            "name": "webcrawler.forEach",
+            "parameters": {
+              "type": "forEach",
+              "id": "each-filing",
+              "itemSelectors": [
+                [
+                  "ul.filings-list > li"
+                ]
+              ],
+              "as": "item",
+              "steps": [
+                {
+                  "type": "customStep",
+                  "name": "webcrawler.extract",
+                  "parameters": {
+                    "type": "extract",
+                    "scope": "item",
+                    "fields": [
+                      {
+                        "field": "title",
+                        "selectors": [
+                          [
+                            "a.title"
+                          ],
+                          [
+                            "text/"
+                          ]
+                        ]
+                      },
+                      {
+                        "field": "filing_date",
+                        "selectors": [
+                          [
+                            "time"
+                          ]
+                        ],
+                        "attribute": "datetime"
+                      },
+                      {
+                        "field": "extra_info.category",
+                        "selectors": [
+                          [
+                            ".badge"
+                          ]
+                        ]
+                      },
+                      {
+                        "field": "document_url",
+                        "selectors": [
+                          [
+                            "a[href$='.pdf']"
+                          ]
+                        ],
+                        "attribute": "href"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "customStep",
+                  "name": "webcrawler.download",
+                  "parameters": {
+                    "type": "download",
+                    "urlFrom": "item.document_url",
+                    "field": "document_url",
+                    "mode": "http"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "customStep",
+      "name": "webcrawler.httpRequest",
+      "parameters": {
+        "type": "httpRequest",
+        "id": "api",
+        "mode": "http",
+        "method": "GET",
+        "url": "https://example.test/api/filings?page={page}",
+        "itemsPath": "$.data[*]",
+        "mapping": {
+          "title": "$.name",
+          "filing_date": "$.date",
+          "document_url": "$.file.url"
+        },
+        "pagination": {
+          "param": "page",
+          "start": 1,
+          "step": 1,
+          "stopWhenEmpty": true
+        }
+      }
+    },
+    {
+      "type": "customStep",
+      "name": "webcrawler.meta",
+      "parameters": {
+        "byIndex": {
+          "3": {
+            "fingerprint": {
+              "tag": "a",
+              "text": "Company filings",
+              "attributes": {
+                "data-testid": "filings-tile"
+              },
+              "nearLabel": "Markets"
+            },
+            "mode": "browser",
+            "id": "open-filings"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "@webcrawler/spike-recorder-format",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@puppeteer/replay": "^4.0.2"
+  }
+}

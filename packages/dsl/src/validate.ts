@@ -1,0 +1,179 @@
+/**
+ * Flow validation = structural (zod) + semantic checks that span steps and sections.
+ * Every issue carries a JSON-Pointer-like path so an LLM repair or a human can find it.
+ */
+import { z } from "zod";
+import {
+  API_STRATEGY_STEP_TYPES,
+  BROWSER_ONLY_PAGINATION,
+  BROWSER_ONLY_STEP_TYPES,
+  REQUIRED_TARGET_FIELDS,
+} from "./constants.js";
+import { Flow, type FlowStep } from "./schema.js";
+
+export interface Issue {
+  /** JSON Pointer into the flow document, e.g. `/strategies/0/steps/3/selectors`. */
+  path: string;
+  message: string;
+  /** `schema` = shape/type error; `semantic` = cross-reference or rule error. */
+  kind: "schema" | "semantic";
+}
+
+export type ValidationResult = { ok: true; flow: Flow } | { ok: false; issues: Issue[] };
+
+function pointer(path: readonly PropertyKey[]): string {
+  return path.length ? "/" + path.map((p) => String(p).replace(/~/g, "~0").replace(/\//g, "~1")).join("/") : "";
+}
+
+/** Structural parse only (defaults applied). */
+export function parseFlow(input: unknown): ValidationResult {
+  const result = Flow.safeParse(input);
+  if (result.success) return { ok: true, flow: result.data };
+  return {
+    ok: false,
+    issues: result.error.issues.map((i) => ({ path: pointer(i.path), message: i.message, kind: "schema" as const })),
+  };
+}
+
+const TEMPLATE = /\{\{\s*([a-zA-Z_][\w]*)(?:\.[\w.]+)?\s*\}\}/g;
+const BUILTIN_VARS = new Set(["page", "offset", "cursor", "record"]);
+
+/** Semantic checks on an already-parsed flow. */
+export function checkFlow(flow: Flow): Issue[] {
+  const issues: Issue[] = [];
+  const add = (path: string, message: string) => issues.push({ path, message, kind: "semantic" });
+
+  const declared = new Map(flow.target.fields.map((f) => [f.name, f]));
+  const constants = new Set(Object.keys(flow.constants ?? {}));
+
+  // Target section.
+  const seenFields = new Set<string>();
+  flow.target.fields.forEach((f, i) => {
+    if (seenFields.has(f.name)) add(`/target/fields/${i}/name`, `field "${f.name}" is declared twice`);
+    seenFields.add(f.name);
+    if (f.pattern !== undefined) {
+      try {
+        new RegExp(f.pattern);
+      } catch {
+        add(`/target/fields/${i}/pattern`, "pattern is not a valid regular expression");
+      }
+    }
+  });
+  for (const req of REQUIRED_TARGET_FIELDS) {
+    const f = declared.get(req);
+    if (!f) add("/target/fields", `required root field "${req}" must be declared`);
+    else if (!f.required) add(`/target/fields/${flow.target.fields.indexOf(f)}/required`, `"${req}" must be required`);
+  }
+  if (!declared.has(flow.target.dedupeKey)) add("/target/dedupeKey", `dedupeKey "${flow.target.dedupeKey}" is not a declared field`);
+  for (const key of constants) {
+    if (!declared.has(key)) add(`/constants/${key}`, `constant "${key}" is not a declared field`);
+  }
+
+  // Strategies.
+  const stepIds = new Map<string, string>();
+  const strategyIds = new Set<string>();
+
+  flow.strategies.forEach((strategy, si) => {
+    const sPath = `/strategies/${si}`;
+    if (strategyIds.has(strategy.id)) add(`${sPath}/id`, `strategy id "${strategy.id}" is used twice`);
+    strategyIds.add(strategy.id);
+
+    const produced = new Set<string>(constants);
+
+    const walk = (steps: FlowStep[], path: string, scopes: string[], inheritedMode: "browser" | "http" | undefined) => {
+      steps.forEach((step, i) => {
+        const p = `${path}/${i}`;
+        const prev = stepIds.get(step.id);
+        if (prev) add(`${p}/id`, `step id "${step.id}" is also used at ${prev}`);
+        else stepIds.set(step.id, p);
+
+        const mode = step.mode ?? inheritedMode;
+        if (mode === "http" && (BROWSER_ONLY_STEP_TYPES as readonly string[]).includes(step.type)) {
+          add(`${p}/mode`, `"${step.type}" needs a browser and cannot run in http mode`);
+        }
+        if (strategy.kind === "api" && !(API_STRATEGY_STEP_TYPES as readonly string[]).includes(step.type)) {
+          add(`${p}/type`, `"${step.type}" is not allowed in an api strategy (only ${API_STRATEGY_STEP_TYPES.join(", ")})`);
+        }
+
+        for (const [k, v] of Object.entries(step)) {
+          if (typeof v !== "string") continue;
+          for (const m of v.matchAll(TEMPLATE)) {
+            const name = m[1]!;
+            if (!BUILTIN_VARS.has(name) && !scopes.includes(name)) add(`${p}/${k}`, `template variable "{{${name}}}" is not in scope`);
+          }
+        }
+
+        switch (step.type) {
+          case "extract":
+            if (step.scope !== undefined && !scopes.includes(step.scope)) {
+              add(`${p}/scope`, `scope "${step.scope}" is not an enclosing forEach variable`);
+            }
+            step.fields.forEach((f, fi) => {
+              if (!declared.has(f.field)) add(`${p}/fields/${fi}/field`, `field "${f.field}" is not declared in target.fields`);
+              if (f.selectors === undefined && step.scope === undefined) {
+                add(`${p}/fields/${fi}/selectors`, "selectors are required when extracting outside a forEach scope");
+              }
+              if (f.regex !== undefined) {
+                try {
+                  new RegExp(f.regex);
+                } catch {
+                  add(`${p}/fields/${fi}/regex`, "regex is not a valid regular expression");
+                }
+              }
+              produced.add(f.field);
+            });
+            break;
+          case "download": {
+            const f = declared.get(step.field);
+            if (!f) add(`${p}/field`, `field "${step.field}" is not declared in target.fields`);
+            else if (f.type !== "url") add(`${p}/field`, `download field "${step.field}" must have type "url"`);
+            if (!produced.has(step.field)) add(`${p}/field`, `"${step.field}" is downloaded before any step produces it`);
+            break;
+          }
+          case "httpRequest":
+            for (const field of Object.keys(step.mapping)) {
+              if (!declared.has(field)) add(`${p}/mapping/${field}`, `field "${field}" is not declared in target.fields`);
+              produced.add(field);
+            }
+            break;
+          case "paginate":
+            if (step.strategy !== "infiniteScroll" && !step.selectors) add(`${p}/selectors`, `"${step.strategy}" pagination needs selectors`);
+            if (mode === "http" && (BROWSER_ONLY_PAGINATION as readonly string[]).includes(step.strategy)) {
+              add(`${p}/strategy`, `"${step.strategy}" pagination needs a browser`);
+            }
+            walk(step.steps, `${p}/steps`, scopes, mode);
+            break;
+          case "forEach":
+            if (scopes.includes(step.as)) add(`${p}/as`, `variable "${step.as}" shadows an enclosing forEach`);
+            if (BUILTIN_VARS.has(step.as)) add(`${p}/as`, `"${step.as}" is a reserved variable name`);
+            walk(step.steps, `${p}/steps`, [...scopes, step.as], mode);
+            break;
+        }
+      });
+    };
+    walk(strategy.steps, `${sPath}/steps`, [], undefined);
+
+    for (const f of flow.target.fields) {
+      if (f.required && !produced.has(f.name)) add(`${sPath}`, `strategy "${strategy.id}" never produces required field "${f.name}"`);
+    }
+  });
+
+  return issues;
+}
+
+/** Full validation: structure, then semantics. Use this before running, storing or promoting a flow. */
+export function validateFlow(input: unknown): ValidationResult {
+  const parsed = parseFlow(input);
+  if (!parsed.ok) return parsed;
+  const issues = checkFlow(parsed.flow);
+  return issues.length ? { ok: false, issues } : parsed;
+}
+
+/** JSON Schema (draft 2020-12) of the flow document, for LLM prompts, editors and external tools. */
+export function flowJsonSchema(): Record<string, unknown> {
+  return z.toJSONSchema(Flow, { target: "draft-2020-12", io: "input" }) as Record<string, unknown>;
+}
+
+export function formatIssues(issues: Issue[]): string {
+  return issues.map((i) => `${i.path || "/"}: ${i.message}`).join("\n");
+}

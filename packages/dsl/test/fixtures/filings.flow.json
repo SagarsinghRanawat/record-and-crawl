@@ -1,0 +1,94 @@
+{
+  "flowFormat": "webcrawler.flow/v1",
+  "flowId": "example-filings",
+  "version": 1,
+  "title": "Example exchange: company filings",
+  "source": { "country": "GB", "name": "Example Exchange", "url": "https://example.test/markets" },
+  "target": {
+    "fields": [
+      { "name": "filing_id", "type": "string", "required": true },
+      { "name": "title", "type": "string", "required": true },
+      { "name": "filing_date", "type": "date", "required": true },
+      { "name": "company_name", "type": "string" },
+      { "name": "extra_info.category", "type": "string" },
+      { "name": "document_url", "type": "url", "required": true, "pattern": "\\.pdf($|\\?)" }
+    ],
+    "dedupeKey": "filing_id",
+    "newestFirst": true
+  },
+  "timeout": 45000,
+  "strategies": [
+    {
+      "id": "api",
+      "kind": "api",
+      "steps": [
+        {
+          "id": "list-api",
+          "type": "httpRequest",
+          "mode": "http",
+          "method": "GET",
+          "url": "https://example.test/api/filings?page={{page}}",
+          "itemsPath": "$.data[*]",
+          "mapping": {
+            "filing_id": "$.id",
+            "title": "$.name",
+            "filing_date": "$.date",
+            "company_name": "$.issuer.name",
+            "document_url": "$.file.url"
+          },
+          "pagination": { "type": "page", "param": "page", "start": 1, "step": 1 },
+          "maxPages": 200
+        },
+        { "id": "get-pdf-api", "type": "download", "field": "document_url", "role": "primary" }
+      ]
+    },
+    {
+      "id": "ui",
+      "kind": "ui",
+      "steps": [
+        { "id": "open-markets", "type": "navigate", "url": "https://example.test/markets", "timeout": 60000 },
+        { "id": "wait-tile", "type": "waitForElement", "selectors": [["aria/Company filings"], ["[data-testid=filings-tile]"]] },
+        {
+          "id": "open-filings",
+          "type": "click",
+          "mode": "browser",
+          "selectors": [["aria/Company filings"], ["[data-testid=filings-tile]"], ["text/Company filings"]],
+          "fingerprint": { "tag": "a", "text": "Company filings", "attributes": { "data-testid": "filings-tile" }, "nearLabel": "Markets" },
+          "offsetX": 20,
+          "offsetY": 12
+        },
+        { "id": "wait-list", "type": "waitForElement", "selectors": [["ul.filings-list > li"]], "operator": ">=", "count": 1 },
+        {
+          "id": "pages",
+          "type": "paginate",
+          "strategy": "nextButton",
+          "selectors": [["aria/Next page"], ["a.next"]],
+          "maxPages": 50,
+          "steps": [
+            {
+              "id": "each-filing",
+              "type": "forEach",
+              "itemSelectors": [["ul.filings-list > li"]],
+              "as": "item",
+              "steps": [
+                {
+                  "id": "read-filing",
+                  "type": "extract",
+                  "scope": "item",
+                  "fields": [
+                    { "field": "filing_id", "selectors": [["[data-filing-id]"]], "attribute": "data-filing-id" },
+                    { "field": "title", "selectors": [["a.title"]], "transforms": ["trim"] },
+                    { "field": "filing_date", "selectors": [["time"]], "attribute": "datetime", "transforms": ["date"] },
+                    { "field": "extra_info.category", "selectors": [[".badge"]] },
+                    { "field": "document_url", "selectors": [["a[href$='.pdf']"]], "attribute": "href", "transforms": ["absoluteUrl"] }
+                  ]
+                },
+                { "id": "get-pdf", "type": "download", "field": "document_url", "mode": "http" }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
