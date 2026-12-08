@@ -2,8 +2,8 @@
  * CLI commands (Phase 3): record → compile → replay.
  *   webcrawler record <url> [--schema custom|filings] [--user-agent UA] [--header "Name: value"]... [--out DIR] [--headless] [--selector-attribute ATTR] [--channel NAME] [--skip-check]
  *   webcrawler tutorial [--channel NAME] [--out DIR]
- *   webcrawler compile <bundle-dir> --country CC --source-name NAME [--flow-id ID] [--out FILE]
- *   webcrawler replay <recording-folder | flow.json> [--golden BUNDLE_DIR] [--headed] [--max-records N] [--out FILE]
+ *   webcrawler compile <bundle-dir> --country CC --source-name NAME [--workflow-id ID] [--out FILE]
+ *   webcrawler replay <recording-folder | flow.json> [--golden BUNDLE_DIR] [--headed] [--max-items N] [--out FILE]
  */
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -34,8 +34,8 @@ const defaultIo: Io = { out: (l) => console.log(l), err: (l) => console.error(l)
 const USAGE = `Usage:
   webcrawler record <url> [--schema custom|filings] [--user-agent UA] [--header "Name: value"]... [--out DIR] [--headless] [--selector-attribute ATTR] [--channel chrome|msedge|chromium] [--skip-check]
   webcrawler tutorial [--channel chrome|msedge|chromium] [--out DIR]
-  webcrawler compile <bundle-dir> --country CC --source-name NAME [--flow-id ID] [--out FILE]
-  webcrawler replay <recording-folder | flow.json> [--golden BUNDLE_DIR] [--headed] [--max-records N] [--out FILE] [--channel NAME]`;
+  webcrawler compile <bundle-dir> --country CC --source-name NAME [--workflow-id ID] [--out FILE]
+  webcrawler replay <recording-folder | flow.json> [--golden BUNDLE_DIR] [--headed] [--max-items N] [--out FILE] [--channel NAME]`;
 
 function outline(steps: FlowStep[], depth = 0): string[] {
   return steps.flatMap((s) => [`${"  ".repeat(depth + 1)}${s.id.padEnd(30 - depth * 2)} ${s.type}`, ...("steps" in s ? outline(s.steps, depth + 1) : [])]);
@@ -105,7 +105,7 @@ async function compile(args: string[], io: Io): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { country: { type: "string" }, "source-name": { type: "string" }, "flow-id": { type: "string" }, out: { type: "string" } },
+    options: { country: { type: "string" }, "source-name": { type: "string" }, "flow-id": { type: "string" }, "workflow-id": { type: "string" }, out: { type: "string" } },
   });
   const dir = positionals[0];
   if (!dir || !values.country || !values["source-name"]) {
@@ -113,7 +113,8 @@ async function compile(args: string[], io: Io): Promise<number> {
     return 2;
   }
   const opts: Parameters<typeof compileDraft>[1] = { country: values.country, sourceName: values["source-name"] };
-  if (values["flow-id"]) opts.flowId = values["flow-id"];
+  const workflowId = values["workflow-id"] ?? values["flow-id"];
+  if (workflowId) opts.flowId = workflowId;
   const result = compileDraft(openRecordingFolder(dir).recording(), opts);
   const out = resolve(values.out ?? join(dir, "flow.draft.json"));
   mkdirSync(dirname(out), { recursive: true });
@@ -154,6 +155,7 @@ async function replay(args: string[], io: Io): Promise<number> {
       golden: { type: "string" },
       headed: { type: "boolean", default: false },
       "max-records": { type: "string" },
+      "max-items": { type: "string" },
       out: { type: "string" },
       channel: { type: "string" },
     },
@@ -170,7 +172,8 @@ async function replay(args: string[], io: Io): Promise<number> {
       if (line) io.out(line);
     },
   };
-  if (values["max-records"]) opts.maxItems = Number(values["max-records"]);
+  const maxItems = values["max-items"] ?? values["max-records"];
+  if (maxItems) opts.maxItems = Number(maxItems);
   if (values.channel) opts.channel = values.channel;
 
   let summary: ReplaySummary;

@@ -441,7 +441,7 @@ export async function startWebServer(
         recordings: list(),
         practiceUrl: new URL("/markets", practice.url).toString(),
       });
-    const records = /^\/api\/recordings\/([^/]+)\/records$/.exec(path);
+    const records = /^\/api\/recordings\/([^/]+)\/(?:items|records)$/.exec(path);
     if (method === "GET" && records) {
       return send(res, 200, folder(idFrom(records[1]!)).items());
     }

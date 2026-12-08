@@ -314,6 +314,10 @@ describe("local web server", () => {
       await fetch(new URL(`/api/recordings/${rec.id}/records`, server.url))
     ).json()) as Record<string, string>[];
     expect(records).toEqual([{ page_title: "Notices", summary: "6 notices" }]);
+    const items = (await (
+      await fetch(new URL(`/api/recordings/${rec.id}/items`, server.url))
+    ).json()) as Record<string, string>[];
+    expect(items).toEqual(records);
   });
 
   it("stops a recording from the toolbar (two clicks) and deletes it", async () => {

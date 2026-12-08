@@ -62,6 +62,19 @@ describe("record → compile → replay", () => {
     expect(code).toBe(0);
   });
 
+  it("accepts --max-items and --workflow-id beside the old --max-records and --flow-id", async () => {
+    const c = capture();
+    expect(await main(["replay", join(dir, "recording"), "--max-items", "5"], c.io)).toBe(0);
+    expect(c.text()).toContain("Ended: Stopped at the 5-Item limit; there may be more.");
+    for (const flag of ["--workflow-id", "--flow-id"]) {
+      const out = join(dir, `id${flag}.json`);
+      const k = capture();
+      const code = await main(["compile", join(dir, "recording"), "--country", "GB", "--source-name", "Fixture Exchange", flag, "my-id", "--out", out], k.io);
+      expect(code).toBe(0);
+      expect((JSON.parse(readFileSync(out, "utf8")) as { flowId: string }).flowId).toBe("my-id");
+    }
+  });
+
   it("warns when a Replay finds no Items", async () => {
     // The site changed: the List's items are gone. A short wait keeps the test quick.
     const flow = readFileSync(join(dir, "flow.json"), "utf8");
