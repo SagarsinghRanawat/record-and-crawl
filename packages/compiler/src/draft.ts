@@ -1,5 +1,5 @@
 /**
- * Rule-based draft compiler: recording bundle → flow, without any LLM (Phase 3).
+ * Rule-based draft compiler: Recording → Workflow, without any LLM (Phase 3).
  *
  *   recorded actions (before the first annotation)  → standard steps, each click/change preceded by a waitForElement
  *   2 marked list items                             → waitForElement on the list + forEach over its items
@@ -19,7 +19,7 @@ import {
   type Issue,
   type RequestIdentity,
 } from "@webcrawler/dsl";
-import type { Bundle, FieldAnnotation, RecordedAction } from "@webcrawler/recorder";
+import type { FieldMarkInput, RecordedActionInput, RecordingInput } from "./input.js";
 
 export interface DraftOptions {
   /** ISO 3166-1 alpha-2, e.g. "GB". */
@@ -44,7 +44,7 @@ export interface DraftResult {
 type FieldType = "string" | "date" | "number" | "url";
 
 /** Filings: by name. Custom keys: a link address (href/src) or a file is a url, anything else a string. */
-const fieldType = (f: FieldAnnotation, schema: FieldSchema): FieldType => {
+const fieldType = (f: FieldMarkInput, schema: FieldSchema): FieldType => {
   if (schema === "filings") return f.field === "document_url" ? "url" : f.field === "filing_date" || f.field === "period_end" ? "date" : "string";
   return f.file || f.attribute === "href" || f.attribute === "src" ? "url" : "string";
 };
@@ -78,7 +78,7 @@ function sameSelectors(a: unknown, b: unknown): boolean {
   return flat(b).some((x) => A.has(x));
 }
 
-export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
+export function compileDraft(recording: RecordingInput, opts: DraftOptions): DraftResult {
   const warnings: string[] = [];
   const ids = new Set<string>();
   const id = (base: string) => {
@@ -88,7 +88,7 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
     return candidate;
   };
 
-  const a = bundle.annotations;
+  const a = recording.annotations;
 
   const schema: FieldSchema = a.schema ?? "filings";
   const annotationTimes = [a.list?.at, a.nextPage?.at, ...a.fields.map((f) => f.at)].filter((t): t is number => t !== undefined);
@@ -99,8 +99,8 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
     {
       id: id("set-viewport"),
       type: "setViewport",
-      width: bundle.viewport.width,
-      height: bundle.viewport.height,
+      width: recording.viewport.width,
+      height: recording.viewport.height,
       deviceScaleFactor: 1,
       isMobile: false,
       hasTouch: false,
@@ -108,10 +108,10 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
     },
   ];
 
-  const label = (act: RecordedAction) =>
+  const label = (act: RecordedActionInput) =>
     act.label || ("fingerprint" in act.step ? act.step.fingerprint.text : undefined) || act.step.type;
 
-  for (const act of bundle.actions) {
+  for (const act of recording.actions) {
     const s = act.step;
     if (act.at > cutoff && act.seq !== 1) {
       warnings.push(`dropped ${s.type} #${act.seq} ("${label(act)}"): recorded after annotation started`);
@@ -157,7 +157,7 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
   }
 
   // ── Extraction ────────────────────────────────────────────────────────────
-  const extraction = (f: FieldAnnotation, relative: boolean): FieldExtraction => {
+  const extraction = (f: FieldMarkInput, relative: boolean): FieldExtraction => {
     const e: FieldExtraction = { field: f.field, transforms: transformsFor(fieldType(f, schema)) };
     const selectors = relative ? f.relativeSelectors : f.selectors;
     if (selectors && selectors.length) e.selectors = selectors;
@@ -218,18 +218,18 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
   const dedupeKey = a.dedupeKey ?? defaultDedupeKey(schema, fieldNames);
   if (dedupeKey) target.dedupeKey = dedupeKey;
 
-  const flowId = opts.flowId ?? defaultFlowId(bundle.startUrl);
+  const flowId = opts.flowId ?? defaultFlowId(recording.startUrl);
   // The identity given in the options wins over the one used while recording.
-  const request = opts.request ?? bundle.request;
+  const request = opts.request ?? recording.request;
   const flow: Record<string, unknown> = {
     flowFormat: FLOW_FORMAT,
     flowId,
     version: 1,
-    title: bundle.title || flowId,
-    source: { country: opts.country, name: opts.sourceName, url: bundle.startUrl },
+    title: recording.title || flowId,
+    source: { country: opts.country, name: opts.sourceName, url: recording.startUrl },
     target,
     ...(request ? { request } : {}),
-    ...(bundle.selectorAttribute ? { selectorAttribute: bundle.selectorAttribute } : {}),
+    ...(recording.selectorAttribute ? { selectorAttribute: recording.selectorAttribute } : {}),
     strategies: [{ id: "ui", kind: "ui", steps }],
   };
 

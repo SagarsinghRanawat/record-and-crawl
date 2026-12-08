@@ -10,6 +10,7 @@ export default defineConfig({
       "@webcrawler/dsl": src("packages/dsl"),
       "@webcrawler/executor": src("packages/executor"),
       "@webcrawler/recorder": src("packages/recorder"),
+      "@webcrawler/recordings": src("packages/recordings"),
       "@webcrawler/compiler": src("packages/compiler"),
       "@webcrawler/fixture-site": src("fixtures/site"),
       "@webcrawler/cli": src("packages/cli"),

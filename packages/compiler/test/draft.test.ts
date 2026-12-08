@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Flow, FlowStep } from "@webcrawler/dsl";
-import { Bundle } from "@webcrawler/recorder";
+import { Recording } from "@webcrawler/recordings";
 import { compileDraft, slug } from "../src/index.js";
 
-/** A real bundle recorded from the fixture site (see packages/recorder/test/drive.ts). */
-const bundle = (): Bundle =>
-  Bundle.parse(JSON.parse(readFileSync(new URL("./fixtures/fixture-site.bundle.json", import.meta.url), "utf8")));
+/** A real Recording made on the Practice site (see packages/recorder/test/drive.ts). */
+const bundle = (): Recording =>
+  Recording.parse(JSON.parse(readFileSync(new URL("./fixtures/fixture-site.bundle.json", import.meta.url), "utf8")));
 
 const outline = (steps: FlowStep[]): unknown[] =>
   steps.map((s) => ("steps" in s ? { [s.id]: outline(s.steps) } : `${s.id}:${s.type}`));

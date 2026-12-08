@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FILINGS, startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { readBundle, startRecording, type Bundle } from "../src/index.js";
+import { openRecordingFolder, type Recording } from "@webcrawler/recordings";
+import { startRecording } from "../src/index.js";
 import { driveFixtureRecording } from "./drive.js";
 
 let site: FixtureSite;
 let dir: string;
-let bundle: Bundle;
+let bundle: Recording;
 
 beforeAll(async () => {
   site = await startFixtureSite();
@@ -24,7 +25,7 @@ afterAll(async () => {
 
 describe("recording session on the fixture site", () => {
   it("writes a valid bundle with HAR, trace, snapshots and screenshots", () => {
-    expect(readBundle(dir)).toEqual(bundle);
+    expect(openRecordingFolder(dir).recording()).toEqual(bundle);
     expect(bundle.status).toBe("finished");
     for (const f of ["network.har", "trace.zip", "snapshots/0001.html", "snapshots/0002.html", "screenshots/0002.png"]) {
       expect(existsSync(join(dir, f)), f).toBe(true);

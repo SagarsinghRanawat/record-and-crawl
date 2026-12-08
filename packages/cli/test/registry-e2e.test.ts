@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { REGISTRY_COMPANY, REGISTRY_FILINGS, registryDocumentPath, startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { readBundle, startRecording } from "@webcrawler/recorder";
+import { startRecording } from "@webcrawler/recorder";
+import { openRecordingFolder } from "@webcrawler/recordings";
 import { checkRecording, describeCheck } from "../src/check.js";
 import { driveRegistryRecording } from "../../recorder/test/drive.js";
 import { main, type Io } from "../src/index.js";
@@ -54,7 +55,7 @@ describe("registry table: record → compile → replay", () => {
   });
 
   it("quick check after recording: replays two pages and confirms the marked rows", async () => {
-    const check = await checkRecording(readBundle(join(dir, "recording")));
+    const check = await checkRecording(openRecordingFolder(join(dir, "recording")).recording());
     expect(check.ok).toBe(true);
     expect(check.pages).toBe(2);
     expect(check.capped).toBe(true);

@@ -227,7 +227,7 @@
       const preset = (r.schema === "filings" ? ' <span class="chip">filings</span>' : "") + (r.request ? ` <span class="chip" title="${esc(identityText(r.request))}">headers</span>` : "");
       const name = r.source ? `${r.country ? `<span class="chip">${esc(r.country)}</span>` : ""}${esc(r.source)}` : esc(r.id);
       let html = `<tr>
-        <td><b>${name}</b>${preset}<div class="url">${esc(r.url)}</div></td>
+        <td><b>${name}</b>${preset}<div class="url">${esc(r.url)}</div>${(r.problems || []).map((p) => `<div class="warn">⚠ ${esc(p)}</div>`).join("")}</td>
         <td>${esc(when(r.createdAt))}</td>
         <td>${esc(marks)}<div class="hint">${esc(r.fields.join(", "))}</div></td>
         <td>${checkCell(r)}</td>

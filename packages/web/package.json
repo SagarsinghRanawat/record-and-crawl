@@ -16,6 +16,7 @@
     "@webcrawler/cli": "*",
     "@webcrawler/compiler": "*",
     "@webcrawler/dsl": "*",
+    "@webcrawler/recordings": "*",
     "@webcrawler/executor": "*",
     "@webcrawler/fixture-site": "*",
     "@webcrawler/recorder": "*",

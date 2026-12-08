@@ -17,6 +17,7 @@
     "@webcrawler/executor": "*",
     "@webcrawler/fixture-site": "*",
     "@webcrawler/recorder": "*",
+    "@webcrawler/recordings": "*",
     "playwright": "1.65.2"
   }
 }

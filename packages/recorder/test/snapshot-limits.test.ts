@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { startRecording, type Bundle } from "../src/index.js";
+import type { Recording } from "@webcrawler/recordings";
+import { startRecording } from "../src/index.js";
 
 let site: FixtureSite;
 const dirs: string[] = [];
@@ -21,7 +22,7 @@ afterAll(async () => {
 });
 
 /** Records the start page plus three clicks on the heading, under the given settings. */
-async function recordWith(env: Record<string, string>): Promise<{ dir: string; bundle: Bundle }> {
+async function recordWith(env: Record<string, string>): Promise<{ dir: string; bundle: Recording }> {
   Object.assign(process.env, env);
   const dir = mkdtempSync(join(tmpdir(), "wc-limits-"));
   dirs.push(dir);

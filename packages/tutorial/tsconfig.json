@@ -18,6 +18,9 @@
       "path": "../recorder"
     },
     {
+      "path": "../recordings"
+    },
+    {
       "path": "../../fixtures/site"
     }
   ]

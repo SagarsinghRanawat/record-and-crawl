@@ -11,7 +11,8 @@ import { parseArgs } from "node:util";
 import { compileDraft } from "@webcrawler/compiler";
 import { formatIssues, parseRequestIdentity, validateFlow, type FlowStep } from "@webcrawler/dsl";
 import { compareWithGolden, replayFlow, type ReplayEvent } from "@webcrawler/executor";
-import { readBundle, startRecording } from "@webcrawler/recorder";
+import { startRecording } from "@webcrawler/recorder";
+import { createRecordingFolder, openRecordingFolder } from "@webcrawler/recordings";
 import { checkRecording, describeCheck } from "./check.js";
 import { tutorial } from "./tutorial.js";
 
@@ -61,8 +62,8 @@ async function record(args: string[], io: Io): Promise<number> {
     io.err(identity.error);
     return 2;
   }
-  const host = new URL(url).hostname.replace(/[^a-z0-9]+/gi, "-");
-  const outDir = resolve(values.out ?? join("recordings", `${host}-${new Date().toISOString().replace(/[:.]/g, "-")}`));
+  // Without --out, a new Recording folder under recordings/, named like the web app's: <market>-<source>-<time>.
+  const outDir = values.out ? resolve(values.out) : createRecordingFolder("recordings", { url, schema: values.schema }).dir;
   const opts: Parameters<typeof startRecording>[0] = { url, outDir, headless: values.headless ?? false, schema: values.schema };
   if (values["selector-attribute"]) opts.selectorAttribute = values["selector-attribute"];
   if (values.channel) opts.channel = values.channel;
@@ -105,7 +106,7 @@ async function compile(args: string[], io: Io): Promise<number> {
   }
   const opts: Parameters<typeof compileDraft>[1] = { country: values.country, sourceName: values["source-name"] };
   if (values["flow-id"]) opts.flowId = values["flow-id"];
-  const result = compileDraft(readBundle(dir), opts);
+  const result = compileDraft(openRecordingFolder(dir).recording(), opts);
   const out = resolve(values.out ?? join(dir, "flow.draft.json"));
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, JSON.stringify(result.flow, null, 2) + "\n");
@@ -181,7 +182,7 @@ async function replay(args: string[], io: Io): Promise<number> {
   }
 
   if (values.golden) {
-    const bundle = readBundle(values.golden);
+    const bundle = openRecordingFolder(values.golden).recording();
     const report = compareWithGolden(flow, result.records, bundle.golden, bundle.annotations.list?.pageUrl ?? bundle.finalUrl);
     if (report.ok) io.out(`\nGolden check: ✓ all ${report.checked} recorded examples match`);
     else {

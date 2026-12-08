@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { FieldName } from "@webcrawler/dsl";
 import { z } from "zod";
-import { FieldAnnotation, ListAnnotation, NextPageAnnotation, RecordedStep } from "./bundle.js";
+import { FieldAnnotation, ListAnnotation, NextPageAnnotation, RecordedStep } from "@webcrawler/recordings";
 
 /** Name of the page function the toolbar calls. The toolbar keeps its own reference and removes it from the page. */
 export const CHANNEL_BINDING = "__wcChannel";
