@@ -80,6 +80,8 @@ interface ReplaySummary {
   pages: number;
   /** Why it stopped, in plain words. */
   ended?: string;
+  /** Plain-word warnings, such as no items extracted. */
+  warnings?: string[];
   durationMs: number;
   goldenOk: boolean;
   at: string;
@@ -282,11 +284,14 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
         complete: "Done.",
         stopped: "Stopped.",
       }[result.ended];
-      const summary: ReplaySummary = { records: result.records.length, pages, ended, durationMs: result.durationMs, goldenOk: golden.ok, at: new Date().toISOString() };
+      const empty = result.records.length === 0;
+      // With no items there is nothing to compare, so the warning stands in for the golden comparison.
+      const goldenOk = empty || golden.ok;
+      const summary: ReplaySummary = { records: result.records.length, pages, ended, warnings: result.warnings, durationMs: result.durationMs, goldenOk, at: new Date().toISOString() };
       writeJson(join(dir, "replay.json"), summary);
       update({
-        phase: result.records.length && golden.ok ? "done" : "failed",
-        message: `Replay found ${result.records.length} records on ${pages} page(s) in ${(result.durationMs / 1000).toFixed(1)} s${golden.ok ? "." : ", but they do not match the marked values."} ${ended}`,
+        phase: goldenOk ? "done" : "failed",
+        message: `Replay found ${result.records.length} records on ${pages} page(s) in ${(result.durationMs / 1000).toFixed(1)} s${goldenOk ? "." : ", but they do not match the marked values."} ${ended}${result.warnings.map((w) => ` ⚠ ${w}`).join("")}`,
       });
     });
   }

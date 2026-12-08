@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser } from "playwright";
 import { validateFlow, type Flow } from "@webcrawler/dsl";
-import { launchBrowser, replayFlow, type ReplayEvent } from "../src/index.js";
+import { launchBrowser, NO_ITEMS_WARNING, replayFlow, type ReplayEvent } from "../src/index.js";
 
 let server: Server;
 let url: string;
@@ -33,7 +33,7 @@ afterAll(async () => {
   await new Promise((r) => server.close(r));
 });
 
-function listFlow(mode: string, maxPages = 10): Flow {
+function listFlow(mode: string, maxPages = 10, item = "li.row"): Flow {
   const r = validateFlow({
     flowFormat: "webcrawler.flow/v1",
     flowId: "pages",
@@ -54,7 +54,7 @@ function listFlow(mode: string, maxPages = 10): Flow {
             strategy: "nextButton",
             selectors: [["a.next"]],
             maxPages,
-            steps: [{ id: "each", type: "forEach", as: "item", itemSelectors: [["li.row"]], steps: [{ id: "read", type: "extract", scope: "item", fields: [{ field: "text" }] }] }],
+            steps: [{ id: "each", type: "forEach", as: "item", itemSelectors: [[item]], steps: [{ id: "read", type: "extract", scope: "item", fields: [{ field: "text" }] }] }],
           },
         ],
       },
@@ -83,5 +83,18 @@ describe("how a replay knows the list has ended", () => {
   it("says when it stopped at a limit instead", async () => {
     expect((await replayFlow(listFlow("inert", 2), { browser })).ended).toBe("max-pages");
     expect((await replayFlow(listFlow("inert"), { browser, maxRecords: 3 })).ended).toBe("max-records");
+  });
+});
+
+describe("a replay that finds no items", () => {
+  it("still finishes, with a warning for the person to judge", async () => {
+    const r = await replayFlow(listFlow("inert", 10, "li.gone"), { browser });
+    expect(r.records).toHaveLength(0);
+    expect(r.ended).not.toBe("stopped");
+    expect(r.warnings).toEqual([NO_ITEMS_WARNING]);
+  });
+
+  it("has no warning when items are found", async () => {
+    expect((await replayFlow(listFlow("inert"), { browser })).warnings).toEqual([]);
   });
 });

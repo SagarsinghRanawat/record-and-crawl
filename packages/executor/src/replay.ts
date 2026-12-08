@@ -60,7 +60,12 @@ export interface ReplayResult {
   events: ReplayEvent[];
   durationMs: number;
   ended: EndReason;
+  /** Things the person should look at that did not stop the replay, in plain words. */
+  warnings: string[];
 }
+
+/** A replay that finds no items still finishes: a quiet day can be genuine, so the person decides. */
+export const NO_ITEMS_WARNING = "No items extracted. Ignore it if there was nothing new; otherwise the site may have changed.";
 
 export class StepError extends Error {
   override name = "StepError";
@@ -262,7 +267,8 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
       return;
     case "forEach": {
       const r = await resolveWithin(page, step.itemSelectors, timeout);
-      if (!r) throw new StepError(step.id, "no list items found");
+      // An empty list is not an error: a quiet day can be genuine. The replay ends with the no-items warning.
+      if (!r) return;
       if (r.candidate > 0) ctx.emit({ type: "fallback-selector", id: step.id, candidate: r.candidate, selector: step.itemSelectors[r.candidate]! });
       const n = Math.min(r.count, step.maxItems ?? Infinity);
       for (let i = 0; i < n; i++) {
@@ -405,5 +411,7 @@ export async function replayFlow(flow: Flow, opts: ReplayOptions = {}): Promise<
     await context.close().catch(() => undefined);
     if (!opts.browser) await browser.close();
   }
-  return { records: ctx.records, events, durationMs: Date.now() - started, ended: ctx.ended ?? "complete" };
+  const ended = ctx.ended ?? "complete";
+  const warnings = ctx.records.length === 0 && ended !== "stopped" ? [NO_ITEMS_WARNING] : [];
+  return { records: ctx.records, events, durationMs: Date.now() - started, ended, warnings };
 }

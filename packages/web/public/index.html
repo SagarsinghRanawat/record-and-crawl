@@ -57,7 +57,7 @@
   th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
   td .url { color: var(--muted); font-size: 12px; word-break: break-all; }
   .chip { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: #e0e7ff; color: #3730a3; margin-right: 6px; }
-  .ok { color: var(--green); } .bad { color: var(--red); } .muted { color: var(--muted); }
+  .ok { color: var(--green); } .bad { color: var(--red); } .warn { color: #b45309; } .muted { color: var(--muted); }
   tr.records td { background: #fafafa; padding: 0; }
   .records-wrap { max-height: 360px; overflow: auto; padding: 8px 12px 12px; }
   .records-wrap table td, .records-wrap table th { font-size: 12px; padding: 5px 6px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -204,7 +204,9 @@
 
   function replayCell(r) {
     if (!r.replay) return '<span class="muted">—</span>';
-    return `<span class="${r.replay.goldenOk ? "ok" : "bad"}">${r.replay.records} records</span><div class="hint">${r.replay.pages} page(s) · ${(r.replay.durationMs / 1000).toFixed(1)} s</div>${r.replay.ended ? `<div class="hint">${esc(r.replay.ended)}</div>` : ""}`;
+    const warn = (r.replay.warnings || []).map((w) => `<div class="warn">⚠ ${esc(w)}</div>`).join("");
+    const cls = !r.replay.goldenOk ? "bad" : r.replay.records ? "ok" : "warn";
+    return `<span class="${cls}">${r.replay.records ? "" : "⚠ "}${r.replay.records} records</span><div class="hint">${r.replay.pages} page(s) · ${(r.replay.durationMs / 1000).toFixed(1)} s</div>${r.replay.ended ? `<div class="hint">${esc(r.replay.ended)}</div>` : ""}${warn}`;
   }
 
   function renderRecordings() {
