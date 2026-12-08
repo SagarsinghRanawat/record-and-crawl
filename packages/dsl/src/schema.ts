@@ -314,6 +314,7 @@ export const Flow = z.strictObject({
   strategies: z.array(Strategy).min(1),
 });
 
+export type Selectors = z.infer<typeof Selectors>;
 export type Fingerprint = z.infer<typeof Fingerprint>;
 export type FieldExtraction = z.infer<typeof FieldExtraction>;
 export type HttpRequestStep = z.infer<typeof HttpRequestStep>;

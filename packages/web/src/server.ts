@@ -6,23 +6,29 @@
  * time. It listens on 127.0.0.1 only and accepts only JSON POSTs (a page on another site cannot send those without a
  * CORS preflight, which this server never answers). It is a demo, not a service to expose on a network.
  *
- * Each recording folder (under `recordingsDir`) holds the recorder's bundle plus:
- *   meta.json        what the form said (URL, market, source name)
- *   check.json       the quick check after "Finish recording" (a short replay compared with the marked values)
- *   flow.draft.json  the compiled draft flow
- *   records.json / replay.json   the last full replay and its summary
+ * Recording folders (under `recordingsDir`) are created, read and listed through the recordings package, which knows
+ * their layout.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { checkRecording, startTutorial, type TutorialHandle } from "@webcrawler/cli";
 import { compileDraft } from "@webcrawler/compiler";
-import { parseRequestIdentity, validateFlow, type RequestIdentity } from "@webcrawler/dsl";
-import { compareWithGolden, replayFlow, type RecordValues } from "@webcrawler/executor";
+import { parseRequestIdentity, type Flow, type RequestIdentity } from "@webcrawler/dsl";
+import { compareWithGolden, replayFlow } from "@webcrawler/executor";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { readBundle, startRecording, type RecordingSession } from "@webcrawler/recorder";
+import { startRecording, type RecordingSession } from "@webcrawler/recorder";
+import {
+  createRecordingFolder,
+  findRecording,
+  listRecordings,
+  PLACEHOLDER_MARKET,
+  type RecordingFolder,
+  type ReplayResult,
+  type UnattendedTestResult,
+} from "@webcrawler/recordings";
 import type { Page } from "playwright";
 
 export interface WebServerOptions {
@@ -59,32 +65,13 @@ export interface RecordingSummary {
   fields: string[];
   listCount?: number;
   nextPage: boolean;
-  check?: CheckSummary;
-  replay?: ReplaySummary;
+  check?: UnattendedTestResult;
+  replay?: ReplayResult;
   hasFlow: boolean;
   /** User-Agent and extra headers every run sends. */
   request?: RequestIdentity;
-}
-
-interface CheckSummary {
-  ok: boolean;
-  records: number;
-  pages: number;
-  capped: boolean;
-  error?: string;
-  warnings: string[];
-}
-
-interface ReplaySummary {
-  records: number;
-  pages: number;
-  /** Why it stopped, in plain words. */
-  ended?: string;
-  /** Plain-word warnings, such as no items extracted. */
-  warnings?: string[];
-  durationMs: number;
-  goldenOk: boolean;
-  at: string;
+  /** Files in the Recording folder that could not be read, in plain words. */
+  problems?: string[];
 }
 
 export interface WebServer {
@@ -99,25 +86,6 @@ export interface WebServer {
 }
 
 const PUBLIC = new URL("../public/", import.meta.url);
-const ID = /^[a-z0-9][a-z0-9-]*$/i;
-/** Market used when the form leaves it empty. */
-export const DEFAULT_MARKET = "ZZ";
-
-const readJson = <T>(file: string): T | undefined => {
-  try {
-    return JSON.parse(readFileSync(file, "utf8")) as T;
-  } catch {
-    return undefined;
-  }
-};
-const writeJson = (file: string, value: unknown) => writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
-const slug = (s: string) =>
-  s
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 40) || "recording";
-const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
 
 class HttpError extends Error {
   constructor(
@@ -151,10 +119,10 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   const run = (work: () => Promise<void>) => {
     work().catch((e: unknown) => update({ phase: "failed", message: (e as Error).message }));
   };
-  const folder = (id: string) => {
-    const dir = join(recordingsDir, id);
-    if (!ID.test(id) || !existsSync(join(dir, "bundle.json"))) throw new HttpError(404, "No such recording.");
-    return dir;
+  const folder = (id: string): RecordingFolder => {
+    const found = findRecording(recordingsDir, id);
+    if (!found) throw new HttpError(404, "No such recording.");
+    return found;
   };
 
   // ── Jobs ──────────────────────────────────────────────────────────────────
@@ -173,27 +141,24 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     const country =
       String(body.country ?? "")
         .trim()
-        .toUpperCase() || DEFAULT_MARKET;
+        .toUpperCase() || PLACEHOLDER_MARKET;
     const source = String(body.source ?? "").trim() || host.slice(0, 60);
     const schema = body.schema === "filings" ? "filings" : "custom";
     if (!/^[A-Z]{2}$/.test(country)) throw new HttpError(400, "Market must be a two-letter country code, like GB, or left empty.");
     if (source.length > 60) throw new HttpError(400, "Keep the source name under 60 characters.");
     const request = identityFrom(body);
 
-    const id = `${country.toLowerCase()}-${slug(source)}-${stamp()}`;
-    const dir = join(recordingsDir, id);
     begin({
       kind: "record",
-      id,
       title: `Recording ${source} (${country})`,
       phase: "running",
       message: "Opening the browser…",
     });
-    mkdirSync(dir, { recursive: true });
-    writeJson(join(dir, "meta.json"), { url, country, source, schema, createdAt: new Date().toISOString() });
+    const folder = createRecordingFolder(recordingsDir, { url, market: country, source, schema });
+    update({ id: folder.id });
 
     run(async () => {
-      const start: Parameters<typeof startRecording>[0] = { url, outDir: dir, headless, schema };
+      const start: Parameters<typeof startRecording>[0] = { url, outDir: folder.dir, headless, schema };
       if (opts.channel) start.channel = opts.channel;
       if (request) start.request = request;
       recording = await startRecording(start);
@@ -213,12 +178,13 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
         ...(opts.channel ? { channel: opts.channel } : {}),
         onProgress: ({ page, records }) => update({ message: `Checking: page ${page} · ${records} records found…` }),
       });
-      const summary: CheckSummary = { ok: check.ok, records: check.records.length, pages: check.pages, capped: check.capped, warnings: check.warnings };
+      const summary: UnattendedTestResult = { ok: check.ok, records: check.records.length, pages: check.pages, capped: check.capped, warnings: check.warnings };
       if (check.error) summary.error = check.error;
-      writeJson(join(dir, "check.json"), summary);
-      writeJson(join(dir, "records.json"), check.records);
+      folder.saveUnattendedTest(summary);
+      folder.saveItems(check.records);
       const draft = compileDraft(bundle, { country, sourceName: source });
-      writeJson(join(dir, "flow.draft.json"), draft.flow);
+      // An invalid draft is not kept: the Unattended test has already said why it failed.
+      if (draft.valid) folder.saveWorkflow(draft.flow);
       update(
         check.ok
           ? { phase: "done", message: `Recorded. The check found ${check.records.length}${check.capped ? "+" : ""} records on ${check.pages} page(s) and they match what you marked.` }
@@ -242,10 +208,14 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
 
   /** Replays a recording's flow: hidden and fast, or (watch) in a visible window, slowed down with highlights. */
   function startReplayJob(id: string, watch: boolean) {
-    const dir = folder(id);
-    const parsed = validateFlow(readJson(join(dir, "flow.draft.json")));
-    if (!parsed.ok) throw new HttpError(400, "This recording has no valid flow to replay.");
-    const flow = parsed.flow;
+    const recordingFolder = folder(id);
+    let flow: Flow | undefined;
+    try {
+      flow = recordingFolder.workflow();
+    } catch {
+      /* corrupt: reported in the list */
+    }
+    if (!flow) throw new HttpError(400, "This recording has no valid flow to replay.");
     begin({
       kind: "replay",
       id,
@@ -274,9 +244,9 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       };
       if (opts.channel) ro.channel = opts.channel;
       const result = await replayFlow(flow, ro).finally(() => (replayAbort = undefined));
-      const bundle = readBundle(dir);
+      const bundle = recordingFolder.recording();
       const golden = compareWithGolden(flow, result.records, bundle.golden, bundle.annotations.list?.pageUrl ?? bundle.finalUrl);
-      writeJson(join(dir, "records.json"), result.records);
+      recordingFolder.saveItems(result.records);
       const ended = {
         "last-page": `Reached the last page (${endedWhy || "no next page"}).`,
         "max-pages": "Stopped at the page limit; there may be more.",
@@ -287,8 +257,8 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       const empty = result.records.length === 0;
       // With no items there is nothing to compare, so the warning stands in for the golden comparison.
       const goldenOk = empty || golden.ok;
-      const summary: ReplaySummary = { records: result.records.length, pages, ended, warnings: result.warnings, durationMs: result.durationMs, goldenOk, at: new Date().toISOString() };
-      writeJson(join(dir, "replay.json"), summary);
+      const summary: ReplayResult = { records: result.records.length, pages, ended, warnings: result.warnings, durationMs: result.durationMs, goldenOk, at: new Date().toISOString() };
+      recordingFolder.saveReplay(summary);
       update({
         phase: goldenOk ? "done" : "failed",
         message: `Replay found ${result.records.length} records on ${pages} page(s) in ${(result.durationMs / 1000).toFixed(1)} s${goldenOk ? "." : ", but they do not match the marked values."} ${ended}${result.warnings.map((w) => ` ⚠ ${w}`).join("")}`,
@@ -305,26 +275,31 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
 
   /** Changes what an existing recording's runs send: its draft flow (what replays and schedules use) and bundle. */
   function setIdentity(id: string, body: Record<string, unknown>) {
-    const dir = folder(id);
+    const recordingFolder = folder(id);
     if (busy() && job?.id === id) throw new HttpError(409, "This recording is in use. Stop it or wait for it to finish first.");
     const request = identityFrom(body);
-    const bundle = readJson<Record<string, unknown>>(join(dir, "bundle.json"))!;
+    const bundle = { ...recordingFolder.recording() };
     if (request) bundle.request = request;
     else delete bundle.request;
-    writeJson(join(dir, "bundle.json"), bundle);
-    const flow = readJson<Record<string, unknown>>(join(dir, "flow.draft.json"));
+    const flow: Record<string, unknown> | undefined = recordingFolder.workflow();
+    // The Workflow first: if the headers would make it invalid, nothing is changed.
     if (flow) {
-      if (request) flow.request = request;
-      else delete flow.request;
-      if (!validateFlow(flow).ok) throw new HttpError(400, "These headers would make the flow invalid.");
-      writeJson(join(dir, "flow.draft.json"), flow);
+      const edited = { ...flow };
+      if (request) edited.request = request;
+      else delete edited.request;
+      try {
+        recordingFolder.saveWorkflow(edited);
+      } catch {
+        throw new HttpError(400, "These headers would make the flow invalid.");
+      }
     }
+    recordingFolder.saveRecording(bundle);
     return list().find((r) => r.id === id);
   }
 
   /** Deletes a recording folder from disk (not while a job is using it). */
   function deleteRecording(id: string) {
-    const dir = folder(id);
+    const { dir } = folder(id);
     if (busy() && job?.id === id) throw new HttpError(409, "This recording is in use. Stop it or wait for it to finish first.");
     rmSync(dir, { recursive: true, force: true });
     if (job?.id === id) job = null;
@@ -347,38 +322,30 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
 
   function list(): RecordingSummary[] {
     const out: RecordingSummary[] = [];
-    for (const id of readdirSync(recordingsDir)) {
-      const dir = join(recordingsDir, id);
-      if (!ID.test(id) || !existsSync(join(dir, "bundle.json"))) continue;
-      let bundle;
-      try {
-        bundle = readBundle(dir);
-      } catch {
-        continue;
-      }
-      const meta = readJson<{ url?: string; country?: string; source?: string; createdAt?: string }>(join(dir, "meta.json")) ?? {};
+    for (const entry of listRecordings(recordingsDir)) {
+      const { id, recording: bundle, metadata: meta, workflow } = entry;
+      if (!bundle) continue; // without a readable Recording there is nothing to show or replay
       const s: RecordingSummary = {
         id,
-        url: meta.url ?? bundle.startUrl,
-        createdAt: meta.createdAt ?? bundle.createdAt,
+        url: meta?.url ?? bundle.startUrl,
+        createdAt: meta?.createdAt ?? bundle.createdAt,
         schema: bundle.annotations.schema,
         status: bundle.status,
         fields: bundle.annotations.fields.map((f) => f.field),
         nextPage: !!bundle.annotations.nextPage,
-        hasFlow: existsSync(join(dir, "flow.draft.json")),
+        hasFlow: !!workflow,
       };
-      if (meta.country) s.country = meta.country;
-      if (meta.source) s.source = meta.source;
+      if (meta) s.country = meta.country;
+      if (meta) s.source = meta.source;
       if (bundle.annotations.list) s.listCount = bundle.annotations.list.count;
-      const request = readJson<{ request?: RequestIdentity }>(join(dir, "flow.draft.json"))?.request ?? bundle.request;
+      const request = workflow ? workflow.request : bundle.request;
       if (request) s.request = request;
-      const check = readJson<CheckSummary>(join(dir, "check.json"));
-      if (check) s.check = check;
-      const replay = readJson<ReplaySummary>(join(dir, "replay.json"));
-      if (replay) s.replay = replay;
+      if (entry.unattendedTest) s.check = entry.unattendedTest;
+      if (entry.replay) s.replay = entry.replay;
+      if (entry.problems.length) s.problems = entry.problems;
       out.push(s);
     }
-    return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return out;
   }
 
   // ── HTTP ──────────────────────────────────────────────────────────────────
@@ -412,8 +379,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     if (method === "GET" && path === "/api/state") return send(res, 200, { job, recordings: list(), practiceUrl: new URL("/markets", practice.url).toString() });
     const records = /^\/api\/recordings\/([^/]+)\/records$/.exec(path);
     if (method === "GET" && records) {
-      const dir = folder(decodeURIComponent(records[1]!));
-      return send(res, 200, readJson<RecordValues[]>(join(dir, "records.json")) ?? []);
+      return send(res, 200, folder(decodeURIComponent(records[1]!)).items());
     }
     if (method === "POST") {
       const body = await readBody(req);

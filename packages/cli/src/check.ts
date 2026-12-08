@@ -5,7 +5,7 @@
 import { compileDraft } from "@webcrawler/compiler";
 import { formatIssues, validateFlow, type Flow } from "@webcrawler/dsl";
 import { compareWithGolden, replayFlow, type GoldenReport, type RecordValues } from "@webcrawler/executor";
-import type { Bundle } from "@webcrawler/recorder";
+import { PLACEHOLDER_MARKET, type Recording } from "@webcrawler/recordings";
 import type { Browser } from "playwright";
 
 export interface CheckOptions {
@@ -31,9 +31,9 @@ export interface CheckResult {
   warnings: string[];
 }
 
-export async function checkRecording(bundle: Bundle, opts: CheckOptions = {}): Promise<CheckResult> {
+export async function checkRecording(bundle: Recording, opts: CheckOptions = {}): Promise<CheckResult> {
   // Country and source name are needed for a valid flow but play no part in the check.
-  const draft = compileDraft(bundle, { country: "ZZ", sourceName: "check" });
+  const draft = compileDraft(bundle, { country: PLACEHOLDER_MARKET, sourceName: "check" });
   const base = { records: [], pages: 0, capped: false, warnings: draft.warnings };
   if (!draft.valid) return { ...base, ok: false, error: `The draft flow is not valid:\n${formatIssues(draft.issues)}` };
   const parsed = validateFlow(draft.flow);

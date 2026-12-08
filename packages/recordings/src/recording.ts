@@ -1,17 +1,12 @@
 /**
- * Recording bundle: everything captured in one recording session, written to a folder:
- *   bundle.json        this schema (actions, annotations, golden values, metadata)
- *   snapshots/NNNN.html trimmed DOM at each action (scripts/styles removed)
- *   screenshots/NNNN.png page right after each action
- *   network.har        all network traffic (API detection in Phase 7)
- *   trace.zip          Playwright trace (open with `npx playwright show-trace`)
+ * The Recording format: everything captured in one Recording (actions, marks, the marked values, metadata). It is
+ * saved as bundle.json in its Recording folder; folder.ts knows the rest of the folder's layout.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { FieldName, Fingerprint, RequestIdentity, Selectors, FIELD_SCHEMAS } from "@webcrawler/dsl";
 import { z } from "zod";
 
-export const BUNDLE_FORMAT = "webcrawler.bundle/v1" as const;
+/** The on-disk format tag. It keeps its old name so existing Recording folders still open. */
+export const RECORDING_FORMAT = "webcrawler.bundle/v1" as const;
 
 /** A recorded action in Recorder step shape, without the `id` the compiler assigns later. */
 export const RecordedStep = z.discriminatedUnion("type", [
@@ -82,7 +77,7 @@ export type FieldAnnotation = z.infer<typeof FieldAnnotation>;
 export const NextPageAnnotation = z.object({ selectors: Selectors, fingerprint: Fingerprint, text: z.string().optional(), at: z.number() });
 
 export const Annotations = z.object({
-  /** Field schema of the recording (ADR 0002). Bundles from before it are filings. */
+  /** Field schema of the Recording (ADR 0002). Recordings from before it are filings. */
   schema: z.enum(FIELD_SCHEMAS).default("filings"),
   list: ListAnnotation.nullable(),
   fields: z.array(FieldAnnotation),
@@ -91,8 +86,8 @@ export const Annotations = z.object({
 });
 export type Annotations = z.infer<typeof Annotations>;
 
-export const Bundle = z.object({
-  bundleFormat: z.literal(BUNDLE_FORMAT),
+export const Recording = z.object({
+  bundleFormat: z.literal(RECORDING_FORMAT),
   createdAt: z.string(),
   startUrl: z.string(),
   finalUrl: z.string(),
@@ -100,7 +95,7 @@ export const Bundle = z.object({
   viewport: z.object({ width: z.int(), height: z.int() }),
   browser: z.object({ name: z.string(), version: z.string() }),
   selectorAttribute: z.string().optional(),
-  /** How the browser identified itself while recording; the draft flow keeps it for every run. */
+  /** How the browser identified itself while recording; the Workflow keeps it for every Replay. */
   request: RequestIdentity.optional(),
   actions: z.array(RecordedAction),
   annotations: Annotations,
@@ -109,8 +104,4 @@ export const Bundle = z.object({
   files: z.object({ har: z.string(), trace: z.string().optional() }),
   status: z.enum(["finished", "aborted"]),
 });
-export type Bundle = z.infer<typeof Bundle>;
-
-export function readBundle(dir: string): Bundle {
-  return Bundle.parse(JSON.parse(readFileSync(join(dir, "bundle.json"), "utf8")));
-}
+export type Recording = z.infer<typeof Recording>;

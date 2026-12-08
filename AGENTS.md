@@ -13,6 +13,7 @@ pending (see the top of [docs/implementation-plan.md](docs/implementation-plan.m
 | Package | Holds |
 |---|---|
 | `packages/dsl` | The Workflow file format: schema, validation, request identity parsing |
+| `packages/recordings` | The Recording format and the Recording folder: the only code that knows a folder's files and names |
 | `packages/recorder` | Opens the browser for a Recording; the in-page toolbar is plain browser JS in `injected/recorder.js` |
 | `packages/compiler` | Turns a Recording into a Workflow |
 | `packages/executor` | Replays a Workflow and collects Items |

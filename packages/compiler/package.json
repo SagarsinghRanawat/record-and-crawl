@@ -13,7 +13,6 @@
     }
   },
   "dependencies": {
-    "@webcrawler/dsl": "*",
-    "@webcrawler/recorder": "*"
+    "@webcrawler/dsl": "*"
   }
 }

@@ -14,6 +14,9 @@
       "path": "packages/executor"
     },
     {
+      "path": "packages/recordings"
+    },
+    {
       "path": "packages/recorder"
     },
     {

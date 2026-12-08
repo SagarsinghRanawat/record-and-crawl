@@ -7,12 +7,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { REGISTRY_COMPANY, REGISTRY_FILINGS, registryDocumentPath, startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { startRecording, type Bundle } from "../src/index.js";
+import type { Recording } from "@webcrawler/recordings";
+import { startRecording } from "../src/index.js";
 import { driveRegistryRecording } from "./drive.js";
 
 let site: FixtureSite;
 let dir: string;
-let bundle: Bundle;
+let bundle: Recording;
 
 beforeAll(async () => {
   site = await startFixtureSite();

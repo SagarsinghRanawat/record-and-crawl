@@ -5,17 +5,25 @@
  * An optional `coach` (the guided tutorial) can watch actions, refuse marks with a message, replace "Finish recording",
  * and show its own panel above the toolbar (`setCoach`). Without a coach the recorder behaves as before.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
 import type { FieldSchema, RequestIdentity } from "@webcrawler/dsl";
 import { identityContextOptions, launchBrowser } from "@webcrawler/executor";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { bringWindowToFront } from "./window.js";
-import { Bundle, BUNDLE_FORMAT, RecordedStep as RecordedStepSchema, type Annotations, type FieldAnnotation, type RecordedAction, type RecordedStep } from "./bundle.js";
+import {
+  openRecordingFolder,
+  Recording,
+  RECORDING_FORMAT,
+  RecordedStep as RecordedStepSchema,
+  type Annotations,
+  type FieldAnnotation,
+  type RecordedAction,
+  type RecordedStep,
+} from "@webcrawler/recordings";
 
 export interface RecordOptions {
   url: string;
-  /** Bundle folder (created if missing). */
+  /** Recording folder (created if missing). */
   outDir: string;
   headless?: boolean;
   channel?: string;
@@ -32,7 +40,7 @@ export interface RecordOptions {
 
 export interface RecordResult {
   dir: string;
-  bundle: Bundle;
+  bundle: Recording;
 }
 
 /** A mark the user made in the overlay, before it is stored. */
@@ -79,7 +87,7 @@ export interface Coach {
    * Replaces what "Finish recording" does: the session keeps running. Return a message to refuse
    * (shown in the overlay status line).
    */
-  onFinish?(bundle: Bundle): string | undefined | Promise<string | undefined>;
+  onFinish?(bundle: Recording): string | undefined | Promise<string | undefined>;
   /** A coach panel button was clicked. */
   onButton?(id: string): void;
 }
@@ -92,7 +100,7 @@ export interface RecordingSession {
   /** Saves what was captured so far and closes the browser. */
   stop(): Promise<RecordResult>;
   /** The bundle as it stands, without stopping (no HAR or trace yet). */
-  current(): Promise<Bundle>;
+  current(): Promise<Recording>;
   /** Forgets all actions and marks and starts over at `url` (tutorial lessons). */
   restart(url: string): Promise<void>;
   /** Puts the browser window in front of the user's other windows (headed only). */
@@ -105,12 +113,10 @@ const INJECTED = new URL("../injected/recorder.js", import.meta.url);
 /** Navigation this soon after an action is attributed to that action. */
 const NAV_ATTRIBUTION_MS = 2_000;
 
-const pad = (n: number) => String(n).padStart(4, "0");
-
 export async function startRecording(opts: RecordOptions): Promise<RecordingSession> {
-  const dir = resolve(opts.outDir);
-  mkdirSync(join(dir, "snapshots"), { recursive: true });
-  mkdirSync(join(dir, "screenshots"), { recursive: true });
+  const folder = openRecordingFolder(opts.outDir);
+  const dir = folder.dir;
+  folder.prepareForCapture();
   const selectorAttribute = opts.selectorAttribute ?? "data-testid";
   const headless = opts.headless ?? false;
   // A fixed size taller than the screen pushes the bottom of the page (and the toolbar) off screen, so a headed
@@ -125,7 +131,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   const browser: Browser = await launchBrowser(launch);
   const context: BrowserContext = await browser.newContext({
     viewport: fitWindow ? null : viewport,
-    recordHar: { path: join(dir, "network.har"), content: "embed" },
+    recordHar: { path: folder.har.file, content: "embed" },
     ...identityContextOptions(opts.request),
   });
   await context.tracing.start({ screenshots: true, snapshots: true });
@@ -153,16 +159,14 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     const n = seq;
     const action: RecordedAction = { seq: n, at: Date.now(), url, step };
     if (extra.label) action.label = extra.label;
-    if (extra.dom !== undefined) {
-      action.snapshot = `snapshots/${pad(n)}.html`;
-      writeFileSync(join(dir, action.snapshot), extra.dom);
-    }
-    action.screenshot = `screenshots/${pad(n)}.png`;
+    if (extra.dom !== undefined) action.snapshot = folder.saveSnapshot(n, extra.dom);
+    const screenshot = folder.screenshot(n);
+    action.screenshot = screenshot.path;
     actions.push(action);
     // Screenshot shortly after the action so it shows the action's effect; best effort.
     pendingWork.push(
       new Promise((r) => setTimeout(r, 300))
-        .then(() => page.screenshot({ path: join(dir, action.screenshot!) }))
+        .then(() => page.screenshot({ path: screenshot.file }))
         .catch(() => {
           delete action.screenshot;
         }),
@@ -245,9 +249,9 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     if (!done) finalize("aborted").catch(() => undefined);
   });
 
-  function buildBundle(status: "finished" | "aborted", finalUrl: string, title: string, files: Bundle["files"]): Bundle {
-    return Bundle.parse({
-      bundleFormat: BUNDLE_FORMAT,
+  function buildBundle(status: "finished" | "aborted", finalUrl: string, title: string, files: Recording["files"]): Recording {
+    return Recording.parse({
+      bundleFormat: RECORDING_FORMAT,
       createdAt: new Date().toISOString(),
       startUrl,
       finalUrl,
@@ -264,7 +268,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     });
   }
 
-  async function current(): Promise<Bundle> {
+  async function current(): Promise<Recording> {
     let finalUrl = startUrl;
     let title = "";
     try {
@@ -273,7 +277,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     } catch {
       /* page closed */
     }
-    return buildBundle("aborted", finalUrl, title, { har: "network.har" });
+    return buildBundle("aborted", finalUrl, title, { har: folder.har.path });
   }
 
   async function finalize(status: "finished" | "aborted"): Promise<RecordResult> {
@@ -288,17 +292,17 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
       } catch {
         /* page already closed */
       }
-      const files: Bundle["files"] = { har: "network.har" };
+      const files: Recording["files"] = { har: folder.har.path };
       try {
-        await context.tracing.stop({ path: join(dir, "trace.zip") });
-        files.trace = "trace.zip";
+        await context.tracing.stop({ path: folder.trace.file });
+        files.trace = folder.trace.path;
       } catch {
         /* browser closed by the user */
       }
       await context.close().catch(() => undefined); // flushes network.har
       const bundle = buildBundle(status, finalUrl, title, files);
       await browser.close().catch(() => undefined);
-      writeFileSync(join(dir, "bundle.json"), JSON.stringify(bundle, null, 2) + "\n");
+      folder.saveRecording(bundle);
       return { dir, bundle };
     })();
     done.then(resolveFinished, rejectFinished);
@@ -320,8 +324,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
           return { width: w.innerWidth, height: w.innerHeight };
         });
       start.url = page.url();
-      start.snapshot = `snapshots/${pad(start.seq)}.html`;
-      writeFileSync(join(dir, start.snapshot), await page.content());
+      start.snapshot = folder.saveSnapshot(start.seq, await page.content());
     } finally {
       ignoreNavigation = false;
     }

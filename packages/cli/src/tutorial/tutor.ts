@@ -4,7 +4,8 @@
  * at the end of a lesson replays the recording and shows what the crawler extracted.
  */
 import { launchBrowser } from "@webcrawler/executor";
-import { startRecording, type Annotations, type Bundle, type Coach, type CoachView, type MarkEvent, type RecordedAction, type RecordingSession } from "@webcrawler/recorder";
+import { startRecording, type Coach, type CoachView, type MarkEvent, type RecordingSession } from "@webcrawler/recorder";
+import type { Annotations, RecordedAction, Recording } from "@webcrawler/recordings";
 import type { Browser, Page } from "playwright";
 import { checkRecording, type CheckResult } from "../check.js";
 import { FIELD_NAMES, lessons, type FieldStep, type Lesson } from "./lessons.js";
@@ -263,7 +264,7 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
       });
     },
 
-    async onFinish(bundle: Bundle) {
+    async onFinish(bundle: Recording) {
       const s = step();
       if (s.kind === "result") return "This lesson is done: use the buttons in the tutorial panel.";
       if (s.kind !== "finish") return refuse(`Not finished yet. ${stepText(s)}`);
@@ -296,7 +297,7 @@ ${text}` });
     },
   };
 
-  function resultView(check: CheckResult, bundle: Bundle): { view: CoachView; passed: boolean } {
+  function resultView(check: CheckResult, bundle: Recording): { view: CoachView; passed: boolean } {
     const l = lesson();
     const exp = l.expected;
     const n = check.records.length;
