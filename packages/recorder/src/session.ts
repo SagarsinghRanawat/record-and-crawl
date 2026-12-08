@@ -8,9 +8,8 @@
 import { readFileSync } from "node:fs";
 import { fieldRules, type FieldSchema, type RequestIdentity } from "@webcrawler/dsl";
 import { readSettings } from "@webcrawler/settings";
-import { identityContextOptions, launchBrowser } from "@webcrawler/executor";
+import { bringWindowToFront, identityContextOptions, launchBrowser } from "@webcrawler/executor";
 import type { Browser, BrowserContext, Page } from "playwright";
-import { bringWindowToFront } from "./window.js";
 import {
   openRecordingFolder,
   Recording,
