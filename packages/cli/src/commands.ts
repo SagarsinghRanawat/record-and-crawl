@@ -3,17 +3,25 @@
  *   webcrawler record <url> [--schema custom|filings] [--user-agent UA] [--header "Name: value"]... [--out DIR] [--headless] [--selector-attribute ATTR] [--channel NAME] [--skip-check]
  *   webcrawler tutorial [--channel NAME] [--out DIR]
  *   webcrawler compile <bundle-dir> --country CC --source-name NAME [--flow-id ID] [--out FILE]
- *   webcrawler replay <flow.json> [--golden BUNDLE_DIR] [--headed] [--max-records N] [--out FILE]
+ *   webcrawler replay <recording-folder | flow.json> [--golden BUNDLE_DIR] [--headed] [--max-records N] [--out FILE]
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { compileDraft } from "@webcrawler/compiler";
 import { formatIssues, parseRequestIdentity, validateFlow, type FlowStep } from "@webcrawler/dsl";
-import { compareWithGolden, replayFlow, type ReplayEvent } from "@webcrawler/executor";
+import type { ReplayEvent } from "@webcrawler/executor";
 import { startRecording } from "@webcrawler/recorder";
-import { createRecordingFolder, openRecordingFolder } from "@webcrawler/recordings";
-import { checkRecording, describeCheck } from "./check.js";
+import {
+  createRecordingFolder,
+  describeReplay,
+  openRecordingFolder,
+  replayRecording,
+  replayWorkflow,
+  runUnattendedTest,
+  type ReplayRecordingOptions,
+  type ReplaySummary,
+} from "@webcrawler/recordings";
 import { tutorial } from "./tutorial.js";
 
 export interface Io {
@@ -27,7 +35,7 @@ const USAGE = `Usage:
   webcrawler record <url> [--schema custom|filings] [--user-agent UA] [--header "Name: value"]... [--out DIR] [--headless] [--selector-attribute ATTR] [--channel chrome|msedge|chromium] [--skip-check]
   webcrawler tutorial [--channel chrome|msedge|chromium] [--out DIR]
   webcrawler compile <bundle-dir> --country CC --source-name NAME [--flow-id ID] [--out FILE]
-  webcrawler replay <flow.json> [--golden BUNDLE_DIR] [--headed] [--max-records N] [--out FILE] [--channel NAME]`;
+  webcrawler replay <recording-folder | flow.json> [--golden BUNDLE_DIR] [--headed] [--max-records N] [--out FILE] [--channel NAME]`;
 
 function outline(steps: FlowStep[], depth = 0): string[] {
   return steps.flatMap((s) => [`${"  ".repeat(depth + 1)}${s.id.padEnd(30 - depth * 2)} ${s.type}`, ...("steps" in s ? outline(s.steps, depth + 1) : [])]);
@@ -81,12 +89,12 @@ async function record(args: string[], io: Io): Promise<number> {
   if (bundle.status !== "finished") return 1;
   if (values["skip-check"]) return 0;
 
-  io.out("\nChecking the recording: compiling a draft flow and replaying it (headless)…");
-  const checkOpts: Parameters<typeof checkRecording>[1] = {};
-  if (values.channel) checkOpts.channel = values.channel;
-  const check = await checkRecording(bundle, checkOpts);
-  for (const line of describeCheck(check)) io.out(line);
-  if (!check.ok) {
+  io.out("\nUnattended test: compiling the Workflow and replaying it in a hidden browser…");
+  const testOpts: ReplayRecordingOptions = {};
+  if (values.channel) testOpts.channel = values.channel;
+  const test = await runUnattendedTest(openRecordingFolder(dir), testOpts);
+  for (const line of describeReplay(test)) io.out(`  ${line}`);
+  if (!test.ok) {
     io.err("The recording was saved, but it does not replay cleanly. Consider recording again (try `webcrawler tutorial`).");
     return 1;
   }
@@ -150,49 +158,47 @@ async function replay(args: string[], io: Io): Promise<number> {
       channel: { type: "string" },
     },
   });
-  const file = positionals[0];
-  if (!file) {
+  const target = positionals[0];
+  if (!target) {
     io.err(USAGE);
     return 2;
   }
-  const parsed = validateFlow(JSON.parse(readFileSync(file, "utf8")));
-  if (!parsed.ok) {
-    io.err(`Flow is not valid:\n${formatIssues(parsed.issues)}`);
-    return 1;
-  }
-  const flow = parsed.flow;
-  const opts: Parameters<typeof replayFlow>[1] = {
+  const opts: ReplayRecordingOptions = {
     headless: !values.headed,
     onEvent: (e) => {
       const line = describeEvent(e);
       if (line) io.out(line);
     },
   };
-  if (values["max-records"]) opts.maxRecords = Number(values["max-records"]);
+  if (values["max-records"]) opts.maxItems = Number(values["max-records"]);
   if (values.channel) opts.channel = values.channel;
 
-  io.out(`Replaying "${flow.title}" (${flow.flowId} v${flow.version})`);
-  const result = await replayFlow(flow, opts);
-  io.out(`\n${result.records.length} records in ${(result.durationMs / 1000).toFixed(1)} s`);
-  for (const r of result.records.slice(0, 5)) io.out(`  ${JSON.stringify(r)}`);
-  if (result.records.length > 5) io.out(`  … ${result.records.length - 5} more`);
-  if (values.out) {
-    writeFileSync(values.out, JSON.stringify(result.records, null, 2) + "\n");
-    io.out(`Records written to ${values.out}`);
-  }
-
-  if (values.golden) {
-    const bundle = openRecordingFolder(values.golden).recording();
-    const report = compareWithGolden(flow, result.records, bundle.golden, bundle.annotations.list?.pageUrl ?? bundle.finalUrl);
-    if (report.ok) io.out(`\nGolden check: ✓ all ${report.checked} recorded examples match`);
-    else {
-      io.err(`\nGolden check: ✗ ${report.missing.length} missing, ${report.mismatches.length} mismatched`);
-      for (const k of report.missing) io.err(`  missing record ${k}`);
-      for (const m of report.mismatches) io.err(`  ${m.key} ${m.field}: expected ${JSON.stringify(m.expected)}, got ${JSON.stringify(m.actual)}`);
+  let summary: ReplaySummary;
+  if (statSync(target).isDirectory()) {
+    // A Recording folder: replays its Workflow and keeps the result in the folder.
+    const folder = openRecordingFolder(target);
+    io.out(`Replaying the Recording in ${folder.dir}`);
+    summary = await replayRecording(folder, opts);
+  } else {
+    const parsed = validateFlow(JSON.parse(readFileSync(target, "utf8")));
+    if (!parsed.ok) {
+      io.err(`Flow is not valid:\n${formatIssues(parsed.issues)}`);
       return 1;
     }
+    const flow = parsed.flow;
+    io.out(`Replaying "${flow.title}" (${flow.flowId} v${flow.version})`);
+    summary = await replayWorkflow(flow, values.golden ? { ...opts, comparedWith: openRecordingFolder(values.golden).recording() } : opts);
   }
-  return result.records.length ? 0 : 1;
+
+  io.out("");
+  for (const line of describeReplay(summary)) io.out(line);
+  for (const r of summary.items.slice(0, 5)) io.out(`  ${JSON.stringify(r)}`);
+  if (summary.items.length > 5) io.out(`  … ${summary.items.length - 5} more`);
+  if (values.out) {
+    writeFileSync(values.out, JSON.stringify(summary.items, null, 2) + "\n");
+    io.out(`Items written to ${values.out}`);
+  }
+  return summary.ok && summary.items.length ? 0 : 1;
 }
 
 export async function main(argv: string[], io: Io = defaultIo): Promise<number> {

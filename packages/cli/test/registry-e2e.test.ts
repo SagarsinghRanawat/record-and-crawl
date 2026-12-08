@@ -8,8 +8,6 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { REGISTRY_COMPANY, REGISTRY_FILINGS, registryDocumentPath, startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
 import { startRecording } from "@webcrawler/recorder";
-import { openRecordingFolder } from "@webcrawler/recordings";
-import { checkRecording, describeCheck } from "../src/check.js";
 import { driveRegistryRecording } from "../../recorder/test/drive.js";
 import { main, type Io } from "../src/index.js";
 
@@ -46,19 +44,11 @@ describe("registry table: record → compile → replay", () => {
   it("replays all rows of all pages with absolute PDF links", async () => {
     const c = capture();
     const code = await main(["replay", join(dir, "flow.json"), "--golden", join(dir, "recording"), "--out", join(dir, "records.json")], c.io);
-    expect(c.text()).toContain("Golden check: ✓");
+    expect(c.text()).toContain("✓ your 2 marked Items match");
     expect(code).toBe(0);
     const records = JSON.parse(readFileSync(join(dir, "records.json"), "utf8")) as Record<string, string>[];
     expect(records).toHaveLength(REGISTRY_FILINGS.length);
     expect(records.map((r) => r.document_url)).toEqual(REGISTRY_FILINGS.map((f) => `${site.url}${registryDocumentPath(f)}`));
     expect(records[59]).toMatchObject({ filing_date: REGISTRY_FILINGS[59]!.date });
-  });
-
-  it("quick check after recording: replays two pages and confirms the marked rows", async () => {
-    const check = await checkRecording(openRecordingFolder(join(dir, "recording")).recording());
-    expect(check.ok).toBe(true);
-    expect(check.pages).toBe(2);
-    expect(check.capped).toBe(true);
-    expect(describeCheck(check).join("\n")).toMatch(/50\+ records from 2 pages[\s\S]*✓ your 2 marked rows match/);
   });
 });

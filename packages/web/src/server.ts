@@ -14,9 +14,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { checkRecording } from "@webcrawler/cli";
 import { startTutorial, type TutorialHandle } from "@webcrawler/tutorial";
-import { compileDraft } from "@webcrawler/compiler";
 import { parseRequestIdentity, type Flow, type RequestIdentity } from "@webcrawler/dsl";
 import { compareWithGolden, replayFlow } from "@webcrawler/executor";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
@@ -28,6 +26,7 @@ import {
   PLACEHOLDER_MARKET,
   type RecordingFolder,
   type ReplayResult,
+  runUnattendedTest,
   type UnattendedTestResult,
 } from "@webcrawler/recordings";
 import type { Page } from "playwright";
@@ -178,20 +177,14 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
         return;
       }
       update({ phase: "checking", message: "Checking: the crawler is replaying your recording on its own…" });
-      const check = await checkRecording(bundle, {
+      // Compiles the Workflow once, with this market and source, and keeps it with the result.
+      const check = await runUnattendedTest(folder, {
         ...(opts.channel ? { channel: opts.channel } : {}),
-        onProgress: ({ page, records }) => update({ message: `Checking: page ${page} · ${records} records found…` }),
+        onProgress: ({ page, items }) => update({ message: `Checking: page ${page} · ${items} records found…` }),
       });
-      const summary: UnattendedTestResult = { ok: check.ok, records: check.records.length, pages: check.pages, capped: check.capped, warnings: check.warnings };
-      if (check.error) summary.error = check.error;
-      folder.saveUnattendedTest(summary);
-      folder.saveItems(check.records);
-      const draft = compileDraft(bundle, { country, sourceName: source });
-      // An invalid draft is not kept: the Unattended test has already said why it failed.
-      if (draft.valid) folder.saveWorkflow(draft.flow);
       update(
         check.ok
-          ? { phase: "done", message: `Recorded. The check found ${check.records.length}${check.capped ? "+" : ""} records on ${check.pages} page(s) and they match what you marked.` }
+          ? { phase: "done", message: `Recorded. The check found ${check.items.length}${check.capped ? "+" : ""} records on ${check.pages} page(s) and they match what you marked.` }
           : { phase: "failed", message: `Saved, but the check failed: ${check.error ?? "unknown reason"} Try recording again, or do the tutorial first.` },
       );
     });
@@ -200,7 +193,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   function startTutorialJob() {
     begin({ kind: "tutorial", title: "Recorder tutorial", phase: "running", message: "Opening the tutorial…" });
     run(async () => {
-      const t: Parameters<typeof startTutorial>[0] = { siteUrl: practice.url, outDir: mkdtempSync(join(tmpdir(), "webcrawler-tutorial-")), headless, check: checkRecording };
+      const t: Parameters<typeof startTutorial>[0] = { siteUrl: practice.url, outDir: mkdtempSync(join(tmpdir(), "webcrawler-tutorial-")), headless };
       if (opts.channel) t.channel = opts.channel;
       if (opts.openToolbarForTests) t.openToolbarForTests = true;
       tutorial = await startTutorial(t);

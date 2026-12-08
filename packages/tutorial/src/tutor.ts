@@ -1,36 +1,20 @@
 /**
  * Guided recorder tutorial: runs the real recorder on the fixture site with a coach that walks through each lesson step
  * by step, checks every mark against the lesson's answer key, refuses wrong marks with an explanation (blocking), and
- * at the end of a lesson replays the recording and shows what the crawler extracted.
+ * at the end of a lesson runs the Unattended test on the Recording and shows what the crawler extracted.
  */
-import { launchBrowser, type RecordValues } from "@webcrawler/executor";
+import { join } from "node:path";
+import { launchBrowser } from "@webcrawler/executor";
 import { startRecording, type Coach, type CoachView, type MarkEvent, type RecordingSession } from "@webcrawler/recorder";
-import type { Annotations, RecordedAction, Recording } from "@webcrawler/recordings";
+import { openRecordingFolder, runUnattendedTest, type Annotations, type RecordedAction, type Recording, type ReplaySummary } from "@webcrawler/recordings";
 import type { Browser, Page } from "playwright";
 import { FIELD_NAMES, lessons, type FieldStep, type Lesson } from "./lessons.js";
-
-/** What the tutorial reads from the Unattended test run at the end of each lesson. */
-export interface TutorialCheckResult {
-  ok: boolean;
-  records: RecordValues[];
-  /** Highest page number the Replay reached. */
-  pages: number;
-  /** Why the check failed, in plain words. */
-  error?: string;
-}
-
-/** Runs the Unattended test on a lesson's Recording; callers pass the CLI's `checkRecording`. */
-export type TutorialCheck = (
-  bundle: Recording,
-  opts: { browser: Browser; maxRecords: number; onProgress: (p: { page: number; records: number }) => void },
-) => Promise<TutorialCheckResult>;
 
 export interface TutorialOptions {
   /** Base URL of a running fixture site. */
   siteUrl: string;
+  /** Where the Recording is kept; each lesson's finished Recording and its Unattended test go in `lessons/<lesson>`. */
   outDir: string;
-  /** Replays each lesson's Recording and compares the Items with the marked values. */
-  check: TutorialCheck;
   headless?: boolean;
   channel?: string;
   /** Lesson to start at (0-based). */
@@ -291,11 +275,13 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
 ${text}` });
       busy("Starting…");
       let last = "";
-      const check = await opts.check(bundle, {
+      const folder = openRecordingFolder(join(opts.outDir, "lessons", lesson().id));
+      folder.saveRecording(bundle);
+      const check = await runUnattendedTest(folder, {
         browser: await headlessBrowser(),
-        maxRecords: 1_000,
-        onProgress: ({ page, records }) => {
-          const text = `Page ${page} · ${records} ${records === 1 ? singular(lesson().noun) : lesson().noun} found`;
+        maxItems: 1_000,
+        onProgress: ({ page, items }) => {
+          const text = `Page ${page} · ${items} ${items === 1 ? singular(lesson().noun) : lesson().noun} found`;
           if (text !== last) busy((last = text));
         },
       });
@@ -316,10 +302,10 @@ ${text}` });
     },
   };
 
-  function resultView(check: TutorialCheckResult, bundle: Recording): { view: CoachView; passed: boolean } {
+  function resultView(check: ReplaySummary, bundle: Recording): { view: CoachView; passed: boolean } {
     const l = lesson();
     const exp = l.expected;
-    const n = check.records.length;
+    const n = check.items.length;
     const passed = check.ok && n === exp.records && check.pages === exp.pages;
     const columns = bundle.annotations.fields.map((f) => f.field);
     const last = li + 1 >= all.length;
@@ -332,7 +318,7 @@ ${text}` });
     };
     if (passed) {
       v.feedback = { tone: "ok", text: `✓ All ${exp.records} ${l.noun}, and your 2 marked ${l.noun} match what you marked.` };
-      v.table = { columns, rows: check.records.slice(0, 5).map((r) => columns.map((c) => r[c] ?? null)) };
+      v.table = { columns, rows: check.items.slice(0, 5).map((r) => columns.map((c) => r[c] ?? null)) };
       v.bullets = l.recap;
       v.buttons!.push(last ? { id: "finish-tutorial", label: "Finish tutorial", primary: true } : { id: "next-lesson", label: "Next lesson", primary: true });
     } else {
