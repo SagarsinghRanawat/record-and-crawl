@@ -9,6 +9,8 @@ export interface LaunchBrowserOptions {
   /** Force a channel: "chromium" (bundled), "chrome", "msedge", … */
   channel?: string;
   slowMo?: number;
+  /** Extra browser command-line switches, e.g. --start-maximized. */
+  args?: string[];
 }
 
 export async function launchBrowser(opts: LaunchBrowserOptions = {}): Promise<Browser> {
@@ -18,6 +20,7 @@ export async function launchBrowser(opts: LaunchBrowserOptions = {}): Promise<Br
   for (const channel of order) {
     const launch: LaunchOptions = { headless: opts.headless ?? true };
     if (opts.slowMo !== undefined) launch.slowMo = opts.slowMo;
+    if (opts.args) launch.args = opts.args;
     if (channel !== "chromium") launch.channel = channel;
     try {
       return await chromium.launch(launch);

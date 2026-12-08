@@ -20,6 +20,8 @@ export type RowKey = Record<string, (raw: string) => boolean>;
 
 export interface FieldStep {
   field: string;
+  /** CSS selector of the element to click in entry 1 (the coach points at it). */
+  target: string;
   /** What to call it in messages ("the date"). */
   label: string;
   text: string;
@@ -38,14 +40,16 @@ export interface Lesson {
   /** Path of the list page. Marks are only accepted there. */
   listPath: string;
   /** Present when the lesson starts with clicking through to the list. */
-  walk?: { text: string; done: string };
+  walk?: { text: string; done: string; target: string };
   listText: string;
+  /** The two elements to click when marking the list (entry 1, entry 2). */
+  listTargets: [string, string];
   /** Accepted entry counts for the list mark (entries on one page). */
   counts: number[];
   rows: RowKey[];
   fields: FieldStep[];
   /** How to recognise the right next-page control, or null when the list has only one page. */
-  next: { text: string; matches: (fp: Fingerprint) => boolean } | null;
+  next: { text: string; matches: (fp: Fingerprint) => boolean; target: string } | null;
   noNextText?: string;
   expected: { records: number; pages: number };
   noun: string;
@@ -82,7 +86,9 @@ export function lessons(): Lesson[] {
       walk: {
         text: "Step 1 is the route. Click the “Company filings” tile (it appears after a moment). Each click you make now becomes a step the crawler repeats on every run.",
         done: "You reached the list. That tile click is now step 1 of the route.",
+        target: `[data-testid="filings-tile"]`,
       },
+      listTargets: ["li.filing:nth-child(1) time", "li.filing:nth-child(2) time"],
       listText:
         "Show the crawler what one entry is. Press “Mark list items” in the toolbar, then click the date of the first filing and the date of the second filing.",
       counts: [PAGE_SIZE, FILINGS.length % PAGE_SIZE || PAGE_SIZE],
@@ -95,24 +101,29 @@ export function lessons(): Lesson[] {
       fields: [
         {
           field: "title",
+          target: "li.filing:nth-child(1) a.title",
           label: "title",
           text: "Now the fields. Click the title of filing 1 (the blue link). In the Field box choose “title”, set “Value from” to “text”, and press Save field.",
           praise: "One mark = one rule for every entry.",
         },
         {
           field: "document_url",
+          target: "li.filing:nth-child(1) a.title",
           label: "document link",
           text: "The same link also holds the document's address. Click the title link again, choose “document_url”, keep “Value from: href”, and Save.",
           praise: "Same element, different value: its text is the title, its href is the document.",
         },
         {
           field: "filing_date",
+          target: "li.filing:nth-child(1) time",
           label: "date",
           text: "Click the date of filing 1 and save it as “filing_date”. “Value from: datetime” gives a clean date; “text” works too.",
         },
-        { field: "company_name", label: "company name", text: "Last field: click the company name in filing 1 and save it as “company_name” (Value from: text)." },
+        { field: "company_name", target: "li.filing:nth-child(1) .company", label: "company name", text: "Last field: click the company name in filing 1 and save it as “company_name” (Value from: text)." },
       ],
-      next: { text: "Press “Mark next page”, then click “Next ›” below the list.", matches: (fp) => fp.tag === "a" && /(^|\s)next(\s|$)/.test(fp.attributes?.class ?? "") },
+      next: { text: "Press “Mark next page”, then click “Next ›” below the list.", matches: (fp) => fp.tag === "a" && /(^|\s)next(\s|$)/.test(fp.attributes?.class ?? ""),
+        target: "a.next",
+      },
       expected: { records: FILINGS.length, pages: Math.ceil(FILINGS.length / PAGE_SIZE) },
       noun: "filings",
       recap: [
@@ -132,6 +143,7 @@ export function lessons(): Lesson[] {
       listPath: `/registry/company/${REGISTRY_COMPANY}/filing-history`,
       listText:
         "Here the route is just this page, so start marking. Press “Mark list items”, then click the date in the first row and the date in the second row. Two cells of the same row are not two entries.",
+      listTargets: ["#fhTable tr:nth-child(2) > td:nth-child(1)", "#fhTable tr:nth-child(3) > td:nth-child(1)"],
       counts: [REGISTRY_PAGE_SIZE, REGISTRY_FILINGS.length % REGISTRY_PAGE_SIZE || REGISTRY_PAGE_SIZE],
       rows: REGISTRY_FILINGS.map((f) => ({
         filing_date: oneOf(f.displayDate),
@@ -139,15 +151,17 @@ export function lessons(): Lesson[] {
         document_url: oneOf(registryDocumentPath(f)),
       })),
       fields: [
-        { field: "filing_date", label: "date", text: "Click the date in row 1 and save it as “filing_date” (Value from: text)." },
+        { field: "filing_date", target: "#fhTable tr:nth-child(2) > td:nth-child(1)", label: "date", text: "Click the date in row 1 and save it as “filing_date” (Value from: text)." },
         {
           field: "title",
+          target: "#fhTable tr:nth-child(2) > td:nth-child(3)",
           label: "description",
           text: "Click the description cell of row 1 (click beside the bold words, so the whole cell is picked) and save it as “title”.",
           hint: "Pick the whole description cell, not just the bold part: click to the right of the text, or use “Parent ↑”.",
         },
         {
           field: "document_url",
+          target: "#fhTable tr:nth-child(2) a.download",
           label: "PDF link",
           text: "Click “View PDF” in row 1 and save it as “document_url”. The value is the link's address (href), not the words “View PDF”.",
         },
@@ -155,6 +169,7 @@ export function lessons(): Lesson[] {
       next: {
         text: "Press “Mark next page” and click “Next” after the page numbers. A page number like “2” only works once; “Next” works from every page.",
         matches: (fp) => fp.attributes?.id === "next-page",
+        target: "#next-page",
       },
       expected: { records: REGISTRY_FILINGS.length, pages: Math.ceil(REGISTRY_FILINGS.length / REGISTRY_PAGE_SIZE) },
       noun: "filings",
@@ -172,6 +187,7 @@ export function lessons(): Lesson[] {
       startPath: "/notices",
       listPath: "/notices",
       listText: "Press “Mark list items” and click the title of the first notice, then the title of the second notice.",
+      listTargets: ["article.notice:nth-of-type(1) h3", "article.notice:nth-of-type(2) h3"],
       counts: [NOTICES.length],
       rows: NOTICES.map((n) => ({
         title: oneOf(n.title),
@@ -179,14 +195,15 @@ export function lessons(): Lesson[] {
         document_url: oneOf(n.file),
       })),
       fields: [
-        { field: "title", label: "title", text: "Click the title of notice 1 and save it as “title”." },
+        { field: "title", target: "article.notice:nth-of-type(1) h3", label: "title", text: "Click the title of notice 1 and save it as “title”." },
         {
           field: "filing_date",
+          target: "article.notice:nth-of-type(1) time",
           label: "date",
           text: "Click the date of notice 1 and save it as “filing_date”.",
           hint: "Click the date itself, not the whole “Published …” line: the word “Published” would end up in the value.",
         },
-        { field: "document_url", label: "document link", text: "Click “Download (PDF)” in notice 1 and save it as “document_url”." },
+        { field: "document_url", target: "article.notice:nth-of-type(1) a.download", label: "document link", text: "Click “Download (PDF)” in notice 1 and save it as “document_url”." },
       ],
       next: null,
       noNextText: "Look below the list: there is no “Next” or page numbers. Press “There is no next page” in this panel.",

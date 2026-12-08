@@ -13,6 +13,8 @@ export interface CheckOptions {
   channel?: string;
   /** Stop after this many records. Default: two pages' worth (enough to prove pagination), at least 20. */
   maxRecords?: number;
+  /** Called as the replay goes: the page it is on and the records found so far. */
+  onProgress?: (p: { page: number; records: number }) => void;
 }
 
 export interface CheckResult {
@@ -40,11 +42,15 @@ export async function checkRecording(bundle: Bundle, opts: CheckOptions = {}): P
 
   const maxRecords = opts.maxRecords ?? Math.max(20, 2 * (bundle.annotations.list?.count ?? 10));
   let pages = 1;
+  let found = 0;
   const replayOpts: Parameters<typeof replayFlow>[1] = {
     headless: true,
     maxRecords,
     onEvent: (e) => {
       if (e.type === "page") pages = Math.max(pages, e.page);
+      else if (e.type === "record") found += 1;
+      else return;
+      opts.onProgress?.({ page: pages, records: found });
     },
   };
   if (opts.browser) replayOpts.browser = opts.browser;

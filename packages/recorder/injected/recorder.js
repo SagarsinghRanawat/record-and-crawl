@@ -3,9 +3,10 @@
  *
  * - Record mode: reports click / change / Enter actions with several locator candidates + a fingerprint + a trimmed DOM snapshot.
  * - Annotation modes (toolbar, bottom-right): mark 2 list items, mark fields (with "parent" to widen the selection),
- *   mark the next-page control, pick the dedupe key, finish.
+ *   mark the next-page control, pick the dedupe key, finish. The field form opens beside the clicked element.
  * - Once a list is marked, every entry it matches gets a dashed outline; saved fields show their row 1 and row 2 values.
- * - Optional coach panel (guided tutorial) above the toolbar, rendered from views Node pushes.
+ * - Optional coach panel (guided tutorial), rendered from views Node pushes. It sits beside what to click next, with an
+ *   arrow and a pulsing ring (view.point), or above the toolbar when there is nothing to point at.
  * Node side bindings: __wcAction, __wcMark (may refuse a mark), __wcState, __wcFinish, __wcCoach (see src/session.ts).
  * Recording state (marks, mode) lives in Node so it survives page navigations.
  */
@@ -447,25 +448,54 @@
     if (document.getElementById(HOST_ID)) return;
     const host = document.createElement("div");
     host.id = HOST_ID;
-    host.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483647;";
+    host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647;";
     const root = host.attachShadow({ mode: "open" });
     root.innerHTML = `
       <style>
         * { box-sizing: border-box; font: 13px/1.4 system-ui, sans-serif; }
-        .panel, .coach { position: relative; z-index: 1; }
-        .panel { background: #111827; color: #f9fafb; border-radius: 10px; padding: 10px; width: 340px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+        .panel { position: fixed; right: 16px; bottom: 16px; pointer-events: auto; max-height: calc(100vh - 32px); overflow: auto;
+                 background: #111827; color: #f9fafb; border-radius: 10px; padding: 10px; width: 340px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
         .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
         button { background: #374151; color: #f9fafb; border: 0; border-radius: 6px; padding: 5px 8px; cursor: pointer; }
         button.active { background: #2563eb; }
         button.primary { background: #16a34a; }
         select, input { width: 100%; margin-top: 4px; padding: 4px; border-radius: 4px; border: 0; color: #111; }
-        .status { margin-top: 6px; color: #d1d5db; min-height: 1.4em; }
-        .marks { margin-top: 6px; max-height: 140px; overflow: auto; color: #e5e7eb; }
-        .marks div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .form { display: none; margin-top: 8px; background: #1f2937; padding: 8px; border-radius: 6px; }
+        .status { margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: #1f2937; color: #d1d5db; min-height: 1.4em; white-space: pre-line; }
+        .status.ok { background: #14532d; color: #dcfce7; }
+        .status.warn { background: #713f12; color: #fef3c7; }
+        .status.error { background: #7f1d1d; color: #fee2e2; }
+        .panel > label { display: block; margin-top: 8px; padding-top: 6px; border-top: 1px solid #374151; }
+        .marks { margin-top: 8px; max-height: 220px; overflow: auto; color: #e5e7eb; }
+        .mk-sec { display: flex; align-items: baseline; gap: 6px; margin-top: 4px; }
+        .mk-sec .mk-n { flex: none; width: 16px; height: 16px; border-radius: 50%; background: #374151; color: #9ca3af;
+                        font-size: 11px; line-height: 16px; text-align: center; }
+        .mk-sec.done .mk-n { background: #16a34a; color: #fff; }
+        .mk-sec .mk-h { font-weight: 600; }
+        .mk-sec .mk-v { color: #9ca3af; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .mk-sec.done .mk-v { color: #e5e7eb; }
+        table.mk { width: 100%; border-collapse: collapse; margin: 4px 0 2px 22px; width: calc(100% - 22px); table-layout: fixed; }
+        table.mk th, table.mk td { font-size: 11px; text-align: left; padding: 2px 4px; border-bottom: 1px solid #374151;
+                                   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        table.mk th { color: #9ca3af; font-weight: 600; }
+        table.mk th:first-child, table.mk td:first-child { width: 32%; color: #93c5fd; }
+        table.mk td.warn { color: #fca5a5; }
+        table.mk td.page { color: #d1d5db; font-style: italic; }
+        button:disabled { opacity: .75; cursor: progress; }
+        .spin { display: inline-block; width: 11px; height: 11px; margin-right: 6px; vertical-align: -1px; border: 2px solid currentColor;
+                border-right-color: transparent; border-radius: 50%; animation: wc-spin .7s linear infinite; }
+        @keyframes wc-spin { to { transform: rotate(360deg); } }
+        .form { display: none; position: fixed; pointer-events: auto; width: 300px; background: #111827; color: #f9fafb; padding: 10px;
+                border: 2px solid #2563eb; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+        .form .f-head { font-weight: 600; margin-bottom: 4px; }
+        .form label { display: block; margin-top: 6px; }
+        .form .f-msg { display: none; margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: #fee2e2; color: #7f1d1d; white-space: pre-line; }
         .title { font-weight: 600; }
-        .coach { display: none; background: #fffbeb; color: #1f2937; border: 2px solid #f59e0b; border-radius: 10px; padding: 10px 12px;
-                 width: 340px; margin-bottom: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.25); max-height: 60vh; overflow: auto; }
+        .coach { display: none; position: fixed; pointer-events: auto; background: #fffbeb; color: #1f2937; border: 2px solid #f59e0b;
+                 border-radius: 10px; padding: 10px 12px; width: 340px; box-shadow: 0 8px 24px rgba(0,0,0,.25); max-height: 60vh; overflow: auto; }
+        .arrow { display: none; position: fixed; pointer-events: none; width: 16px; height: 16px; background: #fffbeb;
+                 border: 2px solid #f59e0b; transform: rotate(45deg); }
+        .ring { display: none; position: fixed; pointer-events: none; border: 3px solid #f59e0b; border-radius: 6px; animation: wc-pulse 1.4s infinite; }
+        @keyframes wc-pulse { 0% { box-shadow: 0 0 0 0 rgba(245,158,11,.7); } 70% { box-shadow: 0 0 0 12px rgba(245,158,11,0); } 100% { box-shadow: 0 0 0 0 rgba(245,158,11,0); } }
         .coach .c-title { font-weight: 700; }
         .coach .c-progress { color: #92400e; font-size: 12px; }
         .coach .c-text { margin-top: 6px; white-space: pre-line; }
@@ -473,6 +503,9 @@
         .coach .c-feedback.ok { display: block; background: #dcfce7; color: #14532d; }
         .coach .c-feedback.error { display: block; background: #fee2e2; color: #7f1d1d; }
         .coach .c-feedback.info { display: block; background: #e0f2fe; color: #0c4a6e; }
+        .coach .c-feedback.busy { display: block; background: #e0f2fe; color: #0c4a6e; }
+        .coach .c-feedback.busy::before { content: ""; display: inline-block; width: 11px; height: 11px; margin-right: 6px; vertical-align: -1px;
+                                          border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: wc-spin .7s linear infinite; }
         .coach table { margin-top: 8px; border-collapse: collapse; width: 100%; }
         .coach th, .coach td { font-size: 11px; text-align: left; border-bottom: 1px solid #fde68a; padding: 2px 4px;
                                max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -484,14 +517,6 @@
         .ol span { position: absolute; left: -2px; top: -18px; background: #f59e0b; color: #111; font: 600 11px/16px system-ui, sans-serif; padding: 0 5px; border-radius: 3px; }
       </style>
       <div id="outlines"></div>
-      <div class="coach" id="coach">
-        <div class="c-title" id="coach-title"></div>
-        <div class="c-progress" id="coach-progress"></div>
-        <div class="c-text" id="coach-text"></div>
-        <div class="c-feedback" id="coach-feedback"></div>
-        <div id="coach-extra"></div>
-        <div class="row" id="coach-buttons"></div>
-      </div>
       <div class="panel" part="panel">
         <div class="title">● Recording</div>
         <div class="row">
@@ -500,20 +525,32 @@
           <button data-mode="field">Mark field</button>
           <button data-mode="next">Mark next page</button>
         </div>
-        <div class="form" id="field-form">
-          <div id="field-el"></div>
-          <button id="parent" title="Select the parent element">Parent ↑</button>
-          <label>Field<select id="field-name">${ROOT_FIELDS.map((f) => `<option value="${f}">${f}</option>`).join("")}<option value="__extra">extra_info…</option></select></label>
-          <input id="extra-name" placeholder="extra_info key (snake_case)" style="display:none">
-          <label>Value from<select id="field-attr"></select></label>
-          <div class="row"><button id="save-field" class="primary">Save field</button><button id="cancel-field">Cancel</button></div>
-        </div>
         <div class="marks" id="marks"></div>
         <label>Dedupe key<select id="dedupe"></select></label>
         <div class="row"><button id="finish" class="primary">Finish recording</button></div>
         <div class="status" id="status">Click through the site. Then mark the list, fields and next page.</div>
       </div>
-      <div id="highlight" style="position:fixed;pointer-events:none;border:2px solid #2563eb;background:rgba(37,99,235,.12);display:none;"></div>`;
+      <div id="highlight" style="position:fixed;pointer-events:none;border:2px solid #2563eb;background:rgba(37,99,235,.12);display:none;"></div>
+      <div class="ring" id="ring"></div>
+      <div class="form" id="field-form">
+        <div class="f-head">Save this as a field</div>
+        <div id="field-el"></div>
+        <button id="parent" title="Select the parent element">Parent ↑</button>
+        <label>Field<select id="field-name">${ROOT_FIELDS.map((f) => `<option value="${f}">${f}</option>`).join("")}<option value="__extra">extra_info…</option></select></label>
+        <input id="extra-name" placeholder="extra_info key (snake_case)" style="display:none">
+        <label>Value from<select id="field-attr"></select></label>
+        <div class="row"><button id="save-field" class="primary">Save field</button><button id="cancel-field">Cancel</button></div>
+        <div class="f-msg" id="field-msg"></div>
+      </div>
+      <div class="arrow" id="coach-arrow"></div>
+      <div class="coach" id="coach">
+        <div class="c-title" id="coach-title"></div>
+        <div class="c-progress" id="coach-progress"></div>
+        <div class="c-text" id="coach-text"></div>
+        <div class="c-feedback" id="coach-feedback"></div>
+        <div id="coach-extra"></div>
+        <div class="row" id="coach-buttons"></div>
+      </div>`;
     (document.body || document.documentElement).appendChild(host);
     ui = root;
 
@@ -543,9 +580,10 @@
       const el = eventTarget(e);
       if (el) highlight(el);
     }, true);
-    window.addEventListener("scroll", drawOutlines, true);
-    window.addEventListener("resize", drawOutlines);
-    setInterval(drawOutlines, 500); // lists rendered by scripts change under us
+    window.addEventListener("scroll", () => { drawOutlines(); scheduleLayout(); }, true);
+    window.addEventListener("resize", () => { drawOutlines(); scheduleLayout(); });
+    // Lists rendered by scripts change under us.
+    setInterval(() => { drawOutlines(); scheduleLayout(); }, 500);
     renderMarks();
     renderCoach(state.coach || null);
   }
@@ -559,14 +597,24 @@
       r = undefined;
     }
     if (r && r.rejected) {
-      setStatus(r.rejected);
+      setStatus(r.rejected, "error");
       return false;
     }
     return true;
   }
 
-  function setStatus(text) {
-    if (ui) ui.getElementById("status").textContent = text;
+  /** Toolbar status line. tone: info (default), ok, warn, error. */
+  function setStatus(text, tone) {
+    if (!ui) return;
+    const st = ui.getElementById("status");
+    st.textContent = text;
+    st.className = `status${tone && tone !== "info" ? ` ${tone}` : ""}`;
+    // While the field form is open, show messages next to it too (in the tutorial the coach panel shows them).
+    const msg = ui.getElementById("field-msg");
+    const show = !!pending && !state.coach && !/^Saved /.test(text);
+    msg.style.display = show ? "block" : "none";
+    msg.textContent = show ? text : "";
+    scheduleLayout();
   }
   function highlight(el) {
     const h = ui && ui.getElementById("highlight");
@@ -631,6 +679,146 @@
     ui.getElementById("coach-buttons").innerHTML = (view.buttons || [])
       .map((b) => `<button data-coach="${escapeHtml(b.id)}"${b.primary ? ' class="primary"' : ""}>${escapeHtml(b.label)}</button>`)
       .join("");
+    viewSeq += 1;
+    layout();
+  }
+
+  // ── Placement: field form beside the clicked element, coach beside what to click next ─────
+
+  const EDGE = 8;
+  const GAP = 14;
+  let viewSeq = 0;
+  let scrolledFor = "";
+  let layoutQueued = false;
+
+  function scheduleLayout() {
+    if (layoutQueued) return;
+    layoutQueued = true;
+    requestAnimationFrame(() => {
+      layoutQueued = false;
+      layout();
+    });
+  }
+
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
+  const fits = (r) => r.left >= EDGE && r.top >= EDGE && r.left + r.w <= innerWidth - EDGE && r.top + r.h <= innerHeight - EDGE;
+  const overlaps = (r, o) => r.left < o.right && r.left + r.w > o.left && r.top < o.bottom && r.top + r.h > o.top;
+  const inView = (r) => r.width > 0 && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth;
+
+  /** A w×h box beside rect `a`: the first side in `order` that fits on screen and covers nothing in `avoid`. */
+  function placeNear(w, h, a, avoid, order) {
+    const midY = clamp(a.top + a.height / 2 - h / 2, EDGE, innerHeight - EDGE - h);
+    const midX = clamp(a.left + a.width / 2 - w / 2, EDGE, innerWidth - EDGE - w);
+    const at = {
+      right: { left: a.right + GAP, top: midY },
+      left: { left: a.left - GAP - w, top: midY },
+      below: { left: midX, top: a.bottom + GAP },
+      above: { left: midX, top: a.top - GAP - h },
+    };
+    const options = order.map((side) => Object.assign({ side, w, h }, at[side]));
+    return (
+      options.find((r) => fits(r) && !avoid.some((o) => overlaps(r, o))) ||
+      options.find((r) => fits(r) && !overlaps(r, a)) || { side: null, w, h, left: midX, top: clamp(a.bottom + GAP, EDGE, innerHeight - EDGE - h) }
+    );
+  }
+
+  /** The element the coach points at now, from view.point and the toolbar mode. */
+  function coachTarget() {
+    const p = (state.coach && state.coach.point) || {};
+    if (p.ui) {
+      const el = ui.getElementById(p.ui);
+      return el ? { el, inToolbar: true } : null;
+    }
+    if (p.mode && mode !== p.mode) return { el: ui.querySelector(`[data-mode="${p.mode}"]`), inToolbar: true };
+    const targets = p.targets || [];
+    if (!targets.length) return null;
+    const i = mode === "list" ? Math.min(listItems.length, targets.length - 1) : 0;
+    let el;
+    try {
+      el = document.querySelector(targets[i]);
+    } catch {
+      el = null;
+    }
+    if (!el || !el.getBoundingClientRect().width) return null;
+    const key = `${viewSeq}|${targets[i]}`;
+    if (scrolledFor !== key) {
+      scrolledFor = key;
+      if (!inView(el.getBoundingClientRect())) el.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+    const others = targets.filter((_, j) => j !== i).map((sel) => {
+      try {
+        const o = document.querySelector(sel);
+        return o ? o.getBoundingClientRect() : null;
+      } catch {
+        return null;
+      }
+    });
+    return { el, inToolbar: false, avoid: others.filter(Boolean) };
+  }
+
+  function layout() {
+    if (!ui) return;
+    const form = ui.getElementById("field-form");
+    const toolbar = ui.querySelector(".panel").getBoundingClientRect();
+    let formRect = null;
+    let pendingRect = null;
+    if (pending && form.style.display === "block") {
+      pendingRect = pending.getBoundingClientRect();
+      const p = placeNear(form.offsetWidth, form.offsetHeight, pendingRect, [pendingRect, toolbar], ["below", "above", "right", "left"]);
+      form.style.left = `${p.left}px`;
+      form.style.top = `${p.top}px`;
+      formRect = form.getBoundingClientRect();
+    }
+    layoutCoach(toolbar, formRect, pendingRect);
+  }
+
+  function layoutCoach(toolbar, formRect, pendingRect) {
+    const c = ui.getElementById("coach");
+    const ring = ui.getElementById("ring");
+    const arrow = ui.getElementById("coach-arrow");
+    const view = state.coach;
+    ring.style.display = "none";
+    arrow.style.display = "none";
+    if (!view) return;
+    const w = c.offsetWidth;
+    const h = c.offsetHeight;
+    const t = formRect ? null : coachTarget();
+    let p;
+    let anchor = null;
+    if (formRect) {
+      anchor = formRect;
+      p = placeNear(w, h, formRect, [formRect, toolbar].concat(pendingRect ? [pendingRect] : []), ["right", "left", "above", "below"]);
+    } else if (t) {
+      const r = t.el.getBoundingClientRect();
+      Object.assign(ring.style, { display: "block", left: `${r.left - 5}px`, top: `${r.top - 5}px`, width: `${r.width + 10}px`, height: `${r.height + 10}px` });
+      if (t.inToolbar) {
+        // Beside the toolbar, pointing at it; the ring shows which button.
+        anchor = r;
+        p = placeNear(w, h, toolbar, [toolbar], ["left", "above"]);
+        if (p.side === "left") p.top = clamp(r.top + r.height / 2 - h / 2, EDGE, innerHeight - EDGE - h);
+      } else {
+        anchor = r;
+        p = placeNear(w, h, r, [r, toolbar].concat(t.avoid), ["right", "left", "below", "above"]);
+      }
+    } else if (view.point && view.point.center) {
+      p = { side: null, left: (innerWidth - w) / 2, top: Math.max(EDGE, innerHeight * 0.1) };
+    } else {
+      p = { side: null, left: innerWidth - 16 - w, top: Math.max(EDGE, toolbar.top - 10 - h) };
+    }
+    c.style.left = `${Math.round(p.left)}px`;
+    c.style.top = `${Math.round(p.top)}px`;
+    if (anchor && p.side) {
+      // A diamond under the panel's edge, on the side facing what it points at.
+      const ay = clamp(anchor.top + anchor.height / 2, p.top + 14, p.top + h - 14);
+      const ax = clamp(anchor.left + anchor.width / 2, p.left + 14, p.left + w - 14);
+      const pos = {
+        right: [p.left - 8, ay - 8],
+        left: [p.left + w - 8, ay - 8],
+        below: [ax - 8, p.top - 8],
+        above: [ax - 8, p.top + h - 8],
+      }[p.side];
+      Object.assign(arrow.style, { display: "block", left: `${pos[0]}px`, top: `${pos[1]}px` });
+    }
   }
   window.__wcCoachRender = renderCoach;
 
@@ -639,6 +827,7 @@
     ui.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
     highlight(null);
     closeFieldForm();
+    scheduleLayout();
     const help = {
       record: "Recording clicks and inputs.",
       list: "Click the same value (e.g. the date) in two different rows of the list.",
@@ -652,6 +841,7 @@
     if (mode === "list") {
       if (listItems.length >= 2) listItems.length = 0; // re-marking the list
       listItems.push(el);
+      scheduleLayout();
       if (listItems.length < 2) {
         setStatus("Now click the same value in another row.");
         return;
@@ -659,7 +849,8 @@
       const g = generalize(listItems[0], listItems[1]);
       if (g.error) {
         listItems.length = 0;
-        setStatus(g.error);
+        scheduleLayout();
+        setStatus(g.error, "error");
         return;
       }
       listItems[0] = g.itemA;
@@ -674,13 +865,14 @@
       if (!(await commit("list", list, { meta: { sameItem: !!g.note } }))) {
         listItems.length = 0;
         highlight(null);
+        scheduleLayout();
         return;
       }
       state.marks.list = list;
       renderMarks();
       drawOutlines();
       setMode("field");
-      setStatus(`${g.note}List marked: ${g.count} entries found (dashed boxes). Now mark fields inside row 1 or row 2.`);
+      setStatus(`${g.note}List marked: ${g.count} entries found (dashed boxes). Now mark fields inside row 1 or row 2.`, "ok");
       highlight(g.itemA);
     } else if (mode === "field") {
       openFieldForm(el);
@@ -688,7 +880,7 @@
       const target = el.closest(INTERACTIVE) || el;
       const text = visibleText(target);
       if (/^\d+$/.test(text)) {
-        setStatus(`“${text}” is a page number. Click the “Next” control instead (the arrow or “Next page” link).`);
+        setStatus(`“${text}” is a page number. Click the “Next” control instead (the arrow or “Next page” link).`, "error");
         return;
       }
       const next = { selectors: selectorsFor(target), fingerprint: fingerprint(target), text: text.slice(0, MAX_TEXT), at: Date.now() };
@@ -696,7 +888,7 @@
       state.marks.nextPage = next;
       renderMarks();
       setMode("record");
-      setStatus("Next-page control marked.");
+      setStatus("Next-page control marked.", "ok");
     }
   }
 
@@ -717,12 +909,18 @@
     // Sensible defaults: links → href, <time> → datetime.
     if (el.hasAttribute("href")) attrSel.value = "href";
     else if (el.hasAttribute("datetime")) attrSel.value = "datetime";
+    setStatus("");
+    layout();
   }
 
   function closeFieldForm() {
     pending = null;
-    if (ui) ui.getElementById("field-form").style.display = "none";
+    if (ui) {
+      ui.getElementById("field-form").style.display = "none";
+      ui.getElementById("field-msg").style.display = "none";
+    }
     if (mode !== "record") highlight(null);
+    scheduleLayout();
   }
 
   const short = (v) => `“${String(v).slice(0, 40)}”`;
@@ -735,7 +933,7 @@
     if (field === "__extra") {
       const key = ui.getElementById("extra-name").value.trim();
       if (!/^[a-z][a-z0-9_]*$/.test(key)) {
-        setStatus("extra_info key must be snake_case, e.g. category.");
+        setStatus("extra_info key must be snake_case, e.g. category.", "error");
         return;
       }
       field = `extra_info.${key}`;
@@ -746,7 +944,7 @@
       // A URL is the link's address, not its text: use the link itself (the clicked one, or the only one inside).
       const links = el.matches("a[href]") ? [el] : el.closest("a[href]") ? [el.closest("a[href]")] : Array.from(el.querySelectorAll("a[href]"));
       if (links.length !== 1) {
-        setStatus(links.length ? "There are several links here: click the document link itself." : "No link here: click the document link itself.");
+        setStatus(links.length ? "There are several links here: click the document link itself." : "No link here: click the document link itself.", "error");
         return;
       }
       el = links[0];
@@ -763,25 +961,32 @@
       if (mark.otherItemRawValue == null) {
         const other = (mark.itemIndex ?? 0) === 0 ? 2 : 1;
         setStatus(`⚠ Saved ${field} = ${short(mark.rawValue)}, but nothing matching was found in row ${other}. ` +
-          "This rule may not work for the other rows: try “Parent ↑” or click a different element.");
-      } else setStatus(`Saved ${field}. Row 1: ${short(r1)} · Row 2: ${short(r2)}`);
+          "This rule may not work for the other rows: try “Parent ↑” or click a different element.", "warn");
+      } else setStatus(`Saved ${field}. Row 1: ${short(r1)} · Row 2: ${short(r2)}`, "ok");
     } else if (state.marks.list) {
-      setStatus(`Saved ${field} = ${short(mark.rawValue)} as a page value (outside the marked rows): every filing gets this same value.`);
-    } else setStatus(`Saved ${field} = ${short(mark.rawValue)}.`);
+      setStatus(`Saved ${field} = ${short(mark.rawValue)} as a page value (outside the marked rows): every filing gets this same value.`, "ok");
+    } else setStatus(`Saved ${field} = ${short(mark.rawValue)}.`, "ok");
   }
 
   function renderMarks() {
     if (!ui) return;
     const m = state.marks;
-    const lines = [];
-    if (m.list) lines.push(`List: ${m.list.count} entries · ${m.list.itemSelectors[0][0]}`);
-    m.fields.forEach((f) => {
-      if (!f.inItem) return lines.push(`${f.field}: ${String(f.rawValue).slice(0, 40)} (page value)`);
-      const [r1, r2] = rowValues(f);
-      lines.push(`${f.field}: ${String(r1).slice(0, 24)} | ${r2 == null ? "⚠ not in row 2" : String(r2).slice(0, 24)}`);
-    });
-    if (m.nextPage) lines.push(`Next page: ${m.nextPage.text || m.nextPage.selectors[0][0]}`);
-    ui.getElementById("marks").innerHTML = lines.map((l) => `<div>${escapeHtml(l)}</div>`).join("");
+    const sec = (n, done, head, value, title) =>
+      `<div class="mk-sec${done ? " done" : ""}"${title ? ` title="${escapeHtml(title)}"` : ""}><span class="mk-n">${done ? "✓" : n}</span>` +
+      `<span class="mk-h">${head}</span><span class="mk-v">${escapeHtml(value)}</span></div>`;
+    let html = sec(1, !!m.list, "List", m.list ? `${m.list.count} entries per page` : "not marked yet", m.list ? m.list.itemSelectors[0][0] : "");
+    html += sec(2, m.fields.length > 0, "Fields", m.fields.length ? `${m.fields.length} saved` : "none yet");
+    if (m.fields.length) {
+      const cell = (v, cls) => `<td${cls ? ` class="${cls}"` : ""} title="${escapeHtml(v)}">${escapeHtml(v)}</td>`;
+      const rows = m.fields.map((f) => {
+        if (!f.inItem) return `<tr>${cell(f.field)}<td colspan="2" class="page" title="${escapeHtml(f.rawValue)}">${escapeHtml(f.rawValue)} (same for all)</td></tr>`;
+        const [r1, r2] = rowValues(f);
+        return `<tr>${cell(f.field)}${r1 == null ? cell("⚠ not found", "warn") : cell(r1)}${r2 == null ? cell("⚠ not found", "warn") : cell(r2)}</tr>`;
+      });
+      html += `<table class="mk"><tr><th>Field</th><th>Row 1</th><th>Row 2</th></tr>${rows.join("")}</table>`;
+    }
+    html += sec(3, !!m.nextPage, "Next page", m.nextPage ? `“${m.nextPage.text || m.nextPage.selectors[0][0]}”` : "not marked");
+    ui.getElementById("marks").innerHTML = html;
     const fields = m.fields.map((f) => f.field);
     const dd = ui.getElementById("dedupe");
     // Until the user picks one, keep choosing the best key marked so far (an id, then the document URL).
@@ -796,14 +1001,25 @@
 
   async function finish() {
     if (!state.marks.fields.some((f) => f.field === "document_url")) {
-      setStatus("Mark the document link (document_url) before finishing.");
+      setStatus("Mark the document link (document_url) before finishing.", "error");
       return;
     }
-    setStatus("Saving recording…");
-    const r = await send("__wcFinish", { url: location.href });
-    if (r && r.rejected) setStatus(r.rejected);
-    else if (r && r.kept) setStatus("Checked: see the tutorial panel.");
-    else setStatus("Recording saved. You can close the browser.");
+    const btn = ui.getElementById("finish");
+    if (btn.disabled) return;
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spin"></span>${state.coach ? "Checking…" : "Saving…"}`;
+    setStatus(state.coach ? "Checking your recording: progress is shown in the tutorial panel." : "Saving recording…");
+    let r;
+    try {
+      r = await send("__wcFinish", { url: location.href });
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+    if (r && r.rejected) setStatus(r.rejected, "error");
+    else if (r && r.kept) setStatus("Checked: see the tutorial panel.", "ok");
+    else setStatus("Recording saved. You can close the browser.", "ok");
   }
 
   async function init() {

@@ -19,6 +19,7 @@ export interface RecordOptions {
   channel?: string;
   /** Test-id style attribute preferred for selectors. Default: data-testid. */
   selectorAttribute?: string;
+  /** Page size. Default: headless 1280×800; headed, the browser opens maximized and the page fills the window. */
   viewport?: { width: number; height: number };
   coach?: Coach;
 }
@@ -40,11 +41,27 @@ export interface CoachView {
   /** e.g. "Step 2 of 6". */
   progress?: string;
   text: string;
-  feedback?: { tone: "ok" | "error" | "info"; text: string };
+  /** "busy" shows a spinner (work in progress). */
+  feedback?: { tone: "ok" | "error" | "info" | "busy"; text: string };
   table?: { columns: string[]; rows: (string | null)[][] };
   /** Short bullet points (lesson recap). */
   bullets?: string[];
   buttons?: { id: string; label: string; primary?: boolean }[];
+  /** Where the panel sits. Without it, it sits above the toolbar. */
+  point?: CoachPoint;
+}
+
+/**
+ * What the learner should click next. The panel is placed beside it, with an arrow and a pulsing ring.
+ * `mode`: until the toolbar is in that mode, its button is pointed at instead. `targets`: CSS selectors on the page;
+ * while marking the list, the second one is used after the first click. `ui`: a toolbar element ("finish").
+ * `center`: centred near the top (lesson results).
+ */
+export interface CoachPoint {
+  mode?: "record" | "list" | "field" | "next";
+  targets?: string[];
+  ui?: "finish";
+  center?: boolean;
 }
 
 export interface Coach {
@@ -87,14 +104,19 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   mkdirSync(join(dir, "snapshots"), { recursive: true });
   mkdirSync(join(dir, "screenshots"), { recursive: true });
   const selectorAttribute = opts.selectorAttribute ?? "data-testid";
-  const viewport = opts.viewport ?? { width: 1280, height: 800 };
+  const headless = opts.headless ?? false;
+  // A fixed size taller than the screen pushes the bottom of the page (and the toolbar) off screen, so a headed
+  // browser fills the screen instead and the bundle records the size it got.
+  const fitWindow = !opts.viewport && !headless;
+  let viewport = opts.viewport ?? { width: 1280, height: 800 };
   const coach = opts.coach;
 
-  const launch: { headless: boolean; channel?: string } = { headless: opts.headless ?? false };
+  const launch: { headless: boolean; channel?: string; args?: string[] } = { headless };
+  if (fitWindow) launch.args = ["--start-maximized"];
   if (opts.channel !== undefined) launch.channel = opts.channel;
   const browser: Browser = await launchBrowser(launch);
   const context: BrowserContext = await browser.newContext({
-    viewport,
+    viewport: fitWindow ? null : viewport,
     recordHar: { path: join(dir, "network.har"), content: "embed" },
   });
   await context.tracing.start({ screenshots: true, snapshots: true });
@@ -273,6 +295,10 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     try {
       await page.goto(url, { waitUntil: "domcontentloaded" });
       firstTitle = await page.title();
+      if (fitWindow) viewport = await page.evaluate(() => {
+          const w = globalThis as unknown as { innerWidth: number; innerHeight: number };
+          return { width: w.innerWidth, height: w.innerHeight };
+        });
       start.url = page.url();
       start.snapshot = `snapshots/${pad(start.seq)}.html`;
       writeFileSync(join(dir, start.snapshot), await page.content());

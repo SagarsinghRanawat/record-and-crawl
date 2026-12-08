@@ -64,7 +64,9 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
   let result: { view: CoachView; passed: boolean } | null = null;
   let restarting = false;
   const completed = new Set<string>();
-  let replayBrowser: Browser | undefined;
+  let replayBrowser: Promise<Browser> | undefined;
+  const headlessBrowser = () =>
+    (replayBrowser ??= launchBrowser(opts.channel ? { headless: true, channel: opts.channel } : { headless: true }));
 
   const lesson = () => all[li]!;
   const step = () => steps[si]!;
@@ -98,6 +100,25 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
     }
   }
 
+  /** What the panel points at for a step: the toolbar button to press first, then the element to click. */
+  function pointFor(s: Step): CoachView["point"] {
+    const l = lesson();
+    switch (s.kind) {
+      case "walk":
+        return { mode: "record", targets: [l.walk!.target] };
+      case "list":
+        return { mode: "list", targets: l.listTargets };
+      case "field":
+        return { mode: "field", targets: [s.field.target] };
+      case "next":
+        return l.next ? { mode: "next", targets: [l.next.target] } : undefined;
+      case "finish":
+        return { ui: "finish" };
+      case "result":
+        return { center: true };
+    }
+  }
+
   function view(): CoachView {
     const l = lesson();
     const s = step();
@@ -109,6 +130,8 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
     buttons.push({ id: "retry", label: "Start this lesson again" });
     const v: CoachView = { title: `Tutorial · Lesson ${li + 1} of ${all.length}: ${l.title}`, progress: `Step ${si + 1} of ${counted}`, text, buttons };
     if (feedback) v.feedback = feedback;
+    const point = pointFor(s);
+    if (point) v.point = point;
     return v;
   }
 
@@ -242,9 +265,18 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
       const s = step();
       if (s.kind === "result") return "This lesson is done: use the buttons in the tutorial panel.";
       if (s.kind !== "finish") return refuse(`Not finished yet. ${stepText(s)}`);
-      show({ tone: "info", text: "Checking: replaying your recording in a hidden browser…" });
-      replayBrowser ??= await launchBrowser(opts.channel ? { headless: true, channel: opts.channel } : { headless: true });
-      const check = await checkRecording(bundle, { browser: replayBrowser, maxRecords: 1_000 });
+      const busy = (text: string) => show({ tone: "busy", text: `Checking: the crawler is replaying your recording on its own.
+${text}` });
+      busy("Starting…");
+      let last = "";
+      const check = await checkRecording(bundle, {
+        browser: await headlessBrowser(),
+        maxRecords: 1_000,
+        onProgress: ({ page, records }) => {
+          const text = `Page ${page} · ${records} ${records === 1 ? singular(lesson().noun) : lesson().noun} found`;
+          if (text !== last) busy((last = text));
+        },
+      });
       result = resultView(check, bundle);
       if (result.passed) completed.add(lesson().id);
       si = steps.length - 1;
@@ -274,6 +306,7 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
       progress: passed ? "Lesson complete" : "Not quite",
       text: `The crawler replayed your recording on its own and found ${n} ${l.noun} on ${check.pages} page${check.pages === 1 ? "" : "s"}.`,
       buttons: [],
+      point: { center: true },
     };
     if (passed) {
       v.feedback = { tone: "ok", text: `✓ All ${exp.records} ${l.noun}, and your 2 marked ${l.noun} match what you marked.` };
@@ -311,9 +344,11 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
   });
 
   show();
+  // Start the hidden replay browser now, so “Finish recording” does not wait for it.
+  headlessBrowser().catch(() => undefined);
 
   const done = session.finished.then(async ({ dir }) => {
-    await replayBrowser?.close().catch(() => undefined);
+    await replayBrowser?.then((b) => b.close()).catch(() => undefined);
     return { completed: all.filter((l) => completed.has(l.id)).map((l) => l.id), total: all.length, dir };
   });
 

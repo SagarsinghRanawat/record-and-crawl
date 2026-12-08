@@ -16,7 +16,7 @@ export async function tutorial(args: string[], io: Io): Promise<number> {
     if (values.channel) opts.channel = values.channel;
     const t = await startTutorial(opts);
     io.out("Recorder tutorial: 3 short lessons on a practice site that runs on this computer.");
-    io.out("Follow the yellow panel in the browser (bottom-right). Close the browser to stop at any time.");
+    io.out("Follow the yellow panel in the browser: it points at what to click next. Close the browser to stop at any time.");
     const summary = await t.done;
     io.out(`\nCompleted ${summary.completed.length} of ${summary.total} lessons${summary.completed.length ? `: ${summary.completed.join(", ")}` : ""}.`);
     io.out(`Practice recordings are in ${summary.dir}`);
