@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { checkRecording, startTutorial, type TutorialHandle } from "@webcrawler/cli";
 import { compileDraft } from "@webcrawler/compiler";
-import { validateFlow } from "@webcrawler/dsl";
+import { parseRequestIdentity, validateFlow, type RequestIdentity } from "@webcrawler/dsl";
 import { compareWithGolden, replayFlow, type RecordValues } from "@webcrawler/executor";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
 import { readBundle, startRecording, type RecordingSession } from "@webcrawler/recorder";
@@ -62,6 +62,8 @@ export interface RecordingSummary {
   check?: CheckSummary;
   replay?: ReplaySummary;
   hasFlow: boolean;
+  /** User-Agent and extra headers every run sends. */
+  request?: RequestIdentity;
 }
 
 interface CheckSummary {
@@ -172,6 +174,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     const schema = body.schema === "filings" ? "filings" : "custom";
     if (!/^[A-Z]{2}$/.test(country)) throw new HttpError(400, "Market must be a two-letter country code, like GB, or left empty.");
     if (source.length > 60) throw new HttpError(400, "Keep the source name under 60 characters.");
+    const request = identityFrom(body);
 
     const id = `${country.toLowerCase()}-${slug(source)}-${stamp()}`;
     const dir = join(recordingsDir, id);
@@ -188,6 +191,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     run(async () => {
       const start: Parameters<typeof startRecording>[0] = { url, outDir: dir, headless, schema };
       if (opts.channel) start.channel = opts.channel;
+      if (request) start.request = request;
       recording = await startRecording(start);
       update({
         message:
@@ -276,6 +280,32 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     });
   }
 
+  /** The identity typed in a form: a User-Agent and "Name: value" header lines. */
+  function identityFrom(body: Record<string, unknown>): RequestIdentity | undefined {
+    const parsed = parseRequestIdentity(String(body.userAgent ?? ""), String(body.headers ?? ""));
+    if (!parsed.ok) throw new HttpError(400, parsed.error);
+    return parsed.identity;
+  }
+
+  /** Changes what an existing recording's runs send: its draft flow (what replays and schedules use) and bundle. */
+  function setIdentity(id: string, body: Record<string, unknown>) {
+    const dir = folder(id);
+    if (busy() && job?.id === id) throw new HttpError(409, "This recording is in use. Stop it or wait for it to finish first.");
+    const request = identityFrom(body);
+    const bundle = readJson<Record<string, unknown>>(join(dir, "bundle.json"))!;
+    if (request) bundle.request = request;
+    else delete bundle.request;
+    writeJson(join(dir, "bundle.json"), bundle);
+    const flow = readJson<Record<string, unknown>>(join(dir, "flow.draft.json"));
+    if (flow) {
+      if (request) flow.request = request;
+      else delete flow.request;
+      if (!validateFlow(flow).ok) throw new HttpError(400, "These headers would make the flow invalid.");
+      writeJson(join(dir, "flow.draft.json"), flow);
+    }
+    return list().find((r) => r.id === id);
+  }
+
   /** Deletes a recording folder from disk (not while a job is using it). */
   function deleteRecording(id: string) {
     const dir = folder(id);
@@ -324,6 +354,8 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       if (meta.country) s.country = meta.country;
       if (meta.source) s.source = meta.source;
       if (bundle.annotations.list) s.listCount = bundle.annotations.list.count;
+      const request = readJson<{ request?: RequestIdentity }>(join(dir, "flow.draft.json"))?.request ?? bundle.request;
+      if (request) s.request = request;
       const check = readJson<CheckSummary>(join(dir, "check.json"));
       if (check) s.check = check;
       const replay = readJson<ReplaySummary>(join(dir, "replay.json"));
@@ -375,6 +407,8 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       if (path === "/api/focus") return send(res, 200, (await focusJob(), job));
       const replay = /^\/api\/recordings\/([^/]+)\/replay$/.exec(path);
       if (replay) return send(res, 202, (startReplayJob(decodeURIComponent(replay[1]!), body.watch === true), job));
+      const identity = /^\/api\/recordings\/([^/]+)\/request$/.exec(path);
+      if (identity) return send(res, 200, setIdentity(decodeURIComponent(identity[1]!), body));
       const del = /^\/api\/recordings\/([^/]+)\/delete$/.exec(path);
       if (del) return send(res, 200, (deleteRecording(decodeURIComponent(del[1]!)), { deleted: true }));
     }

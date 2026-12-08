@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkFlow, flowJsonSchema, validateFlow, type Flow } from "../src/index.js";
+import { checkFlow, flowJsonSchema, parseRequestIdentity, validateFlow, type Flow } from "../src/index.js";
 import { sampleFlow } from "./helpers.js";
 import { readFileSync } from "node:fs";
 
@@ -121,5 +121,37 @@ describe("JSON Schema export", () => {
 
   it("keeps the field-name rule in the exported schema", () => {
     expect(JSON.stringify(flowJsonSchema())).toContain("^(extra_info\\\\.)?[a-z][a-z0-9_]{0,63}$");
+  });
+});
+
+describe("request identity", () => {
+  it("parses a User-Agent and Name: value lines", () => {
+    expect(parseRequestIdentity(" Example research@example.com ", "From: research@example.com\n\nAccept-Language:  en-GB ")).toEqual({
+      ok: true,
+      identity: { userAgent: "Example research@example.com", headers: { From: "research@example.com", "Accept-Language": "en-GB" } },
+    });
+    expect(parseRequestIdentity("", "  ")).toEqual({ ok: true, identity: undefined });
+  });
+
+  it("refuses credentials, cookies, a User-Agent header and malformed lines", () => {
+    for (const [lines, msg] of [
+      ["Authorization: Bearer x", /no passwords, tokens or cookies/],
+      ["cookie: a=b", /no passwords, tokens or cookies/],
+      ["User-Agent: x", /its own box/],
+      ["just text", /Name: value/],
+      ["Bad Name: x", /not a valid header name/],
+      ["From: a\nfrom: b", /given twice/],
+    ] as const) {
+      const r = parseRequestIdentity("", lines);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toMatch(msg);
+    }
+  });
+
+  it("the flow validator refuses forbidden headers too", () => {
+    const flow = { ...sampleFlow(), request: { headers: { Cookie: "a=b" } } };
+    const r = validateFlow(flow);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.issues.map((i) => i.path)).toContain("/request/headers/Cookie");
   });
 });

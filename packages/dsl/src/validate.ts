@@ -10,6 +10,7 @@ import {
   CUSTOM_KEY_PATTERN,
   EXTRA_INFO_PREFIX,
   EXTRACTABLE_ROOT_FIELDS,
+  FORBIDDEN_REQUEST_HEADERS,
   REQUIRED_TARGET_FIELDS,
   RESERVED_FIELD_NAMES,
 } from "./constants.js";
@@ -89,6 +90,18 @@ export function checkFlow(flow: Flow): Issue[] {
   }
   for (const key of constants) {
     if (!declared.has(key)) add(`/constants/${key}`, `constant "${key}" is not a declared field`);
+  }
+
+  // Request identity.
+  for (const name of Object.keys(flow.request?.headers ?? {})) {
+    const lower = name.toLowerCase();
+    if (!(FORBIDDEN_REQUEST_HEADERS as readonly string[]).includes(lower)) continue;
+    add(
+      `/request/headers/${name}`,
+      lower === "user-agent"
+        ? "set the User-Agent with request.userAgent"
+        : `"${name}" may not be set in a flow: flows are shared, so they carry no credentials, cookies or browser-owned headers`,
+    );
   }
 
   // Strategies.

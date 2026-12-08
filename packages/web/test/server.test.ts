@@ -47,13 +47,23 @@ describe("local web server", () => {
     expect((await post("/api/record", { url: "not a url", country: "GB", source: "x" })).status).toBe(400);
     expect((await post("/api/record", { url: "https://example.com", country: "Great Britain", source: "x" })).status).toBe(400);
     expect((await post("/api/record", { url: "https://example.com", source: "x".repeat(61) })).status).toBe(400);
+    const cookie = await post("/api/record", { url: "https://example.com", headers: "Cookie: session=1" });
+    expect(cookie.status).toBe(400);
+    expect(((await cookie.json()) as { error: string }).error).toMatch(/no passwords, tokens or cookies/);
     const form = await fetch(new URL("/api/record", server.url), { method: "POST", body: "url=https://example.com" });
     expect(form.status).toBe(415);
   });
 
   it("records the practice site, checks and compiles it, then replays it in full", async () => {
     const { practiceUrl } = await state();
-    const start = await post("/api/record", { url: practiceUrl, country: "gb", source: "Practice site", schema: "filings" });
+    const start = await post("/api/record", {
+      url: practiceUrl,
+      country: "gb",
+      source: "Practice site",
+      schema: "filings",
+      userAgent: "Example Research research@example.com",
+      headers: "From: research@example.com",
+    });
     expect(start.status).toBe(202);
     // One job at a time.
     expect((await post("/api/tutorial", {})).status).toBe(409);
@@ -67,6 +77,18 @@ describe("local web server", () => {
     expect(rec).toMatchObject({ country: "GB", source: "Practice site", status: "finished", nextPage: true, hasFlow: true });
     expect(rec!.check).toMatchObject({ ok: true });
     expect(existsSync(join(dir, rec!.id, "flow.draft.json"))).toBe(true);
+
+    // The identity reaches the draft flow, so every replay (and later, every scheduled run) sends it.
+    const identity = { userAgent: "Example Research research@example.com", headers: { From: "research@example.com" } };
+    expect(rec!.request).toEqual(identity);
+    const flowFile = join(dir, rec!.id, "flow.draft.json");
+    expect((JSON.parse(readFileSync(flowFile, "utf8")) as { request: unknown }).request).toEqual(identity);
+    // Edit it afterwards: change, refuse a credential, then clear.
+    const edited = await post(`/api/recordings/${rec!.id}/request`, { userAgent: "Other Bot bot@example.com", headers: "" });
+    expect(((await edited.json()) as RecordingSummary).request).toEqual({ userAgent: "Other Bot bot@example.com" });
+    expect((await post(`/api/recordings/${rec!.id}/request`, { headers: "Authorization: Bearer x" })).status).toBe(400);
+    expect((await post(`/api/recordings/${rec!.id}/request`, {})).status).toBe(200);
+    expect((JSON.parse(readFileSync(flowFile, "utf8")) as { request?: unknown }).request).toBeUndefined();
 
     expect((await post(`/api/recordings/${rec!.id}/replay`, {})).status).toBe(202);
     await until(() => server.job()?.kind === "replay" && server.job()?.phase !== "replaying", "the replay");

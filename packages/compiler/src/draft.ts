@@ -16,6 +16,7 @@ import {
   type FieldExtraction,
   type FlowStep,
   type Issue,
+  type RequestIdentity,
 } from "@webcrawler/dsl";
 import type { Bundle, FieldAnnotation, RecordedAction } from "@webcrawler/recorder";
 
@@ -24,6 +25,8 @@ export interface DraftOptions {
   country: string;
   sourceName: string;
   flowId?: string;
+  /** User-Agent and extra headers for every run. Default: those used while recording. */
+  request?: RequestIdentity;
   /** Upper bound for pagination. Default 100. */
   maxPages?: number;
 }
@@ -211,6 +214,8 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
   else if (a.dedupeKey) target.dedupeKey = a.dedupeKey;
 
   const flowId = opts.flowId ?? defaultFlowId(bundle.startUrl);
+  // The identity given in the options wins over the one used while recording.
+  const request = opts.request ?? bundle.request;
   const flow: Record<string, unknown> = {
     flowFormat: FLOW_FORMAT,
     flowId,
@@ -218,6 +223,7 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
     title: bundle.title || flowId,
     source: { country: opts.country, name: opts.sourceName, url: bundle.startUrl },
     target,
+    ...(request ? { request } : {}),
     ...(bundle.selectorAttribute ? { selectorAttribute: bundle.selectorAttribute } : {}),
     strategies: [{ id: "ui", kind: "ui", steps }],
   };

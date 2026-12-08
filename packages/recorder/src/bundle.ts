@@ -8,7 +8,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { FieldName, Fingerprint, Selectors, FIELD_SCHEMAS } from "@webcrawler/dsl";
+import { FieldName, Fingerprint, RequestIdentity, Selectors, FIELD_SCHEMAS } from "@webcrawler/dsl";
 import { z } from "zod";
 
 export const BUNDLE_FORMAT = "webcrawler.bundle/v1" as const;
@@ -98,6 +98,8 @@ export const Bundle = z.object({
   viewport: z.object({ width: z.int(), height: z.int() }),
   browser: z.object({ name: z.string(), version: z.string() }),
   selectorAttribute: z.string().optional(),
+  /** How the browser identified itself while recording; the draft flow keeps it for every run. */
+  request: RequestIdentity.optional(),
   actions: z.array(RecordedAction),
   annotations: Annotations,
   /** Raw (untransformed) field values of the marked list items, item 1 first. */

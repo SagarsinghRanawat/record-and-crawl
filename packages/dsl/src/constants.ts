@@ -75,3 +75,10 @@ export const BROWSER_ONLY_PAGINATION = ["infiniteScroll", "loadMore"] as const;
 
 /** Step types allowed in an `api` strategy (no DOM at all). */
 export const API_STRATEGY_STEP_TYPES = ["httpRequest", "download"] as const;
+
+/**
+ * Request headers a flow may not set (`flow.request.headers`). Flows are shared configuration, so they must not
+ * carry credentials or session cookies; Host and Content-Length belong to the browser; the User-Agent has its own
+ * key (`flow.request.userAgent`).
+ */
+export const FORBIDDEN_REQUEST_HEADERS = ["authorization", "proxy-authorization", "cookie", "host", "content-length", "user-agent"] as const;

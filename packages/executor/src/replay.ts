@@ -8,7 +8,7 @@
  */
 import type { Flow, FlowStep } from "@webcrawler/dsl";
 import type { Browser, Locator, Page } from "playwright";
-import { launchBrowser } from "./browser.js";
+import { identityContextOptions, launchBrowser } from "./browser.js";
 import { bringWindowToFront } from "./window.js";
 import { resolveOnce, resolveWithin, type Root, type Selector } from "./locators.js";
 import { applyRegex, applyTransforms } from "./transforms.js";
@@ -313,7 +313,7 @@ export async function replayFlow(flow: Flow, opts: ReplayOptions = {}): Promise<
   if (opts.watch) launch.slowMo = 120;
   if (opts.channel !== undefined) launch.channel = opts.channel;
   const browser = opts.browser ?? (await launchBrowser(launch));
-  const context = await browser.newContext();
+  const context = await browser.newContext(identityContextOptions(flow.request));
   const page = await context.newPage();
   if (opts.watch && !launch.headless) await bringWindowToFront(page, "normal");
   const stop = () => void context.close().catch(() => undefined);

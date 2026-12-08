@@ -261,6 +261,20 @@ export const TargetField = z.strictObject({
   pattern: z.string().optional(),
 });
 
+/** An HTTP header name (RFC 9110 token). */
+export const HeaderName = z.string().regex(/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/, "a header name is letters, digits and - only");
+const HeaderValue = z.string().max(1000).regex(/^[^\r\n]*$/, "a header value is one line");
+
+/**
+ * How the crawler identifies itself to the site, on every request of every run (recording, check, replay, schedule).
+ * Some sites ask automated tools to declare a User-Agent with contact details (e.g. SEC's fair-access policy).
+ */
+export const RequestIdentity = z.strictObject({
+  userAgent: HeaderValue.min(1).max(300).optional(),
+  /** Extra headers, e.g. From or Accept-Language. No credentials or cookies (see FORBIDDEN_REQUEST_HEADERS). */
+  headers: z.record(HeaderName, HeaderValue).optional(),
+});
+
 export const Strategy = z.strictObject({
   id: StepId,
   /** `api`: httpRequest/download only. `ui`: page-driven, browser or http mode per step. */
@@ -294,6 +308,7 @@ export const Flow = z.strictObject({
   /** Fixed values applied to every record (e.g. filing_type when a page lists one type only). */
   constants: z.record(z.string(), z.string()).optional(),
   timeout: Timeout.optional(),
+  request: RequestIdentity.optional(),
   selectorAttribute: z.string().optional(),
   /** Tried in order; the first strategy whose output validates wins. */
   strategies: z.array(Strategy).min(1),
@@ -306,4 +321,5 @@ export type ExtractStep = z.infer<typeof ExtractStep>;
 export type DownloadStep = z.infer<typeof DownloadStep>;
 export type Strategy = z.infer<typeof Strategy>;
 export type Flow = z.infer<typeof Flow>;
+export type RequestIdentity = z.infer<typeof RequestIdentity>;
 export type StepType = FlowStep["type"];

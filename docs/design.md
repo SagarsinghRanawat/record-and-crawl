@@ -47,6 +47,9 @@ record ──► Recording bundle ──► compile (LLM) ──► Flow JSON (U
 - Added step types: `forEach`, `paginate`, `extract`, `download`, `httpRequest`.
 - Added per-element `fingerprint` (tag, text, key attributes, position, nearby stable label).
 - Added per-step `mode`: `browser` | `http`.
+- Added flow-level `request`: a `userAgent` and extra `headers` sent on every request of every run (recording, check,
+  replay, schedule), for sites that ask automated tools to identify themselves. Flows are shared configuration, so the
+  validator refuses credentials, cookies and browser-owned headers (Authorization, Cookie, Host, …).
 - Versioned, validated against a JSON Schema before every run. The LLM can only emit or patch this JSON, never code.
 - Compatibility with `@puppeteer/replay` is confirmed in an early spike.
 

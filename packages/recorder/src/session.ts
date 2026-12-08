@@ -7,8 +7,8 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { FieldSchema } from "@webcrawler/dsl";
-import { launchBrowser } from "@webcrawler/executor";
+import type { FieldSchema, RequestIdentity } from "@webcrawler/dsl";
+import { identityContextOptions, launchBrowser } from "@webcrawler/executor";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { bringWindowToFront } from "./window.js";
 import { Bundle, BUNDLE_FORMAT, type Annotations, type FieldAnnotation, type RecordedAction, type RecordedStep } from "./bundle.js";
@@ -26,6 +26,8 @@ export interface RecordOptions {
   coach?: Coach;
   /** Field schema (ADR 0002): `custom` (default) lets the user type keys; `filings` offers the filings fields. */
   schema?: FieldSchema;
+  /** User-Agent and extra headers sent to the site (kept in the bundle, so replays send them too). */
+  request?: RequestIdentity;
 }
 
 export interface RecordResult {
@@ -124,6 +126,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   const context: BrowserContext = await browser.newContext({
     viewport: fitWindow ? null : viewport,
     recordHar: { path: join(dir, "network.har"), content: "embed" },
+    ...identityContextOptions(opts.request),
   });
   await context.tracing.start({ screenshots: true, snapshots: true });
 
@@ -247,6 +250,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
       viewport,
       browser: { name: "chromium", version: browser.version() },
       selectorAttribute,
+      ...(opts.request ? { request: opts.request } : {}),
       actions,
       annotations,
       golden: goldenRecords(annotations),

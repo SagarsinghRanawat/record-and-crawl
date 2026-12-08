@@ -3,6 +3,7 @@
  *   WEBCRAWLER_BROWSER_CHANNEL (if set) → Playwright's bundled Chromium (Docker/CI) → installed Chrome → installed Edge.
  */
 import { chromium, type Browser, type LaunchOptions } from "playwright";
+import type { RequestIdentity } from "@webcrawler/dsl";
 
 export interface LaunchBrowserOptions {
   headless?: boolean;
@@ -29,4 +30,12 @@ export async function launchBrowser(opts: LaunchBrowserOptions = {}): Promise<Br
     }
   }
   throw new Error(`No usable Chromium-based browser.\n${errors.join("\n")}\nInstall one with: npx playwright install chromium`);
+}
+
+/** Playwright context options for a flow's request identity (User-Agent and extra headers on every request). */
+export function identityContextOptions(identity: RequestIdentity | undefined): { userAgent?: string; extraHTTPHeaders?: Record<string, string> } {
+  const out: { userAgent?: string; extraHTTPHeaders?: Record<string, string> } = {};
+  if (identity?.userAgent) out.userAgent = identity.userAgent;
+  if (identity?.headers && Object.keys(identity.headers).length) out.extraHTTPHeaders = { ...identity.headers };
+  return out;
 }

@@ -115,6 +115,30 @@
       "minimum": 1,
       "maximum": 600000
     },
+    "request": {
+      "type": "object",
+      "properties": {
+        "userAgent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "pattern": "^[^\\r\\n]*$"
+        },
+        "headers": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 1000,
+            "pattern": "^[^\\r\\n]*$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "selectorAttribute": {
       "type": "string"
     },

@@ -20,7 +20,7 @@
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
   label { display: block; font-weight: 600; font-size: 13px; margin: 12px 0 4px; }
   label small { font-weight: 400; color: var(--muted); }
-  input, select { width: 100%; padding: 9px 11px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; }
+  input, select, textarea { width: 100%; padding: 9px 11px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; }
   input:focus { outline: 2px solid #bfdbfe; border-color: var(--blue); }
   details.optional { margin-top: 14px; }
   details.optional summary { cursor: pointer; font-weight: 600; font-size: 13px; color: #374151; }
@@ -62,6 +62,10 @@
   .records-wrap { max-height: 360px; overflow: auto; padding: 8px 12px 12px; }
   .records-wrap table td, .records-wrap table th { font-size: 12px; padding: 5px 6px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .empty { color: var(--muted); padding: 20px 0; }
+  textarea { font: 13px/1.4 ui-monospace, Consolas, monospace; resize: vertical; }
+  dialog { border: 1px solid var(--line); border-radius: 12px; padding: 20px; width: min(560px, 92vw); }
+  dialog::backdrop { background: rgb(0 0 0 / .3); }
+  dialog h2 { margin-bottom: 4px; }
 </style>
 </head>
 <body>
@@ -85,7 +89,7 @@
       <input id="url" name="url" type="url" placeholder="https://…" required>
       <div class="hint">No site in mind? <button type="button" class="link" id="use-practice">Use the practice site</button> (it runs on this computer).</div>
       <details class="optional">
-        <summary>Optional details <small>market and source name, added to every record</small></summary>
+        <summary>Optional details <small>market, source name, field names, request headers</small></summary>
         <div class="row2">
           <div>
             <label for="country">Market <small>country code</small></label>
@@ -102,6 +106,11 @@
           <option value="custom">My own keys: name each value as you mark it</option>
           <option value="filings">Filings preset: title, filing_date, document_url, …</option>
         </select>
+        <label for="ua">User-Agent <small>how the browser names itself; empty keeps Chrome’s own</small></label>
+        <input id="ua" maxlength="300" placeholder="e.g. Example Research research@example.com">
+        <label for="headers">Extra headers <small>one per line, Name: value</small></label>
+        <textarea id="headers" rows="3" placeholder="From: research@example.com&#10;Accept-Language: en-GB"></textarea>
+        <div class="hint">Sent on every request of every run: the recording, the check, replays and scheduled runs. Some sites ask automated tools to name themselves with a contact address. No passwords, tokens or cookies: recordings are shared.</div>
       </details>
       <div class="actions">
         <button class="primary" id="start" type="submit">Start recording</button>
@@ -129,6 +138,23 @@
     <div id="recordings"></div>
   </section>
 </main>
+
+<dialog id="identity">
+  <form method="dialog" id="identity-form">
+    <h2>Request headers</h2>
+    <div class="hint" id="identity-name"></div>
+    <label for="d-ua">User-Agent <small>how the browser names itself; empty keeps Chrome’s own</small></label>
+        <input id="d-ua" maxlength="300" placeholder="e.g. Example Research research@example.com">
+        <label for="d-headers">Extra headers <small>one per line, Name: value</small></label>
+        <textarea id="d-headers" rows="3" placeholder="From: research@example.com&#10;Accept-Language: en-GB"></textarea>
+        <div class="hint">Sent on every request of every run: the recording, the check, replays and scheduled runs. Some sites ask automated tools to name themselves with a contact address. No passwords, tokens or cookies: recordings are shared.</div>
+    <div class="error" id="identity-error"></div>
+    <div class="actions">
+      <button class="primary" id="identity-save" value="save">Save</button>
+      <button value="cancel" formnovalidate>Cancel</button>
+    </div>
+  </form>
+</dialog>
 
 <script>
   const $ = (id) => document.getElementById(id);
@@ -196,7 +222,7 @@
         `${r.fields.length} field${r.fields.length === 1 ? "" : "s"}`,
         r.nextPage ? "next page" : "one page",
       ].join(" · ");
-      const preset = r.schema === "filings" ? ' <span class="chip">filings</span>' : "";
+      const preset = (r.schema === "filings" ? ' <span class="chip">filings</span>' : "") + (r.request ? ` <span class="chip" title="${esc(identityText(r.request))}">headers</span>` : "");
       const name = r.source ? `${r.country ? `<span class="chip">${esc(r.country)}</span>` : ""}${esc(r.source)}` : esc(r.id);
       let html = `<tr>
         <td><b>${name}</b>${preset}<div class="url">${esc(r.url)}</div></td>
@@ -208,6 +234,7 @@
           ${r.hasFlow ? `<button class="small primary" data-watch="${esc(r.id)}"${busy() ? " disabled" : ""} title="Replay in a visible browser window, slowed down, highlighting each click and entry">Watch replay</button>
           <button class="small" data-replay="${esc(r.id)}"${busy() ? " disabled" : ""} title="Replay in a hidden browser, as fast as possible">Replay all</button>` : ""}
           ${r.check || r.replay ? `<button class="small" data-records="${esc(r.id)}">${open === r.id ? "Hide" : "Records"}</button>` : ""}
+          <button class="small" data-identity="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""} title="User-Agent and extra headers every run sends">Headers</button>
           <button class="small danger" data-delete="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""}>Delete</button>
         </td></tr>`;
       if (open === r.id) html += `<tr class="records"><td colspan="6">${recordsTable(openRecords)}</td></tr>`;
@@ -245,7 +272,7 @@
     e.preventDefault();
     $("form-error").textContent = "";
     try {
-      state.job = await api("/api/record", { url: $("url").value, country: $("country").value, source: $("source").value, schema: $("schema").value });
+      state.job = await api("/api/record", { url: $("url").value, country: $("country").value, source: $("source").value, schema: $("schema").value, userAgent: $("ua").value, headers: $("headers").value });
       renderJob();
     } catch (err) {
       $("form-error").textContent = err.message;
@@ -264,7 +291,10 @@
     const watch = e.target.closest("[data-watch]");
     const records = e.target.closest("[data-records]");
     const del = e.target.closest("[data-delete]");
-    if (del) {
+    const identity = e.target.closest("[data-identity]");
+    if (identity) {
+      editIdentity(identity.dataset.identity);
+    } else if (del) {
       const r = state.recordings.find((x) => x.id === del.dataset.delete);
       const name = r && r.source ? r.source : del.dataset.delete;
       if (!confirm(`Delete the recording “${name}” and all its files? This cannot be undone.`)) return;
@@ -281,6 +311,32 @@
       if (open === id) { open = null; openRecords = []; } else { open = id; await loadRecords(id); }
       renderRecordings();
     }
+  });
+
+  function identityText(req) {
+    const lines = Object.entries(req.headers || {}).map(([k, v]) => `${k}: ${v}`);
+    return [req.userAgent ? `User-Agent: ${req.userAgent}` : "", ...lines].filter(Boolean).join("\n");
+  }
+
+  let editing = null;
+  function editIdentity(id) {
+    const r = state.recordings.find((x) => x.id === id);
+    if (!r) return;
+    editing = id;
+    $("identity-name").textContent = r.source || r.id;
+    $("d-ua").value = (r.request && r.request.userAgent) || "";
+    $("d-headers").value = Object.entries((r.request && r.request.headers) || {}).map(([k, v]) => `${k}: ${v}`).join("\n");
+    $("identity-error").textContent = "";
+    $("identity").showModal();
+  }
+  $("identity-form").addEventListener("submit", async (e) => {
+    if (e.submitter && e.submitter.value !== "save") return;
+    e.preventDefault();
+    try {
+      await api(`/api/recordings/${encodeURIComponent(editing)}/request`, { userAgent: $("d-ua").value, headers: $("d-headers").value });
+      $("identity").close();
+      await refresh();
+    } catch (err) { $("identity-error").textContent = err.message; }
   });
 
   refresh();

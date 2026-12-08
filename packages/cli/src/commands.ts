@@ -1,6 +1,6 @@
 /**
  * CLI commands (Phase 3): record → compile → replay.
- *   webcrawler record <url> [--schema custom|filings] [--out DIR] [--headless] [--selector-attribute ATTR] [--channel NAME] [--skip-check]
+ *   webcrawler record <url> [--schema custom|filings] [--user-agent UA] [--header "Name: value"]... [--out DIR] [--headless] [--selector-attribute ATTR] [--channel NAME] [--skip-check]
  *   webcrawler tutorial [--channel NAME] [--out DIR]
  *   webcrawler compile <bundle-dir> --country CC --source-name NAME [--flow-id ID] [--out FILE]
  *   webcrawler replay <flow.json> [--golden BUNDLE_DIR] [--headed] [--max-records N] [--out FILE]
@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { compileDraft } from "@webcrawler/compiler";
-import { formatIssues, validateFlow, type FlowStep } from "@webcrawler/dsl";
+import { formatIssues, parseRequestIdentity, validateFlow, type FlowStep } from "@webcrawler/dsl";
 import { compareWithGolden, replayFlow, type ReplayEvent } from "@webcrawler/executor";
 import { readBundle, startRecording } from "@webcrawler/recorder";
 import { checkRecording, describeCheck } from "./check.js";
@@ -23,7 +23,7 @@ export interface Io {
 const defaultIo: Io = { out: (l) => console.log(l), err: (l) => console.error(l) };
 
 const USAGE = `Usage:
-  webcrawler record <url> [--schema custom|filings] [--out DIR] [--headless] [--selector-attribute ATTR] [--channel chrome|msedge|chromium] [--skip-check]
+  webcrawler record <url> [--schema custom|filings] [--user-agent UA] [--header "Name: value"]... [--out DIR] [--headless] [--selector-attribute ATTR] [--channel chrome|msedge|chromium] [--skip-check]
   webcrawler tutorial [--channel chrome|msedge|chromium] [--out DIR]
   webcrawler compile <bundle-dir> --country CC --source-name NAME [--flow-id ID] [--out FILE]
   webcrawler replay <flow.json> [--golden BUNDLE_DIR] [--headed] [--max-records N] [--out FILE] [--channel NAME]`;
@@ -43,6 +43,8 @@ async function record(args: string[], io: Io): Promise<number> {
       channel: { type: "string" },
       "skip-check": { type: "boolean", default: false },
       schema: { type: "string", default: "custom" },
+      "user-agent": { type: "string" },
+      header: { type: "string", multiple: true },
     },
   });
   const url = positionals[0];
@@ -54,11 +56,17 @@ async function record(args: string[], io: Io): Promise<number> {
     io.err(USAGE);
     return 2;
   }
+  const identity = parseRequestIdentity(values["user-agent"] ?? "", (values.header ?? []).join("\n"));
+  if (!identity.ok) {
+    io.err(identity.error);
+    return 2;
+  }
   const host = new URL(url).hostname.replace(/[^a-z0-9]+/gi, "-");
   const outDir = resolve(values.out ?? join("recordings", `${host}-${new Date().toISOString().replace(/[:.]/g, "-")}`));
   const opts: Parameters<typeof startRecording>[0] = { url, outDir, headless: values.headless ?? false, schema: values.schema };
   if (values["selector-attribute"]) opts.selectorAttribute = values["selector-attribute"];
   if (values.channel) opts.channel = values.channel;
+  if (identity.identity) opts.request = identity.identity;
 
   const session = await startRecording(opts);
   io.out(`Recording ${url}`);
