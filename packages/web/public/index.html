@@ -59,6 +59,20 @@
   .chip { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: #e0e7ff; color: #3730a3; margin-right: 6px; }
   .ok { color: var(--green); } .bad { color: var(--red); } .warn { color: #b45309; } .muted { color: var(--muted); }
   tr.items td { background: #fafafa; padding: 0; }
+  /* Row buttons wrap onto more lines instead of pushing the table past the card. */
+  #recordings { overflow-x: auto; }
+  .row-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 8.5rem; }
+  /* A wide Items table scrolls inside its row instead of widening the Recordings table. */
+  tr.items .items-wrap { width: 0; min-width: 100%; box-sizing: border-box; }
+  /* Narrow windows: each Recording becomes a stacked block, with the column name before each value. */
+  @media (max-width: 720px) {
+    #recordings > table, #recordings > table > tbody, #recordings > table > tbody > tr, #recordings > table > tbody > tr > td { display: block; width: auto; }
+    #recordings > table > tbody > tr:first-child { display: none; }
+    #recordings > table > tbody > tr { border-bottom: 1px solid var(--line); padding: 8px 0; }
+    #recordings > table > tbody > tr > td { border-bottom: 0; padding: 4px 0; }
+    #recordings > table > tbody > tr > td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+    .row-actions { min-width: 0; }
+  }
   .items-wrap { max-height: 360px; overflow: auto; padding: 8px 12px 12px; }
   .items-wrap table td, .items-wrap table th { font-size: 12px; padding: 5px 6px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .empty { color: var(--muted); padding: 20px 0; }
@@ -223,7 +237,7 @@
         // The Recording file cannot be read: say why, and offer only Delete.
         return `<tr>
         <td colspan="5"><b>${esc(r.id)}</b> <span class="chip">broken</span>${(r.problems || []).map((p) => `<div class="warn">⚠ ${esc(p)}</div>`).join("")}</td>
-        <td style="white-space:nowrap"><button class="small danger" data-delete="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""}>Delete</button></td></tr>`;
+        <td><div class="row-actions"><button class="small danger" data-delete="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""}>Delete</button></div></td></tr>`;
       }
       const marks = [
         r.listCount ? `list of ${r.listCount}` : "no list",
@@ -234,17 +248,17 @@
       const name = r.source ? `${r.country ? `<span class="chip">${esc(r.country)}</span>` : ""}${esc(r.source)}` : esc(r.id);
       let html = `<tr>
         <td><b>${name}</b>${preset}<div class="url">${esc(r.url)}</div>${(r.problems || []).map((p) => `<div class="warn">⚠ ${esc(p)}</div>`).join("")}</td>
-        <td>${esc(when(r.createdAt))}</td>
-        <td>${esc(marks)}<div class="hint">${esc(r.fields.join(", "))}</div></td>
-        <td>${checkCell(r)}</td>
-        <td>${replayCell(r)}</td>
-        <td style="white-space:nowrap">
+        <td data-label="Recording">${esc(when(r.createdAt))}</td>
+        <td data-label="Marked">${esc(marks)}<div class="hint">${esc(r.fields.join(", "))}</div></td>
+        <td data-label="Unattended test">${checkCell(r)}</td>
+        <td data-label="Last Replay">${replayCell(r)}</td>
+        <td><div class="row-actions">
           ${r.hasWorkflow ? `<button class="small primary" data-watch="${esc(r.id)}"${busy() ? " disabled" : ""} title="Replay in a visible browser window, slowed down, highlighting each click and entry">Watch replay</button>
           <button class="small" data-replay="${esc(r.id)}"${busy() ? " disabled" : ""} title="Replay in a hidden browser, as fast as possible">Replay all</button>` : ""}
           ${r.check || r.replay ? `<button class="small" data-items="${esc(r.id)}">${open === r.id ? "Hide" : "Items"}</button>` : ""}
           <button class="small" data-identity="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""} title="User-Agent and extra headers every Replay sends">Headers</button>
           <button class="small danger" data-delete="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""}>Delete</button>
-        </td></tr>`;
+        </div></td></tr>`;
       if (open === r.id) html += `<tr class="items"><td colspan="6">${itemsTable(openItems)}</td></tr>`;
       return html;
     });
