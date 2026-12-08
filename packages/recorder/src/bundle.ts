@@ -30,6 +30,8 @@ export const RecordedStep = z.discriminatedUnion("type", [
     interactive: z.boolean().optional(),
     assertedEvents: z.array(z.object({ type: z.literal("navigation"), url: z.string().optional(), title: z.string().optional() })).optional(),
   }),
+  /** The pointer rested here and that showed what the next click needed (a menu that opens on hover). */
+  z.object({ type: z.literal("hover"), selectors: Selectors, fingerprint: Fingerprint }),
   z.object({ type: z.literal("change"), selectors: Selectors, fingerprint: Fingerprint, value: z.string() }),
   z.object({ type: z.literal("keyDown"), key: z.string() }),
   z.object({ type: z.literal("keyUp"), key: z.string() }),

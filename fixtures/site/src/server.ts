@@ -5,7 +5,7 @@
  *   /api/filings?page=N → the same data as JSON (for API detection later)
  *   /docs/<id>.pdf → tiny valid PDFs
  *   /registry/company/00000001/filing-history?page=N → registry-style table pattern (see registry.ts)
- *   /notices → a single-page list of notice cards, no pagination (see notices.ts)
+ *   /notices → a single-page list of notice cards, no pagination (see notices.ts); linked from a hover menu on /markets
  * No dependencies; every automated test of the recorder/executor runs against this, never a real website.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -38,13 +38,19 @@ const page = (title: string, body: string, script = "") => `<!doctype html>
   .badge { font-size: .8rem; background: #eef; border-radius: 4px; padding: 0 .4rem; }
   .pager { margin-top: 1rem; display: flex; gap: 1rem; align-items: center; }
   [aria-disabled="true"] { color: #aaa; pointer-events: none; }
+  nav { display: flex; gap: 1rem; align-items: center; }
+  .menu { position: relative; }
+  .submenu { display: none; position: absolute; left: 0; top: 100%; margin: 0; padding: .5rem 1rem; list-style: none; background: #fff; border: 1px solid #ccc; min-width: 10rem; }
+  .menu:hover .submenu { display: block; }
 </style></head>
 <body>${body}${script ? `<script>${script}</script>` : ""}</body></html>`;
 
 function markets(tileDelayMs: number): string {
   return page(
     "Markets",
-    `<header><h1>Markets</h1><nav><a href="/markets">Home</a></nav></header>
+    `<header><h1>Markets</h1><nav><a href="/markets">Home</a>
+       <span class="menu"><button type="button" aria-haspopup="true">Publications ▾</button>
+         <ul class="submenu"><li><a href="/notices" data-testid="notices-link">Notices</a></li></ul></span></nav></header>
      <main><h2>Browse</h2><div class="tiles" id="tiles">
        <a class="tile" href="#" data-testid="indices-tile">Indices</a>
      </div></main>`,

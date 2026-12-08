@@ -1,0 +1,86 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import type { Page } from "playwright";
+import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
+import { compileDraft } from "@webcrawler/compiler";
+import { startRecording } from "@webcrawler/recorder";
+import { validateFlow } from "@webcrawler/dsl";
+import { launchBrowser, replayFlow } from "@webcrawler/executor";
+
+let site: FixtureSite;
+let dir: string;
+beforeAll(async () => {
+  site = await startFixtureSite();
+  dir = mkdtempSync(join(tmpdir(), "wc-hover-"));
+});
+afterAll(async () => {
+  await site.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** Moves the pointer like a person: to a point, then rests there. */
+async function restAt(page: Page, x: number, y: number) {
+  await page.mouse.move(x, y, { steps: 4 });
+  await page.waitForTimeout(250);
+}
+const centre = async (page: Page, selector: string) => {
+  const b = (await page.locator(selector).boundingBox())!;
+  return [b.x + b.width / 2, b.y + b.height / 2] as const;
+};
+
+// The practice site's "Publications" menu opens on hover only (CSS :hover).
+it("records the hover that opened a menu, just before the click in it", async () => {
+  const session = await startRecording({ url: `${site.url}/markets`, outDir: join(dir, "menu"), headless: true });
+  const { page } = session;
+  await page.getByTestId("filings-tile").waitFor();
+  await restAt(page, 600, 400);
+  await restAt(page, ...(await centre(page, ".menu button")));
+  await page.getByTestId("notices-link").click();
+  await page.waitForURL(/\/notices/);
+  const { bundle } = await session.stop();
+
+  const types = bundle.actions.map((a) => a.step.type);
+  expect(types).toEqual(["navigate", "hover", "click"]);
+  expect(bundle.actions[1]!.step).toMatchObject({ fingerprint: { tag: "button" } });
+
+  // The draft flow waits for the menu button, hovers it, then waits for the link and clicks it.
+  const steps = (compileDraft(bundle, { country: "ZZ", sourceName: "t" }).flow.strategies as { steps: { type: string }[] }[])[0]!.steps;
+  expect(steps.map((s) => s.type).slice(1, 6)).toEqual(["navigate", "waitForElement", "hover", "waitForElement", "click"]);
+
+  // Replaying those steps gets through the menu (without the hover the link stays hidden and the wait times out).
+  const flow = validateFlow({
+    flowFormat: "webcrawler.flow/v1",
+    flowId: "hover-menu",
+    version: 1,
+    title: "Hover menu",
+    source: { country: "ZZ", name: "Practice", url: `${site.url}/markets` },
+    target: { schema: "custom", fields: [{ name: "heading", type: "string" }] },
+    timeout: 5000,
+    strategies: [{ id: "ui", kind: "ui", steps: [...steps, { id: "read", type: "extract", fields: [{ field: "heading", selectors: [["h1"]] }] }] }],
+  });
+  if (!flow.ok) throw new Error(JSON.stringify(flow.issues));
+  const browser = await launchBrowser();
+  try {
+    const { records } = await replayFlow(flow.flow, { browser });
+    expect(records).toEqual([{ heading: "Notices" }]);
+    const noHover = { ...flow.flow, strategies: [{ ...flow.flow.strategies[0]!, steps: flow.flow.strategies[0]!.steps.filter((s) => s.type !== "hover") }] };
+    await expect(replayFlow(noHover, { browser })).rejects.toThrow(/wait-/);
+  } finally {
+    await browser.close();
+  }
+});
+
+it("does not record hovers for a click on something that was visible all along", async () => {
+  const session = await startRecording({ url: `${site.url}/markets`, outDir: join(dir, "plain"), headless: true });
+  const { page } = session;
+  await page.getByTestId("filings-tile").waitFor();
+  await restAt(page, ...(await centre(page, ".menu button"))); // opens the menu, but the click is elsewhere
+  await restAt(page, ...(await centre(page, "nav a[href='/markets']")));
+  await restAt(page, 600, 400);
+  await page.getByTestId("filings-tile").click();
+  await page.waitForURL(/\/filings/);
+  const { bundle } = await session.stop();
+  expect(bundle.actions.map((a) => a.step.type)).toEqual(["navigate", "click"]);
+});

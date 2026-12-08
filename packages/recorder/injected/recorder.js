@@ -259,7 +259,97 @@
 
   function reportAction(step, el) {
     send("__wcAction", { step, url: location.href, label: visibleText(el).slice(0, MAX_TEXT), dom: trimmedDom() });
+    if (step.type !== "hover") resetHoverTrail();
   }
+
+  // ── Hover menus ────────────────────────────────────────────────────────────
+  // Some menus open only while the pointer rests on them, so a replay must hover before it clicks. Mouse moves are not
+  // recorded one by one: while the pointer rests, the recorder notes which controls are visible, and the path the
+  // pointer took. When a click lands on something that was hidden at an earlier rest, the last element the pointer
+  // crossed that was already visible then is what opened it: that hover is recorded just before the click (and, for
+  // nested menus, the hover that opened that one too).
+  const HOVERABLE = INTERACTIVE + ", li, [aria-haspopup], [aria-expanded]";
+  const REST_MS = 120;
+  const MAX_RESTS = 30;
+  let rests = []; // { visible, seen: Set<Element>, path: Element[] } — path: elements entered since the previous rest
+  let path = [];
+  let restTimer = 0;
+
+  const isShown = (el) =>
+    el.checkVisibility ? el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) : !!(el.offsetWidth || el.offsetHeight);
+  function takeRest() {
+    const visible = new Set();
+    const seen = new Set();
+    for (const el of document.querySelectorAll(HOVERABLE)) {
+      seen.add(el);
+      if (isShown(el)) visible.add(el);
+    }
+    rests.push({ visible, seen, path });
+    path = [];
+    if (rests.length > MAX_RESTS) rests.shift();
+  }
+  function resetHoverTrail() {
+    rests = [];
+    path = [];
+    clearTimeout(restTimer);
+    // The page as it is after this action is the starting point for the next one.
+    setTimeout(takeRest, 0);
+  }
+  document.addEventListener(
+    "mouseover",
+    (e) => {
+      if (mode !== "record") return;
+      const t = eventTarget(e);
+      if (!t) return;
+      const el = t.closest(HOVERABLE) || t;
+      if (path[path.length - 1] !== el) path.push(el);
+    },
+    true,
+  );
+  document.addEventListener(
+    "mousemove",
+    () => {
+      if (mode !== "record") return;
+      clearTimeout(restTimer);
+      restTimer = setTimeout(takeRest, REST_MS);
+    },
+    true,
+  );
+
+  /** The hovers that revealed `el`, outermost first. */
+  function openersOf(el) {
+    const out = [];
+    let target = el;
+    let before = rests.length; // only look at rests before the one where `target` showed up
+    // Include the path walked since the last rest (the click may come before the pointer rested on the menu).
+    const all = [...rests, { visible: null, path }];
+    while (target && out.length < 4) {
+      let j = -1;
+      for (let i = Math.min(before, rests.length) - 1; i >= 0; i--) {
+        if (!all[i].visible.has(target)) { j = i; break; }
+      }
+      if (j < 0) break; // visible all along: no hover needed
+      const hidden = all[j].visible;
+      // Present but hidden then: a CSS or script menu. Not on the page yet: it may have been added by a timer or a
+      // late load, so only a control that says it opens a popup (aria-haspopup / aria-expanded) counts as the opener.
+      const existed = all[j].seen.has(target);
+      const popupish = (c) => !!c.closest("[aria-haspopup], [aria-expanded]");
+      // The pointer's path after that rest: the last element entered that was already visible then opened the menu.
+      const crossed = all.slice(j + 1).flatMap((r) => r.path);
+      const reveal = crossed.indexOf(target) >= 0 ? crossed.slice(0, crossed.indexOf(target)) : crossed;
+      let opener = null;
+      for (let k = reveal.length - 1; k >= 0; k--) {
+        const c = reveal[k];
+        if (c.isConnected && c !== target && hidden.has(c) && (existed || popupish(c))) { opener = c; break; }
+      }
+      if (!opener || out.includes(opener)) break;
+      out.unshift(opener);
+      target = opener;
+      before = j + 1;
+    }
+    return out;
+  }
+  setTimeout(takeRest, 0);
 
   document.addEventListener(
     "click",
@@ -275,6 +365,8 @@
       // Report the interactive element the user meant (the link, not the <span> inside it).
       const clickable = el.closest(INTERACTIVE);
       const target = clickable || el;
+      // A menu that opened on hover: replay the hover(s) first.
+      for (const o of openersOf(target)) reportAction({ type: "hover", selectors: selectorsFor(o), fingerprint: fingerprint(o) }, o);
       const r = target.getBoundingClientRect();
       reportAction(
         {

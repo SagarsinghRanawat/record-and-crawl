@@ -140,6 +140,10 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
           ...(s.assertedEvents ? { assertedEvents: s.assertedEvents } : {}),
         });
         break;
+      case "hover":
+        steps.push({ id: id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors });
+        steps.push({ id: id(`hover-${label(act)}`), type: "hover", selectors: s.selectors, fingerprint: s.fingerprint });
+        break;
       case "change":
         steps.push({ id: id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors });
         steps.push({ id: id(`fill-${label(act)}`), type: "change", selectors: s.selectors, fingerprint: s.fingerprint, value: s.value });

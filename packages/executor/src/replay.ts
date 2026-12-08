@@ -75,6 +75,8 @@ interface Ctx {
 }
 
 const SUPPORTED_PAGINATION = new Set(["nextButton"]);
+/** Pause after a hover so a menu that opens on hover has time to appear. */
+const HOVER_SETTLE_MS = 300;
 
 /** Watch mode: scroll the element into view and outline it for a moment (clicks orange, list entries blue). */
 async function show(ctx: Ctx, el: Locator, kind: "action" | "item" = "action"): Promise<void> {
@@ -194,9 +196,13 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
       await el.dblclick({ timeout });
       return;
     }
-    case "hover":
-      await (await locate(ctx, step)).hover({ timeout });
+    case "hover": {
+      const el = await locate(ctx, step);
+      await show(ctx, el);
+      await el.hover({ timeout });
+      await page.waitForTimeout(HOVER_SETTLE_MS); // menus often open after a short delay or transition
       return;
+    }
     case "change": {
       const el = await locate(ctx, step);
       await show(ctx, el);
