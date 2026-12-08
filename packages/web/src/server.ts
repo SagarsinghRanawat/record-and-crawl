@@ -92,6 +92,8 @@ export interface WebServer {
 
 const PUBLIC = new URL("../public/", import.meta.url);
 const ID = /^[a-z0-9][a-z0-9-]*$/i;
+/** Market used when the form leaves it empty. */
+export const DEFAULT_MARKET = "ZZ";
 
 const readJson = <T>(file: string): T | undefined => {
   try {
@@ -150,17 +152,22 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
 
   function startRecordJob(body: Record<string, unknown>) {
     const url = String(body.url ?? "").trim();
-    const country = String(body.country ?? "")
-      .trim()
-      .toUpperCase();
-    const source = String(body.source ?? "").trim();
+    let host: string;
     try {
-      if (!/^https?:$/.test(new URL(url).protocol)) throw new Error();
+      const u = new URL(url);
+      if (!/^https?:$/.test(u.protocol)) throw new Error();
+      host = u.hostname.replace(/^www\./, "");
     } catch {
       throw new HttpError(400, "Enter a full web address, starting with http:// or https://.");
     }
-    if (!/^[A-Z]{2}$/.test(country)) throw new HttpError(400, "Market must be a two-letter country code, like GB.");
-    if (!source || source.length > 60) throw new HttpError(400, "Give the source a short name, like “Companies House”.");
+    // Optional: market defaults to ZZ (ISO "user-assigned", never a real country), source to the site's host.
+    const country =
+      String(body.country ?? "")
+        .trim()
+        .toUpperCase() || DEFAULT_MARKET;
+    const source = String(body.source ?? "").trim() || host.slice(0, 60);
+    if (!/^[A-Z]{2}$/.test(country)) throw new HttpError(400, "Market must be a two-letter country code, like GB, or left empty.");
+    if (source.length > 60) throw new HttpError(400, "Keep the source name under 60 characters.");
 
     const id = `${country.toLowerCase()}-${slug(source)}-${stamp()}`;
     const dir = join(recordingsDir, id);

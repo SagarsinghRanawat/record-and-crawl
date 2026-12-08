@@ -22,6 +22,9 @@
   label small { font-weight: 400; color: var(--muted); }
   input { width: 100%; padding: 9px 11px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; }
   input:focus { outline: 2px solid #bfdbfe; border-color: var(--blue); }
+  details.optional { margin-top: 14px; }
+  details.optional summary { cursor: pointer; font-weight: 600; font-size: 13px; color: #374151; }
+  details.optional summary small { font-weight: 400; color: var(--muted); }
   .row2 { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; }
   button { font: inherit; font-weight: 600; border: 0; border-radius: 8px; padding: 9px 16px; cursor: pointer; background: #e5e7eb; color: var(--ink); }
   button.primary { background: var(--blue); color: #fff; }
@@ -79,16 +82,20 @@
       <label for="url">Start page <small>where the crawler begins, e.g. a company's filing history</small></label>
       <input id="url" name="url" type="url" placeholder="https://…" required>
       <div class="hint">No site in mind? <button type="button" class="link" id="use-practice">Use the practice site</button> (it runs on this computer).</div>
-      <div class="row2">
-        <div>
-          <label for="country">Market <small>country code</small></label>
-          <input id="country" name="country" maxlength="2" placeholder="GB" required>
+      <details class="optional">
+        <summary>Optional details <small>market and source name, added to every record</small></summary>
+        <div class="row2">
+          <div>
+            <label for="country">Market <small>country code</small></label>
+            <input id="country" name="country" maxlength="2" placeholder="e.g. GB">
+          </div>
+          <div>
+            <label for="source">Source name</label>
+            <input id="source" name="source" maxlength="60" placeholder="e.g. Companies House">
+          </div>
         </div>
-        <div>
-          <label for="source">Source name</label>
-          <input id="source" name="source" maxlength="60" placeholder="Companies House" required>
-        </div>
-      </div>
+        <div class="hint" style="margin-top:6px">Left empty: market “ZZ” (not set) and the site’s address as the source name.</div>
+      </details>
       <div class="actions">
         <button class="primary" id="start" type="submit">Start recording</button>
         <span class="hint">A browser window opens next to this page.</span>
@@ -234,8 +241,6 @@
   });
   $("use-practice").addEventListener("click", () => {
     $("url").value = state.practiceUrl;
-    if (!$("country").value) $("country").value = "ZZ";
-    if (!$("source").value) $("source").value = "Practice site";
   });
   $("tutorial").addEventListener("click", async () => {
     try { state.job = await api("/api/tutorial", {}); renderJob(); } catch (err) { alert(err.message); }

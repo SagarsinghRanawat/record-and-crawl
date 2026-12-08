@@ -46,6 +46,7 @@ describe("local web server", () => {
   it("rejects bad form input and non-JSON posts", async () => {
     expect((await post("/api/record", { url: "not a url", country: "GB", source: "x" })).status).toBe(400);
     expect((await post("/api/record", { url: "https://example.com", country: "Great Britain", source: "x" })).status).toBe(400);
+    expect((await post("/api/record", { url: "https://example.com", source: "x".repeat(61) })).status).toBe(400);
     const form = await fetch(new URL("/api/record", server.url), { method: "POST", body: "url=https://example.com" });
     expect(form.status).toBe(415);
   });
@@ -77,7 +78,8 @@ describe("local web server", () => {
 
   it("stops a recording from the toolbar (two clicks) and deletes it", async () => {
     const { practiceUrl } = await state();
-    expect((await post("/api/record", { url: practiceUrl, country: "GB", source: "Stop me" })).status).toBe(202);
+    // Market and source name are optional: ZZ and the site's host.
+    expect((await post("/api/record", { url: practiceUrl })).status).toBe(202);
     await until(() => !!server.activePage(), "the recording browser");
     const page = server.activePage()!;
     const stop = page.locator("#stop-rec");
@@ -87,8 +89,9 @@ describe("local web server", () => {
     await until(() => server.job()?.phase === "failed", "the stop");
     expect(server.job()?.message).toMatch(/Stopped before/);
 
-    const stopped = (await state()).recordings.find((r) => r.source === "Stop me")!;
-    expect(stopped.status).toBe("aborted");
+    const stopped = (await state()).recordings.find((r) => r.status === "aborted")!;
+    expect(stopped).toMatchObject({ country: "ZZ", source: "127.0.0.1" });
+    expect(stopped.id).toMatch(/^zz-127-0-0-1-/);
     const del = await post(`/api/recordings/${stopped.id}/delete`, {});
     expect(del.status).toBe(200);
     expect((await state()).recordings.some((r) => r.id === stopped.id)).toBe(false);
