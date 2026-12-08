@@ -14,7 +14,7 @@ import {
   REQUIRED_TARGET_FIELDS,
   RESERVED_FIELD_NAMES,
 } from "./constants.js";
-import { Flow, type FlowStep } from "./schema.js";
+import { Flow, RequestIdentity, type FlowStep } from "./schema.js";
 
 export interface Issue {
   /** JSON Pointer into the flow document, e.g. `/strategies/0/steps/3/selectors`. */
@@ -40,7 +40,34 @@ export function parseFlow(input: unknown): ValidationResult {
   };
 }
 
-const TEMPLATE = /\{\{\s*([a-zA-Z_][\w]*)(?:\.[\w.]+)?\s*\}\}/g;
+export type RequestIdentityResult = { ok: true; identity: RequestIdentity } | { ok: false; issues: Issue[] };
+
+/**
+ * Checks a Request identity on its own, by the rules a Workflow's `request` must meet: no credentials, cookies or
+ * browser-owned headers, and the User-Agent in its own key. Issue paths point into the Workflow (`/request/...`).
+ */
+export function validateRequestIdentity(input: unknown): RequestIdentityResult {
+  const parsed = RequestIdentity.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, issues: parsed.error.issues.map((i) => ({ path: pointer(["request", ...i.path]), message: i.message, kind: "schema" as const })) };
+  }
+  const issues = requestIdentityRules(parsed.data);
+  return issues.length ? { ok: false, issues } : { ok: true, identity: parsed.data };
+}
+
+function requestIdentityRules(identity: RequestIdentity): Issue[] {
+  return Object.keys(identity.headers ?? {}).flatMap((name) => {
+    const lower = name.toLowerCase();
+    if (!(FORBIDDEN_REQUEST_HEADERS as readonly string[]).includes(lower)) return [];
+    const message =
+      lower === "user-agent"
+        ? "set the User-Agent with request.userAgent"
+        : `"${name}" may not be set in a flow: flows are shared, so they carry no credentials, cookies or browser-owned headers`;
+    return [{ path: `/request/headers/${name}`, message, kind: "semantic" as const }];
+  });
+}
+
+const TEMPLATE =/\{\{\s*([a-zA-Z_][\w]*)(?:\.[\w.]+)?\s*\}\}/g;
 const BUILTIN_VARS = new Set(["page", "offset", "cursor", "record"]);
 
 /** Semantic checks on an already-parsed flow. */
@@ -93,16 +120,7 @@ export function checkFlow(flow: Flow): Issue[] {
   }
 
   // Request identity.
-  for (const name of Object.keys(flow.request?.headers ?? {})) {
-    const lower = name.toLowerCase();
-    if (!(FORBIDDEN_REQUEST_HEADERS as readonly string[]).includes(lower)) continue;
-    add(
-      `/request/headers/${name}`,
-      lower === "user-agent"
-        ? "set the User-Agent with request.userAgent"
-        : `"${name}" may not be set in a flow: flows are shared, so they carry no credentials, cookies or browser-owned headers`,
-    );
-  }
+  if (flow.request) issues.push(...requestIdentityRules(flow.request));
 
   // Strategies.
   const stepIds = new Map<string, string>();
