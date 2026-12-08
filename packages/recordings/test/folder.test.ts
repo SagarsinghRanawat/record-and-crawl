@@ -30,7 +30,7 @@ beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "wc-recordings-"));
   const url = `${site.url}/markets`;
   folder = createRecordingFolder(root, { url, market: "gb", source: "Practice Site", schema: "filings" });
-  const session = await startRecording({ url, outDir: folder.dir, headless: true, schema: "filings" });
+  const session = await startRecording({ url, outDir: folder.dir, headless: true, openToolbarForTests: true, schema: "filings" });
   await driveFixtureRecording(session.page);
   ({ bundle: recording } = await session.finished);
 });
