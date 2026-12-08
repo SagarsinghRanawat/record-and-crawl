@@ -2,11 +2,12 @@
  * Phase 3 exit test: record the fixture site like a user (incl. toolbar annotation) → compile a draft → replay it →
  * every record extracted, and the recorded examples (golden values) match.
  */
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FILINGS, startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
+import { NO_ITEMS_WARNING } from "@webcrawler/executor";
 import { startRecording } from "@webcrawler/recorder";
 import { driveFixtureRecording } from "../../recorder/test/drive.js";
 import { main, type Io } from "../src/index.js";
@@ -43,12 +44,34 @@ describe("record → compile → replay", () => {
   it("replays the draft, extracts all filings and matches the golden values", async () => {
     const c = capture();
     const code = await main(["replay", join(dir, "flow.json"), "--golden", join(dir, "recording"), "--out", join(dir, "records.json")], c.io);
-    expect(c.text()).toContain(`${FILINGS.length} records`);
-    expect(c.text()).toContain("Golden check: ✓ all 2 recorded examples match");
+    expect(c.text()).toContain(`${FILINGS.length} Items from 3 pages`);
+    expect(c.text()).toMatch(/Ended: Reached the last page \(.+\)\./);
+    expect(c.text()).toContain("✓ your 2 marked Items match");
     expect(code).toBe(0);
     const records = JSON.parse(readFileSync(join(dir, "records.json"), "utf8")) as Record<string, string>[];
     expect(records.map((r) => r.filing_id)).toEqual(FILINGS.map((f) => f.id));
     expect(records[24]).toMatchObject({ company_name: FILINGS[24]!.issuer, "extra_info.category": FILINGS[24]!.category });
+  });
+
+  it("replays a Recording folder, saying why it ended and comparing with the marked values", async () => {
+    const c = capture();
+    const code = await main(["replay", join(dir, "recording"), "--max-records", "5"], c.io);
+    expect(c.text()).toContain("5+ Items from 1 page");
+    expect(c.text()).toContain("Ended: Stopped at the 5-Item limit; there may be more.");
+    expect(c.text()).toContain("✓ your 2 marked Items match");
+    expect(code).toBe(0);
+  });
+
+  it("warns when a Replay finds no Items", async () => {
+    // The site changed: the List's items are gone. A short wait keeps the test quick.
+    const flow = readFileSync(join(dir, "flow.json"), "utf8");
+    const gone = JSON.stringify({ ...JSON.parse(flow), timeout: 1000 }, (key, value: unknown) => (key === "itemSelectors" ? [["li.gone"]] : value));
+    writeFileSync(join(dir, "gone.json"), gone);
+    const c = capture();
+    const code = await main(["replay", join(dir, "gone.json")], c.io);
+    expect(c.text()).toMatch(/Ended: Reached the last page/);
+    expect(c.text()).toContain(`warning: ${NO_ITEMS_WARNING}`);
+    expect(code).toBe(1);
   });
 
   it("prints usage for unknown commands", async () => {

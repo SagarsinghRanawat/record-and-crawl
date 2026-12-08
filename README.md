@@ -67,10 +67,15 @@ npm run wc -- compile recordings/fixture --country GB --source-name "Fixture Exc
 
 # 4. Replay the flow and check it against the values you marked
 npm run wc -- replay recordings/fixture/flow.draft.json --golden recordings/fixture --out recordings/fixture/records.json
+
+# or replay the Recording folder itself (its Workflow, compiled if it has none yet)
+npm run wc -- replay recordings/fixture
 ```
 
-`record` ends with a quick check: it compiles a draft and replays about two pages headless, then says whether the
-values you marked come out again (`--skip-check` turns this off). Add `--headed` to `replay` to watch it run. Each recording folder holds `bundle.json`, per-step DOM snapshots and
+`record` ends with the Unattended test: it compiles the Workflow and replays about two pages headless, then says whether
+the values you marked come out again (`--skip-check` turns this off). `replay` says how many Items it found, why it
+ended (last page, a limit reached, done, stopped) and any warnings, such as "No items extracted". Add `--headed` to
+`replay` to watch it run. Each recording folder holds `bundle.json`, per-step DOM snapshots and
 screenshots, `network.har` and a Playwright `trace.zip` (`npx playwright show-trace recordings/fixture/trace.zip`).
 
 ### Sites that refuse hidden browsers

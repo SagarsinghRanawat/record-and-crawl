@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Locator, Page } from "playwright";
 import { FILINGS, startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { checkRecording } from "@webcrawler/cli";
 import { startTutorial, type TutorialHandle } from "../src/index.js";
 
 let site: FixtureSite;
@@ -41,7 +40,7 @@ async function markField(target: Locator, field: string, attribute: string, posi
 beforeAll(async () => {
   site = await startFixtureSite({ tileDelayMs: 100, apiDelayMs: 0 });
   dir = mkdtempSync(join(tmpdir(), "wc-tutorial-"));
-  t = await startTutorial({ siteUrl: site.url, outDir: dir, headless: true, check: checkRecording, openToolbarForTests: true });
+  t = await startTutorial({ siteUrl: site.url, outDir: dir, headless: true, openToolbarForTests: true });
   page = t.page;
 });
 afterAll(async () => {
