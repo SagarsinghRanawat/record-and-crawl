@@ -83,6 +83,7 @@ For a few sites, setting a browser-like User-Agent on that one Workflow can get 
 | `packages/recorder` | Recording session, injected recorder + annotation toolbar, recording bundle |
 | `packages/compiler` | Recording → draft flow (rule-based; LLM steps in Phase 7) |
 | `packages/executor` | Replay (grows into the full executor in Phase 4), golden-value check |
-| `packages/cli` | `record`, `compile`, `replay`, `tutorial` (guided lessons + answer keys in `src/tutorial`) |
+| `packages/cli` | `record`, `compile`, `replay`, `tutorial` |
+| `packages/tutorial` | The guided recorder tutorial: lessons, answer keys and coach, used by the CLI and the web app |
 | `packages/web` | Local demo web server (`npm start`): home page to start a recording or the tutorial, recordings list, replay |
 | `fixtures/site` | Local test site copying the filings pattern (tile → paginated list → PDFs, plus a JSON API), a registry-style table and a one-page notices list |

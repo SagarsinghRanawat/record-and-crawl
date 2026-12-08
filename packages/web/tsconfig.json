@@ -25,6 +25,9 @@
     },
     {
       "path": "../../fixtures/site"
+    },
+    {
+      "path": "../tutorial"
     }
   ]
 }

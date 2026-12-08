@@ -13,7 +13,7 @@ import { formatIssues, parseRequestIdentity, validateFlow, type FlowStep } from 
 import { compareWithGolden, replayFlow, type ReplayEvent } from "@webcrawler/executor";
 import { readBundle, startRecording } from "@webcrawler/recorder";
 import { checkRecording, describeCheck } from "./check.js";
-import { tutorial } from "./tutorial/command.js";
+import { tutorial } from "./tutorial.js";
 
 export interface Io {
   out: (line: string) => void;

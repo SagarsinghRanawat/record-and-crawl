@@ -4,15 +4,16 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { startFixtureSite } from "@webcrawler/fixture-site";
-import type { Io } from "../commands.js";
-import { startTutorial } from "./tutor.js";
+import type { Io } from "./commands.js";
+import { startTutorial } from "@webcrawler/tutorial";
+import { checkRecording } from "./check.js";
 
 export async function tutorial(args: string[], io: Io): Promise<number> {
   const { values } = parseArgs({ args, options: { channel: { type: "string" }, out: { type: "string" } } });
   const outDir = values.out ? resolve(values.out) : mkdtempSync(join(tmpdir(), "webcrawler-tutorial-"));
   const site = await startFixtureSite();
   try {
-    const opts: Parameters<typeof startTutorial>[0] = { siteUrl: site.url, outDir };
+    const opts: Parameters<typeof startTutorial>[0] = { siteUrl: site.url, outDir, check: checkRecording };
     if (values.channel) opts.channel = values.channel;
     const t = await startTutorial(opts);
     io.out("Recorder tutorial: 3 short lessons on a practice site that runs on this computer.");

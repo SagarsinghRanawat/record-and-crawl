@@ -18,6 +18,7 @@
     "@webcrawler/dsl": "*",
     "@webcrawler/executor": "*",
     "@webcrawler/fixture-site": "*",
-    "@webcrawler/recorder": "*"
+    "@webcrawler/recorder": "*",
+    "@webcrawler/tutorial": "*"
   }
 }

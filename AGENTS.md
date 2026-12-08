@@ -17,6 +17,7 @@ pending (see the top of [docs/implementation-plan.md](docs/implementation-plan.m
 | `packages/compiler` | Turns a Recording into a Workflow |
 | `packages/executor` | Replays a Workflow and collects Items |
 | `packages/cli` | The `npm run wc -- <command>` tool, and end-to-end tests that span packages |
+| `packages/tutorial` | The guided recorder tutorial (lessons, answer keys, coach); the CLI and the web app both start it |
 | `packages/web` | The local web app started by `npm start` |
 | `fixtures/site` | The **Practice site** every test runs against |
 | `recordings/` | The user's own Recordings; leave them untouched unless asked |
