@@ -36,6 +36,8 @@ export interface WebServerOptions {
   channel?: string;
   /** Records kept by a full replay. Default 500. */
   maxReplayRecords?: number;
+  /** Tests only: keeps the recorder toolbar reachable by automated tests (see RecordOptions.openToolbarForTests). */
+  openToolbarForTests?: boolean;
 }
 
 export interface Job {
@@ -197,6 +199,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       const start: Parameters<typeof startRecording>[0] = { url, outDir: dir, headless, schema };
       if (opts.channel) start.channel = opts.channel;
       if (request) start.request = request;
+      if (opts.openToolbarForTests) start.openToolbarForTests = true;
       recording = await startRecording(start);
       update({
         message:
@@ -233,6 +236,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     run(async () => {
       const t: Parameters<typeof startTutorial>[0] = { siteUrl: practice.url, outDir: mkdtempSync(join(tmpdir(), "webcrawler-tutorial-")), headless, check: checkRecording };
       if (opts.channel) t.channel = opts.channel;
+      if (opts.openToolbarForTests) t.openToolbarForTests = true;
       tutorial = await startTutorial(t);
       update({ message: "The tutorial is open in a browser window: follow the yellow panel. Close that window to stop." });
       const summary = await tutorial.done.finally(() => (tutorial = undefined));

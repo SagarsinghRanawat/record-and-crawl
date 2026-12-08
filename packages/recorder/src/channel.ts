@@ -50,10 +50,32 @@ const messageSchema = (token: string) =>
 export type PageMessage = z.infer<ReturnType<typeof messageSchema>>;
 export type MarkPayload = z.infer<typeof MarkPayload>;
 
+/**
+ * Largest message the channel takes, not counting an action's page snapshot (`payload.dom`): that one is kept or
+ * skipped by the snapshot limits (WEBCRAWLER_SNAPSHOT_MAX_MB), so a large page still records its action.
+ */
+export const MESSAGE_MAX_BYTES = 1024 * 1024;
+
+function sizeWithoutSnapshot(raw: unknown): number {
+  const msg = raw as { kind?: unknown; payload?: unknown } | null;
+  if (msg && typeof msg === "object" && msg.kind === "action" && msg.payload && typeof msg.payload === "object") {
+    const payload = { ...(msg.payload as Record<string, unknown>) };
+    delete payload.dom;
+    raw = { ...msg, payload };
+  }
+  try {
+    const json = JSON.stringify(raw);
+    return json === undefined ? 0 : Buffer.byteLength(json);
+  } catch {
+    return Infinity; // not something the toolbar sends
+  }
+}
+
 /** Returns a checker for one Recording's token: a valid message, or undefined for anything else. */
 export function channelReader(token: string): (raw: unknown) => PageMessage | undefined {
   const schema = messageSchema(token);
   return (raw) => {
+    if (sizeWithoutSnapshot(raw) > MESSAGE_MAX_BYTES) return undefined;
     const parsed = schema.safeParse(raw);
     return parsed.success ? parsed.data : undefined;
   };

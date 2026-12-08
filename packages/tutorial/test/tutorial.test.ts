@@ -41,7 +41,7 @@ async function markField(target: Locator, field: string, attribute: string, posi
 beforeAll(async () => {
   site = await startFixtureSite({ tileDelayMs: 100, apiDelayMs: 0 });
   dir = mkdtempSync(join(tmpdir(), "wc-tutorial-"));
-  t = await startTutorial({ siteUrl: site.url, outDir: dir, headless: true, check: checkRecording });
+  t = await startTutorial({ siteUrl: site.url, outDir: dir, headless: true, check: checkRecording, openToolbarForTests: true });
   page = t.page;
 });
 afterAll(async () => {

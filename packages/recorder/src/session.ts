@@ -7,7 +7,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { fieldRules, type FieldSchema, type RequestIdentity } from "@webcrawler/dsl";
+import { fieldRules, readSettings, type FieldSchema, type RequestIdentity } from "@webcrawler/dsl";
 import { identityContextOptions, launchBrowser } from "@webcrawler/executor";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { bringWindowToFront } from "./window.js";
@@ -29,6 +29,11 @@ export interface RecordOptions {
   schema?: FieldSchema;
   /** User-Agent and extra headers sent to the site (kept in the bundle, so replays send them too). */
   request?: RequestIdentity;
+  /**
+   * Tests only: leaves the toolbar's shadow root open so automated tests can find and click its controls. In a real
+   * Recording the root is closed, so the website's own scripts cannot reach the toolbar.
+   */
+  openToolbarForTests?: boolean;
 }
 
 export interface RecordResult {
@@ -107,8 +112,11 @@ const INJECTED = new URL("../injected/recorder.js", import.meta.url);
 const NAV_ATTRIBUTION_MS = 2_000;
 
 const pad = (n: number) => String(n).padStart(4, "0");
+/** Bytes as megabytes for a note, e.g. 2, 0.5, 3.14. */
+const megabytes = (bytes: number) => String(Number((bytes / (1024 * 1024)).toPrecision(3)));
 
 export async function startRecording(opts: RecordOptions): Promise<RecordingSession> {
+  const settings = readSettings(); // first, so an invalid setting stops the Recording before anything is written
   const dir = resolve(opts.outDir);
   mkdirSync(join(dir, "snapshots"), { recursive: true });
   mkdirSync(join(dir, "screenshots"), { recursive: true });
@@ -149,15 +157,27 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     rejectFinished = rej;
   });
 
+  let snapshotBytes = 0; // written to snapshots/ so far, for WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB
+  /** Writes the action's page snapshot, unless a snapshot limit says to skip it and leave a note instead. */
+  const saveSnapshot = (action: RecordedAction, html: string) => {
+    const bytes = Buffer.byteLength(html);
+    if (bytes > settings.snapshotMaxBytes) {
+      action.note = `Page snapshot skipped: ${megabytes(bytes)} MB is over WEBCRAWLER_SNAPSHOT_MAX_MB (${megabytes(settings.snapshotMaxBytes)} MB)`;
+    } else if (snapshotBytes + bytes > settings.recordingSnapshotsMaxBytes) {
+      action.note = `Page snapshot skipped: this Recording's snapshots reached WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB (${megabytes(settings.recordingSnapshotsMaxBytes)} MB)`;
+    } else {
+      snapshotBytes += bytes;
+      action.snapshot = `snapshots/${pad(action.seq)}.html`;
+      writeFileSync(join(dir, action.snapshot), html);
+    }
+  };
+
   const addAction = (step: RecordedStep, url: string, extra: { label?: string; dom?: string }, page: Page) => {
     seq += 1;
     const n = seq;
     const action: RecordedAction = { seq: n, at: Date.now(), url, step };
     if (extra.label) action.label = extra.label;
-    if (extra.dom !== undefined) {
-      action.snapshot = `snapshots/${pad(n)}.html`;
-      writeFileSync(join(dir, action.snapshot), extra.dom);
-    }
+    if (extra.dom !== undefined) saveSnapshot(action, extra.dom);
     action.screenshot = `screenshots/${pad(n)}.png`;
     actions.push(action);
     // Screenshot shortly after the action so it shows the action's effect; best effort.
@@ -215,7 +235,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
         return undefined;
     }
   });
-  const config = { selectorAttribute, schema, fields: fieldRules(), token, channel: CHANNEL_BINDING };
+  const config = { selectorAttribute, schema, fields: fieldRules(), token, channel: CHANNEL_BINDING, openToolbar: opts.openToolbarForTests === true };
   // One script, so nothing runs between setting the configuration and the toolbar taking it off the page.
   await context.addInitScript({ content: `window.__wcConfig = ${JSON.stringify(config)};\n${readFileSync(INJECTED, "utf8")}` });
 
@@ -334,8 +354,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
           return { width: w.innerWidth, height: w.innerHeight };
         });
       start.url = page.url();
-      start.snapshot = `snapshots/${pad(start.seq)}.html`;
-      writeFileSync(join(dir, start.snapshot), await page.content());
+      saveSnapshot(start, await page.content());
     } finally {
       ignoreNavigation = false;
     }

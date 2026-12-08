@@ -17,7 +17,7 @@ let bundle: Bundle;
 beforeAll(async () => {
   site = await startFixtureSite();
   dir = mkdtempSync(join(tmpdir(), "wc-reg-"));
-  const session = await startRecording({ url: `${site.url}/registry/company/${REGISTRY_COMPANY}/filing-history`, outDir: dir, headless: true, schema: "filings" });
+  const session = await startRecording({ url: `${site.url}/registry/company/${REGISTRY_COMPANY}/filing-history`, outDir: dir, headless: true, openToolbarForTests: true, schema: "filings" });
   await driveRegistryRecording(session.page);
   ({ bundle } = await session.finished);
 });

@@ -38,7 +38,7 @@ afterAll(async () => {
 let n = 0;
 async function record(schema: FieldSchema): Promise<RecordingSession> {
   n += 1;
-  const session = await startRecording({ url, outDir: join(dir, `rec-${n}`), headless: true, schema });
+  const session = await startRecording({ url, outDir: join(dir, `rec-${n}`), headless: true, openToolbarForTests: true, schema });
   await session.page.locator("#headline").waitFor();
   await session.page.locator('button[data-mode="field"]').click();
   return session;
