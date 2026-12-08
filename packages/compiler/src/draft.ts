@@ -11,11 +11,11 @@
  */
 import {
   defaultDedupeKey,
-  FLOW_FORMAT,
-  validateFlow,
+  WORKFLOW_FORMAT,
+  validateWorkflow,
   type FieldSchema,
   type FieldExtraction,
-  type FlowStep,
+  type WorkflowStep,
   type Issue,
   type RequestIdentity,
 } from "@webcrawler/dsl";
@@ -25,15 +25,20 @@ export interface DraftOptions {
   /** ISO 3166-1 alpha-2, e.g. "GB". */
   country: string;
   sourceName: string;
+  /** The Workflow's id. Default: made from the start address. */
+  workflowId?: string;
+  /** Old name of `workflowId`, kept until the contract step. */
   flowId?: string;
-  /** User-Agent and extra headers for every run. Default: those used while recording. */
+  /** User-Agent and extra headers for every Replay. Default: those used during the Recording. */
   request?: RequestIdentity;
   /** Upper bound for pagination. Default 100. */
   maxPages?: number;
 }
 
 export interface DraftResult {
-  /** The draft flow (present even when invalid, so it can be inspected). */
+  /** The draft Workflow (present even when invalid, so it can be inspected). */
+  workflow: Record<string, unknown>;
+  /** Old name of `workflow`, kept until the contract step. */
   flow: Record<string, unknown>;
   valid: boolean;
   issues: Issue[];
@@ -65,7 +70,7 @@ export function slug(text: string, max = 40): string {
   );
 }
 
-function defaultFlowId(url: string): string {
+function defaultWorkflowId(url: string): string {
   const u = new URL(url);
   const host = u.hostname.replace(/^www\./, "");
   const first = u.pathname.split("/").filter(Boolean)[0] ?? "";
@@ -95,7 +100,7 @@ export function compileDraft(recording: RecordingInput, opts: DraftOptions): Dra
   const cutoff = annotationTimes.length ? Math.min(...annotationTimes) : Infinity;
 
   // ── Navigation steps from recorded actions ────────────────────────────────
-  const steps: FlowStep[] = [
+  const steps: WorkflowStep[] = [
     {
       id: id("set-viewport"),
       type: "setViewport",
@@ -169,21 +174,21 @@ export function compileDraft(recording: RecordingInput, opts: DraftOptions): Dra
   // Files to download: filings' document_url, or the custom fields marked "file" (the first one is the primary file).
   const files = [...new Set(a.fields.filter((f) => (schema === "filings" ? f.field === "document_url" : f.file)).map((f) => f.field))];
 
-  const recordSteps: FlowStep[] = [];
+  const recordSteps: WorkflowStep[] = [];
   if (pageFields.length) recordSteps.push({ id: id("extract-page-fields"), type: "extract", fields: pageFields.map((f) => extraction(f, false)) });
   if (itemFields.length) recordSteps.push({ id: id("extract-item-fields"), type: "extract", scope: "item", fields: itemFields.map((f) => extraction(f, true)) });
   files.forEach((field, i) =>
     recordSteps.push({ id: id(schema === "filings" ? "download-document" : `download-${field}`), type: "download", field, role: i === 0 ? "primary" : "attachment" }),
   );
 
-  if (!a.fields.length) warnings.push("no fields were marked; the flow extracts nothing");
+  if (!a.fields.length) warnings.push("no fields were marked; the Workflow extracts nothing");
 
-  let body: FlowStep[];
+  let body: WorkflowStep[];
   if (a.list) {
     steps.push({ id: id("wait-list"), type: "waitForElement", selectors: a.list.itemSelectors, operator: ">=", count: 1 });
     body = [{ id: id("each-item"), type: "forEach", itemSelectors: a.list.itemSelectors, fingerprint: a.list.items[0]!.fingerprint, as: "item", steps: recordSteps }];
   } else {
-    warnings.push("no list was marked; extracting a single record from the page");
+    warnings.push("no list was marked; extracting a single Item from the page");
     body = recordSteps;
   }
   if (a.nextPage) {
@@ -201,10 +206,10 @@ export function compileDraft(recording: RecordingInput, opts: DraftOptions): Dra
     steps.push(...body);
   }
 
-  // ── Flow document ─────────────────────────────────────────────────────────
+  // ── Workflow document ─────────────────────────────────────────────────────────
   const byName = new Map(a.fields.map((f) => [f.field, f]));
   const fieldNames = [...byName.keys()];
-  if (schema === "filings" && !fieldNames.includes("document_url")) warnings.push("document_url was not marked; mark the document link and re-record");
+  if (schema === "filings" && !fieldNames.includes("document_url")) warnings.push("document_url was not marked; mark the document link and make the Recording again");
   const target: Record<string, unknown> = {
     schema,
     fields: fieldNames.map((name) => ({
@@ -218,11 +223,12 @@ export function compileDraft(recording: RecordingInput, opts: DraftOptions): Dra
   const dedupeKey = a.dedupeKey ?? defaultDedupeKey(schema, fieldNames);
   if (dedupeKey) target.dedupeKey = dedupeKey;
 
-  const flowId = opts.flowId ?? defaultFlowId(recording.startUrl);
+  // `flowId` is the key a saved Workflow file uses, so the value keeps that name.
+  const flowId = opts.workflowId ?? opts.flowId ?? defaultWorkflowId(recording.startUrl);
   // The identity given in the options wins over the one used while recording.
   const request = opts.request ?? recording.request;
-  const flow: Record<string, unknown> = {
-    flowFormat: FLOW_FORMAT,
+  const workflow: Record<string, unknown> = {
+    flowFormat: WORKFLOW_FORMAT,
     flowId,
     version: 1,
     title: recording.title || flowId,
@@ -233,8 +239,7 @@ export function compileDraft(recording: RecordingInput, opts: DraftOptions): Dra
     strategies: [{ id: "ui", kind: "ui", steps }],
   };
 
-  const result = validateFlow(flow);
-  return result.ok
-    ? { flow: result.flow as unknown as Record<string, unknown>, valid: true, issues: [], warnings }
-    : { flow, valid: false, issues: result.issues, warnings };
+  const result = validateWorkflow(workflow);
+  const draft = result.ok ? (result.workflow as unknown as Record<string, unknown>) : workflow;
+  return { workflow: draft, flow: draft, valid: result.ok, issues: result.ok ? [] : result.issues, warnings };
 }

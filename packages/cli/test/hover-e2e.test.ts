@@ -63,8 +63,8 @@ it("records the hover that opened a menu, just before the click in it", async ()
   if (!flow.ok) throw new Error(JSON.stringify(flow.issues));
   const browser = await launchBrowser();
   try {
-    const { records } = await replayFlow(flow.flow, { browser });
-    expect(records).toEqual([{ heading: "Notices" }]);
+    const { items } = await replayFlow(flow.flow, { browser });
+    expect(items).toEqual([{ heading: "Notices" }]);
     const noHover = { ...flow.flow, strategies: [{ ...flow.flow.strategies[0]!, steps: flow.flow.strategies[0]!.steps.filter((s) => s.type !== "hover") }] };
     await expect(replayFlow(noHover, { browser })).rejects.toThrow(/wait-/);
   } finally {

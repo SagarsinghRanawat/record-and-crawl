@@ -1,11 +1,11 @@
 /**
- * Compares replayed records with the golden values captured while recording. Golden values are raw page values, so the
- * flow's own regex + transforms are applied to them first; then each golden record is found by its dedupe key, or,
- * when the flow has none (custom schema), as the replayed record that agrees with it on the most fields.
+ * Compares replayed Items with the golden values captured during the Recording. Golden values are raw page values, so the
+ * Workflow's own regex + transforms are applied to them first; then each golden Item is found by its dedupe key, or,
+ * when the Workflow has none (custom schema), as the replayed Item that agrees with it on the most fields.
  */
 import { createHash } from "node:crypto";
-import type { FieldExtraction, Flow, FlowStep } from "@webcrawler/dsl";
-import type { RecordValues } from "./replay.js";
+import type { FieldExtraction, Workflow, WorkflowStep } from "@webcrawler/dsl";
+import type { ItemValues } from "./replay.js";
 import { applyRegex, applyTransforms } from "./transforms.js";
 
 export interface GoldenMismatch {
@@ -18,25 +18,25 @@ export interface GoldenMismatch {
 export interface GoldenReport {
   ok: boolean;
   checked: number;
-  /** Golden records whose dedupe key was not found among the replayed records. */
+  /** Golden Items whose dedupe key was not found among the replayed Items. */
   missing: (string | null)[];
   mismatches: GoldenMismatch[];
 }
 
-function extractions(flow: Flow): Map<string, FieldExtraction> {
+function extractions(workflow: Workflow): Map<string, FieldExtraction> {
   const out = new Map<string, FieldExtraction>();
-  const walk = (steps: FlowStep[]) => {
+  const walk = (steps: WorkflowStep[]) => {
     for (const s of steps) {
       if (s.type === "extract") for (const f of s.fields) if (!out.has(f.field)) out.set(f.field, f);
       if ("steps" in s) walk(s.steps);
     }
   };
-  flow.strategies.forEach((s) => walk(s.steps));
+  workflow.strategies.forEach((s) => walk(s.steps));
   return out;
 }
 
-export function expectedFromGolden(flow: Flow, golden: RecordValues, baseUrl = flow.source.url): RecordValues {
-  const ex = extractions(flow);
+export function expectedFromGolden(workflow: Workflow, golden: ItemValues, baseUrl = workflow.source.url): ItemValues {
+  const ex = extractions(workflow);
   return Object.fromEntries(
     Object.entries(golden).map(([field, raw]) => {
       const f = ex.get(field);
@@ -46,33 +46,33 @@ export function expectedFromGolden(flow: Flow, golden: RecordValues, baseUrl = f
 }
 
 /**
- * Identity of a record across runs: its dedupe key's value, or (no dedupe key) a hash of all its target field values.
+ * Identity of an Item across Replays: its dedupe key's value, or (no dedupe key) a hash of all its target field values.
  */
-export function recordKey(flow: Flow, record: RecordValues): string {
-  const key = flow.target.dedupeKey;
-  if (key !== undefined) return record[key] ?? "";
-  const values = flow.target.fields.map((f) => [f.name, record[f.name] ?? null]);
+export function itemKey(workflow: Workflow, item: ItemValues): string {
+  const key = workflow.target.dedupeKey;
+  if (key !== undefined) return item[key] ?? "";
+  const values = workflow.target.fields.map((f) => [f.name, item[f.name] ?? null]);
   return createHash("sha256").update(JSON.stringify(values)).digest("hex").slice(0, 32);
 }
 
-/** Without a dedupe key: the record agreeing with `expected` on the most fields (at least one). */
-function bestMatch(records: RecordValues[], expected: RecordValues): RecordValues | undefined {
-  let best: RecordValues | undefined;
+/** Without a dedupe key: the Item agreeing with `expected` on the most fields (at least one). */
+function bestMatch(items: ItemValues[], expected: ItemValues): ItemValues | undefined {
+  let best: ItemValues | undefined;
   let score = 0;
-  for (const r of records) {
+  for (const r of items) {
     const s = Object.entries(expected).filter(([k, v]) => v !== null && r[k] === v).length;
     if (s > score) [best, score] = [r, s];
   }
   return best;
 }
 
-export function compareWithGolden(flow: Flow, records: RecordValues[], golden: RecordValues[], baseUrl?: string): GoldenReport {
-  const key = flow.target.dedupeKey;
+export function compareWithGolden(workflow: Workflow, items: ItemValues[], golden: ItemValues[], baseUrl?: string): GoldenReport {
+  const key = workflow.target.dedupeKey;
   const report: GoldenReport = { ok: true, checked: golden.length, missing: [], mismatches: [] };
   for (const g of golden) {
-    const expected = expectedFromGolden(flow, g, baseUrl);
+    const expected = expectedFromGolden(workflow, g, baseUrl);
     const label = key !== undefined ? (expected[key] ?? null) : (Object.values(expected).find((v) => v) ?? null);
-    const actual = key !== undefined ? records.find((r) => r[key] === expected[key]) : bestMatch(records, expected);
+    const actual = key !== undefined ? items.find((r) => r[key] === expected[key]) : bestMatch(items, expected);
     if (!actual) {
       report.missing.push(label);
       continue;

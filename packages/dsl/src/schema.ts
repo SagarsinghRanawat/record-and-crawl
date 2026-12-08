@@ -1,16 +1,16 @@
 /**
- * Canonical flow schema (ADR 0001, Option A).
+ * Canonical Workflow schema (ADR 0001, Option A).
  *
  * - Standard steps mirror the Chrome DevTools Recorder step shapes (@puppeteer/replay `Schema`), extended with
  *   `id` (required; patches and heal events address steps by it), `mode` and `fingerprint`.
  * - Extension steps: forEach, paginate, extract, download, httpRequest.
- * - A flow holds one or more strategies (e.g. `api` then `ui`), tried in order by the executor.
+ * - A Workflow holds one or more strategies (e.g. `api` then `ui`), tried in order by the executor.
  *
  * Templates: string values may reference `{{name}}` or `{{name.field}}`. Built-ins: `page`, `offset`, `cursor`;
- * plus each enclosing forEach's `as` variable and `record` (the record being built).
+ * plus each enclosing forEach's `as` variable and `record` (the Item being built; the variable keeps its old name `record`, which saved Workflows use).
  */
 import { z } from "zod";
-import { EXTRA_INFO_PREFIX, FIELD_SCHEMAS, FLOW_FORMAT, MAX_TIMEOUT_MS } from "./constants.js";
+import { EXTRA_INFO_PREFIX, FIELD_SCHEMAS, WORKFLOW_FORMAT, MAX_TIMEOUT_MS } from "./constants.js";
 
 // ── Shared pieces ────────────────────────────────────────────────────────────
 
@@ -108,8 +108,8 @@ export const WaitForExpressionStep = z.strictObject({ ...base, ...frame, type: z
 // ── Extension steps ──────────────────────────────────────────────────────────
 
 /**
- * A field key: snake_case (`custom` flows, and the filings root columns), or `extra_info.<snake_case_key>` (filings).
- * Which keys a flow may use depends on `target.schema` (checked in validate.ts). Expressed without refinements so it
+ * A field key: snake_case (`custom` Workflows, and the filings root columns), or `extra_info.<snake_case_key>` (filings).
+ * Which keys a Workflow may use depends on `target.schema` (checked in validate.ts). Expressed without refinements so it
  * survives JSON Schema export.
  */
 export const FieldName = z
@@ -138,7 +138,7 @@ export const ExtractStep = z.strictObject({
   fields: z.array(FieldExtraction).min(1),
 });
 
-/** Downloads the URL held in `field` of the current record; stores it content-addressed. */
+/** Downloads the URL held in `field` of the current Item; stores it content-addressed. */
 export const DownloadStep = z.strictObject({
   ...base,
   type: z.literal("download"),
@@ -209,28 +209,28 @@ type LeafStep =
   | z.infer<typeof HttpRequestStep>;
 
 export interface ForEachStep extends z.infer<typeof ForEachBase> {
-  steps: FlowStep[];
+  steps: WorkflowStep[];
 }
 export interface PaginateStep extends z.infer<typeof PaginateBase> {
-  steps: FlowStep[];
+  steps: WorkflowStep[];
 }
-export type FlowStep = LeafStep | ForEachStep | PaginateStep;
+export type WorkflowStep = LeafStep | ForEachStep | PaginateStep;
 
-const nestedSteps = (): z.ZodArray<z.ZodType<FlowStep>> => z.array(FlowStep).min(1);
+const nestedSteps = (): z.ZodArray<z.ZodType<WorkflowStep>> => z.array(WorkflowStep).min(1);
 
 export const ForEachStep = ForEachBase.extend({
-  get steps(): z.ZodArray<z.ZodType<FlowStep>> {
+  get steps(): z.ZodArray<z.ZodType<WorkflowStep>> {
     return nestedSteps();
   },
 });
 
 export const PaginateStep = PaginateBase.extend({
-  get steps(): z.ZodArray<z.ZodType<FlowStep>> {
+  get steps(): z.ZodArray<z.ZodType<WorkflowStep>> {
     return nestedSteps();
   },
 });
 
-export const FlowStep: z.ZodType<FlowStep> = z.discriminatedUnion("type", [
+export const WorkflowStep: z.ZodType<WorkflowStep> = z.discriminatedUnion("type", [
   ClickStep,
   DoubleClickStep,
   HoverStep,
@@ -251,7 +251,7 @@ export const FlowStep: z.ZodType<FlowStep> = z.discriminatedUnion("type", [
   PaginateStep,
 ]);
 
-// ── Flow document ────────────────────────────────────────────────────────────
+// ── Workflow document ────────────────────────────────────────────────────────────
 
 export const TargetField = z.strictObject({
   name: FieldName,
@@ -266,7 +266,7 @@ export const HeaderName = z.string().regex(/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/,
 const HeaderValue = z.string().max(1000).regex(/^[^\r\n]*$/, "a header value is one line");
 
 /**
- * How the crawler identifies itself to the site, on every request of every run (recording, check, replay, schedule).
+ * How the crawler identifies itself to the site, on every request of every Replay (Recording, Unattended test, scheduled Replay).
  * Some sites ask automated tools to declare a User-Agent with contact details (e.g. SEC's fair-access policy).
  */
 export const RequestIdentity = z.strictObject({
@@ -279,11 +279,11 @@ export const Strategy = z.strictObject({
   id: StepId,
   /** `api`: httpRequest/download only. `ui`: page-driven, browser or http mode per step. */
   kind: z.enum(["api", "ui"]),
-  steps: z.array(FlowStep).min(1),
+  steps: z.array(WorkflowStep).min(1),
 });
 
-export const Flow = z.strictObject({
-  flowFormat: z.literal(FLOW_FORMAT),
+export const Workflow = z.strictObject({
+  flowFormat: z.literal(WORKFLOW_FORMAT),
   flowId: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "flowId is a lowercase slug"),
   version: z.int().min(1),
   title: z.string().min(1),
@@ -298,14 +298,14 @@ export const Flow = z.strictObject({
     schema: z.enum(FIELD_SCHEMAS).default("filings"),
     fields: z.array(TargetField).min(1),
     /**
-     * Field whose value identifies a record across runs (filings: becomes filing_id when filing_id is not extracted).
-     * Required for `filings`; in `custom` flows, omit it to identify a record by a hash of all its values.
+     * Field whose value identifies an Item across Replays (filings: becomes filing_id when filing_id is not extracted).
+     * Required for `filings`; in `custom` Workflows, omit it to identify an Item by a hash of all its values.
      */
     dedupeKey: FieldName.optional(),
-    /** Lists are newest-first, so incremental runs may stop at the first already-seen item. */
+    /** Lists are newest-first, so incremental Replays may stop at the first already-seen item. */
     newestFirst: z.boolean().default(false),
   }),
-  /** Fixed values applied to every record (e.g. filing_type when a page lists one type only). */
+  /** Fixed values applied to every Item (e.g. filing_type when a page lists one type only). */
   constants: z.record(z.string(), z.string()).optional(),
   timeout: Timeout.optional(),
   request: RequestIdentity.optional(),
@@ -321,6 +321,6 @@ export type HttpRequestStep = z.infer<typeof HttpRequestStep>;
 export type ExtractStep = z.infer<typeof ExtractStep>;
 export type DownloadStep = z.infer<typeof DownloadStep>;
 export type Strategy = z.infer<typeof Strategy>;
-export type Flow = z.infer<typeof Flow>;
+export type Workflow = z.infer<typeof Workflow>;
 export type RequestIdentity = z.infer<typeof RequestIdentity>;
-export type StepType = FlowStep["type"];
+export type StepType = WorkflowStep["type"];
