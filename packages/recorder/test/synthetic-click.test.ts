@@ -37,9 +37,9 @@ it("records only what the person did, not events the page fires itself", async (
   });
   await page.getByTestId("filings-tile").click(); // a real click
   await page.waitForURL(/\/filings/);
-  const { bundle } = await session.stop();
-  expect(bundle.actions.map((a) => a.step.type)).toEqual(["navigate", "click"]);
-  expect(bundle.actions[1]!.label).toBe("Company filings");
+  const { recording } = await session.stop();
+  expect(recording.actions.map((a) => a.step.type)).toEqual(["navigate", "click"]);
+  expect(recording.actions[1]!.label).toBe("Company filings");
 });
 
 // The website being recorded runs its own scripts in the same page as the toolbar. They must not be able to add marks,
@@ -85,8 +85,8 @@ it("ignores messages the page sends to the recorder and keeps the toolbar's stat
   // The toolbar still works for the person: a real click is recorded and the Recording saves.
   await page.getByTestId("filings-tile").click();
   await page.waitForURL(/\/filings/);
-  const { bundle } = await session.stop();
-  expect(bundle.status).toBe("aborted");
-  expect(bundle.actions.map((a) => a.step.type)).toEqual(["navigate", "click"]);
-  expect(bundle.annotations.fields).toEqual([]);
+  const { recording } = await session.stop();
+  expect(recording.status).toBe("aborted");
+  expect(recording.actions.map((a) => a.step.type)).toEqual(["navigate", "click"]);
+  expect(recording.annotations.fields).toEqual([]);
 });

@@ -1,5 +1,5 @@
 /**
- * `npm start`: starts the local demo web server and opens its home page in the default browser.
+ * `npm start`: starts the local web server and opens its home page in the default browser.
  *   --port N          default 4310
  *   --recordings DIR  default ./recordings
  *   --channel NAME    browser for recording: chrome, msedge or chromium

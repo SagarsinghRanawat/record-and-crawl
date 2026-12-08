@@ -32,7 +32,7 @@ beforeAll(async () => {
   folder = createRecordingFolder(root, { url, market: "gb", source: "Practice Site", schema: "filings" });
   const session = await startRecording({ url, outDir: folder.dir, headless: true, openToolbarForTests: true, schema: "filings" });
   await driveFixtureRecording(session.page);
-  ({ bundle: recording } = await session.finished);
+  ({ recording } = await session.finished);
 });
 afterAll(async () => {
   await site.close();

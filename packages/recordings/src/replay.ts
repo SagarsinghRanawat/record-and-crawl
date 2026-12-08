@@ -8,8 +8,8 @@
  * - A full Replay: runs the folder's Workflow (compiling it only if there is none yet) to the end of the List.
  */
 import { compileDraft } from "@webcrawler/compiler";
-import { formatIssues, validateFlow, type Flow } from "@webcrawler/dsl";
-import { compareWithGolden, replayFlow, type EndReason, type GoldenReport, type ReplayEvent, type ReplayOptions } from "@webcrawler/executor";
+import { formatIssues, validateWorkflow, type Workflow } from "@webcrawler/dsl";
+import { compareWithGolden, replayWorkflow as replayInExecutor, type EndReason, type GoldenReport, type ReplayEvent, type ReplayOptions } from "@webcrawler/executor";
 import { PLACEHOLDER_MARKET, type Item, type RecordingFolder } from "./folder.js";
 import type { Recording } from "./recording.js";
 
@@ -52,7 +52,7 @@ export interface ReplaySummary {
   /** Things to look at that did not stop it: from compiling, and from the Replay (such as no Items extracted). */
   warnings: string[];
   /** The Workflow it ran. */
-  workflow?: Flow;
+  workflow?: Workflow;
 }
 
 /**
@@ -112,7 +112,7 @@ export async function replayRecording(folder: RecordingFolder, opts: ReplayRecor
  * A Replay of a Workflow kept outside a Recording folder, such as a file passed to the CLI. With `comparedWith`, its
  * Items are compared with that Recording's marked values. Nothing is saved.
  */
-export function replayWorkflow(workflow: Flow, opts: ReplayRecordingOptions & { comparedWith?: Recording } = {}): Promise<ReplaySummary> {
+export function replayWorkflow(workflow: Workflow, opts: ReplayRecordingOptions & { comparedWith?: Recording } = {}): Promise<ReplaySummary> {
   return run(workflow, opts.comparedWith, opts);
 }
 
@@ -136,7 +136,7 @@ export function describeReplay(s: ReplaySummary): string[] {
 
 // ── Inside ──────────────────────────────────────────────────────────────────
 
-type Compiled = { ok: true; workflow: Flow; warnings: string[] } | { ok: false; error: string; warnings: string[] };
+type Compiled = { ok: true; workflow: Workflow; warnings: string[] } | { ok: false; error: string; warnings: string[] };
 
 /** Compiles the Recording with the market and source the person gave; folders without them get the placeholders. */
 function compile(folder: RecordingFolder, recording: Recording): Compiled {
@@ -145,7 +145,7 @@ function compile(folder: RecordingFolder, recording: Recording): Compiled {
   const sourceName = metadata?.source ?? new URL(recording.startUrl).hostname.replace(/^www\./, "");
   const draft = compileDraft(recording, { country, sourceName });
   if (!draft.valid) return { ok: false, error: `The Workflow is not valid:\n${formatIssues(draft.issues)}`, warnings: draft.warnings };
-  const parsed = validateFlow(draft.flow);
+  const parsed = validateWorkflow(draft.flow);
   if (!parsed.ok) return { ok: false, error: `The Workflow is not valid:\n${formatIssues(parsed.issues)}`, warnings: draft.warnings };
   return { ok: true, workflow: parsed.flow, warnings: draft.warnings };
 }
@@ -155,7 +155,7 @@ function failed(error: string, warnings: string[] = []): ReplaySummary {
 }
 
 /** Runs the Workflow and compares its Items with the marked values. */
-async function run(workflow: Flow, recording: Recording | undefined, opts: ReplayRecordingOptions): Promise<ReplaySummary> {
+async function run(workflow: Workflow, recording: Recording | undefined, opts: ReplayRecordingOptions): Promise<ReplaySummary> {
   let pages = 1;
   let found = 0;
   let lastPageWhy = "";
@@ -176,9 +176,9 @@ async function run(workflow: Flow, recording: Recording | undefined, opts: Repla
   if (opts.watch) replayOpts.watch = true;
   if (opts.signal) replayOpts.signal = opts.signal;
 
-  let result: Awaited<ReturnType<typeof replayFlow>>;
+  let result: Awaited<ReturnType<typeof replayInExecutor>>;
   try {
-    result = await replayFlow(workflow, replayOpts);
+    result = await replayInExecutor(workflow, replayOpts);
   } catch (e) {
     return { ...failed(`Replaying the Recording failed: ${(e as Error).message}`), workflow };
   }

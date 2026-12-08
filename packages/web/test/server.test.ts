@@ -148,6 +148,7 @@ describe("local web server", () => {
       source: "Practice site",
       status: "finished",
       nextPage: true,
+      hasWorkflow: true,
       hasFlow: true,
     });
     expect(rec!.check).toMatchObject({ ok: true });
@@ -262,7 +263,7 @@ describe("local web server", () => {
     await mark(cards.nth(0).locator("a.download"), "run_id", ""); // reserved: refused
     await expect
       .poll(() => page.locator("#status").textContent())
-      .toMatch(/added to every record/);
+      .toMatch(/added to every Item/);
     await page.locator("#cancel-field").click();
     await page.locator("#finish").click();
     await until(
