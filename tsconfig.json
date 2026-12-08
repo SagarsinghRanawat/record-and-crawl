@@ -1,7 +1,26 @@
 {
   "files": [],
   "references": [
-    { "path": "packages/dsl" },
-    { "path": "spikes/recorder-format" }
+    {
+      "path": "packages/dsl"
+    },
+    {
+      "path": "fixtures/site"
+    },
+    {
+      "path": "spikes/recorder-format"
+    },
+    {
+      "path": "packages/executor"
+    },
+    {
+      "path": "packages/recorder"
+    },
+    {
+      "path": "packages/compiler"
+    },
+    {
+      "path": "packages/cli"
+    }
   ]
 }

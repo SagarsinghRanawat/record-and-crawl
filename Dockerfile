@@ -3,6 +3,7 @@ FROM mcr.microsoft.com/playwright:v1.65.2-noble
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages ./packages
+COPY fixtures ./fixtures
 COPY spikes ./spikes
 RUN npm ci
 COPY . .

@@ -1,0 +1,486 @@
+{
+  "bundleFormat": "webcrawler.bundle/v1",
+  "createdAt": "2026-12-07T19:12:17.248Z",
+  "startUrl": "http://127.0.0.1:51815/markets",
+  "finalUrl": "http://127.0.0.1:51815/filings",
+  "title": "Markets",
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "browser": {
+    "name": "chromium",
+    "version": "157.0.8103.51"
+  },
+  "selectorAttribute": "data-testid",
+  "actions": [
+    {
+      "seq": 1,
+      "at": 1796670735082,
+      "url": "http://127.0.0.1:51815/markets",
+      "step": {
+        "type": "navigate",
+        "url": "http://127.0.0.1:51815/markets"
+      },
+      "snapshot": "snapshots/0001.html",
+      "screenshot": "screenshots/0001.png"
+    },
+    {
+      "seq": 2,
+      "at": 1796670735991,
+      "url": "http://127.0.0.1:51815/markets",
+      "label": "Company filings",
+      "step": {
+        "type": "click",
+        "selectors": [
+          [
+            "[data-testid=\"filings-tile\"]"
+          ],
+          [
+            "aria/Company filings[role=\"link\"]"
+          ],
+          [
+            "text/Company filings"
+          ],
+          [
+            "a[data-testid=\"filings-tile\"]"
+          ],
+          [
+            "xpath///a[@data-testid=\"filings-tile\"]"
+          ]
+        ],
+        "fingerprint": {
+          "tag": "a",
+          "text": "Company filings",
+          "attributes": {
+            "class": "tile",
+            "href": "/filings",
+            "data-testid": "filings-tile"
+          },
+          "nearLabel": "Browse",
+          "bbox": {
+            "x": 147,
+            "y": 189,
+            "width": 164,
+            "height": 71
+          }
+        },
+        "offsetX": 82,
+        "offsetY": 35,
+        "assertedEvents": [
+          {
+            "type": "navigation",
+            "url": "http://127.0.0.1:51815/filings"
+          }
+        ]
+      },
+      "snapshot": "snapshots/0002.html",
+      "screenshot": "screenshots/0002.png"
+    }
+  ],
+  "annotations": {
+    "list": {
+      "itemSelectors": [
+        [
+          "ul.filings-list > li.filing"
+        ],
+        [
+          "ul.filings-list > li[data-filing-id]"
+        ],
+        [
+          "ul.filings-list > li"
+        ],
+        [
+          "li.filing"
+        ],
+        [
+          "li[data-filing-id]"
+        ]
+      ],
+      "count": 10,
+      "items": [
+        {
+          "selectors": [
+            [
+              "aria/Interim report 25 Acme plc 30 Nov 2026 Interim[role=\"listitem\"]"
+            ],
+            [
+              "text/Interim report 25 Acme plc 30 Nov 2026 Interim"
+            ],
+            [
+              "li.filing:nth-of-type(1)"
+            ],
+            [
+              "xpath//html/body/main/ul/li[1]"
+            ]
+          ],
+          "fingerprint": {
+            "tag": "li",
+            "text": "Interim report 25 Acme plc 30 Nov 2026 Interim",
+            "attributes": {
+              "class": "filing",
+              "data-filing-id": "F-2026-0025"
+            },
+            "nearLabel": "Company filings",
+            "bbox": {
+              "x": 32,
+              "y": 96,
+              "width": 960,
+              "height": 38
+            }
+          }
+        },
+        {
+          "selectors": [
+            [
+              "aria/Annual report 24 Evergreen Energy 27 Nov 2026 Annual[role=\"listitem\"]"
+            ],
+            [
+              "text/Annual report 24 Evergreen Energy 27 Nov 2026 Annual"
+            ],
+            [
+              "li.filing:nth-of-type(2)"
+            ],
+            [
+              "xpath//html/body/main/ul/li[2]"
+            ]
+          ],
+          "fingerprint": {
+            "tag": "li",
+            "text": "Annual report 24 Evergreen Energy 27 Nov 2026 Annual",
+            "attributes": {
+              "class": "filing",
+              "data-filing-id": "F-2026-0024"
+            },
+            "nearLabel": "Company filings",
+            "bbox": {
+              "x": 32,
+              "y": 134,
+              "width": 960,
+              "height": 38
+            }
+          }
+        }
+      ],
+      "pageUrl": "http://127.0.0.1:51815/filings",
+      "at": 1796670736335
+    },
+    "fields": [
+      {
+        "id": "f1796670736419",
+        "field": "title",
+        "selectors": [
+          [
+            "aria/Interim report 25[role=\"link\"]"
+          ],
+          [
+            "text/Interim report 25"
+          ],
+          [
+            "li.filing:nth-of-type(1) a.title"
+          ],
+          [
+            "xpath//html/body/main/ul/li[1]/a"
+          ]
+        ],
+        "fingerprint": {
+          "tag": "a",
+          "text": "Interim report 25",
+          "attributes": {
+            "class": "title",
+            "href": "/docs/F-2026-0025.pdf"
+          },
+          "nearLabel": "Company filings",
+          "bbox": {
+            "x": 32,
+            "y": 104,
+            "width": 363,
+            "height": 21
+          }
+        },
+        "rawValue": "Interim report 25",
+        "inItem": true,
+        "itemIndex": 0,
+        "relativeSelectors": [
+          [
+            "a.title"
+          ],
+          [
+            ".title"
+          ],
+          [
+            "a"
+          ]
+        ],
+        "otherItemRawValue": "Annual report 24",
+        "at": 1796670736419
+      },
+      {
+        "id": "f1796670736504",
+        "field": "document_url",
+        "attribute": "href",
+        "selectors": [
+          [
+            "aria/Interim report 25[role=\"link\"]"
+          ],
+          [
+            "text/Interim report 25"
+          ],
+          [
+            "li.filing:nth-of-type(1) a.title"
+          ],
+          [
+            "xpath//html/body/main/ul/li[1]/a"
+          ]
+        ],
+        "fingerprint": {
+          "tag": "a",
+          "text": "Interim report 25",
+          "attributes": {
+            "class": "title",
+            "href": "/docs/F-2026-0025.pdf"
+          },
+          "nearLabel": "Company filings",
+          "bbox": {
+            "x": 32,
+            "y": 104,
+            "width": 363,
+            "height": 21
+          }
+        },
+        "rawValue": "/docs/F-2026-0025.pdf",
+        "inItem": true,
+        "itemIndex": 0,
+        "relativeSelectors": [
+          [
+            "a.title"
+          ],
+          [
+            ".title"
+          ],
+          [
+            "a"
+          ]
+        ],
+        "otherItemRawValue": "/docs/F-2026-0024.pdf",
+        "at": 1796670736504
+      },
+      {
+        "id": "f1796670736587",
+        "field": "filing_date",
+        "attribute": "datetime",
+        "selectors": [
+          [
+            "li.filing:nth-of-type(1) time"
+          ],
+          [
+            "xpath//html/body/main/ul/li[1]/time"
+          ]
+        ],
+        "fingerprint": {
+          "tag": "time",
+          "text": "30 Nov 2026",
+          "attributes": {
+            "datetime": "2026-11-30"
+          },
+          "nearLabel": "Company filings",
+          "bbox": {
+            "x": 699,
+            "y": 104,
+            "width": 181,
+            "height": 21
+          }
+        },
+        "rawValue": "2026-11-30",
+        "inItem": true,
+        "itemIndex": 0,
+        "relativeSelectors": [
+          [
+            "time[datetime]"
+          ],
+          [
+            "time"
+          ]
+        ],
+        "otherItemRawValue": "2026-11-27",
+        "at": 1796670736587
+      },
+      {
+        "id": "f1796670736668",
+        "field": "company_name",
+        "selectors": [
+          [
+            "li.filing:nth-of-type(1) span.company"
+          ],
+          [
+            "xpath//html/body/main/ul/li[1]/span[1]"
+          ]
+        ],
+        "fingerprint": {
+          "tag": "span",
+          "text": "Acme plc",
+          "attributes": {
+            "class": "company"
+          },
+          "nearLabel": "Company filings",
+          "bbox": {
+            "x": 411,
+            "y": 104,
+            "width": 272,
+            "height": 21
+          }
+        },
+        "rawValue": "Acme plc",
+        "inItem": true,
+        "itemIndex": 0,
+        "relativeSelectors": [
+          [
+            "span.company"
+          ],
+          [
+            ".company"
+          ]
+        ],
+        "otherItemRawValue": "Evergreen Energy",
+        "at": 1796670736669
+      },
+      {
+        "id": "f1796670736754",
+        "field": "extra_info.category",
+        "selectors": [
+          [
+            "li.filing:nth-of-type(1) span.badge"
+          ],
+          [
+            "xpath//html/body/main/ul/li[1]/span[2]"
+          ]
+        ],
+        "fingerprint": {
+          "tag": "span",
+          "text": "Interim",
+          "attributes": {
+            "class": "badge"
+          },
+          "nearLabel": "Company filings",
+          "bbox": {
+            "x": 896,
+            "y": 104,
+            "width": 96,
+            "height": 21
+          }
+        },
+        "rawValue": "Interim",
+        "inItem": true,
+        "itemIndex": 0,
+        "relativeSelectors": [
+          [
+            "span.badge"
+          ],
+          [
+            ".badge"
+          ]
+        ],
+        "otherItemRawValue": "Annual",
+        "at": 1796670736754
+      },
+      {
+        "id": "f1796670736869",
+        "field": "filing_id",
+        "attribute": "data-filing-id",
+        "selectors": [
+          [
+            "aria/Interim report 25 Acme plc 30 Nov 2026 Interim[role=\"listitem\"]"
+          ],
+          [
+            "text/Interim report 25 Acme plc 30 Nov 2026 Interim"
+          ],
+          [
+            "li.filing:nth-of-type(1)"
+          ],
+          [
+            "xpath//html/body/main/ul/li[1]"
+          ]
+        ],
+        "fingerprint": {
+          "tag": "li",
+          "text": "Interim report 25 Acme plc 30 Nov 2026 Interim",
+          "attributes": {
+            "class": "filing",
+            "data-filing-id": "F-2026-0025"
+          },
+          "nearLabel": "Company filings",
+          "bbox": {
+            "x": 32,
+            "y": 96,
+            "width": 960,
+            "height": 38
+          }
+        },
+        "rawValue": "F-2026-0025",
+        "inItem": true,
+        "itemIndex": 0,
+        "relativeSelectors": [],
+        "otherItemRawValue": "F-2026-0024",
+        "at": 1796670736870
+      }
+    ],
+    "nextPage": {
+      "selectors": [
+        [
+          "aria/Next page[role=\"link\"]"
+        ],
+        [
+          "text/Next ›"
+        ],
+        [
+          "a.next"
+        ],
+        [
+          "xpath//html/body/main/div/a"
+        ]
+      ],
+      "fingerprint": {
+        "tag": "a",
+        "text": "Next ›",
+        "attributes": {
+          "class": "next",
+          "href": "#",
+          "aria-label": "Next page"
+        },
+        "nearLabel": "Company filings",
+        "bbox": {
+          "x": 127,
+          "y": 492,
+          "width": 43,
+          "height": 21
+        }
+      },
+      "text": "Next ›",
+      "at": 1796670736936
+    },
+    "dedupeKey": "filing_id"
+  },
+  "golden": [
+    {
+      "title": "Interim report 25",
+      "document_url": "/docs/F-2026-0025.pdf",
+      "filing_date": "2026-11-30",
+      "company_name": "Acme plc",
+      "extra_info.category": "Interim",
+      "filing_id": "F-2026-0025"
+    },
+    {
+      "title": "Annual report 24",
+      "document_url": "/docs/F-2026-0024.pdf",
+      "filing_date": "2026-11-27",
+      "company_name": "Evergreen Energy",
+      "extra_info.category": "Annual",
+      "filing_id": "F-2026-0024"
+    }
+  ],
+  "files": {
+    "har": "network.har",
+    "trace": "trace.zip"
+  },
+  "status": "finished"
+}

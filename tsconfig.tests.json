@@ -1,5 +1,24 @@
 {
   "extends": "./tsconfig.base.json",
-  "compilerOptions": { "noEmit": true, "composite": false, "declaration": false, "declarationMap": false, "rootDir": "." },
-  "include": ["packages/*/src", "packages/*/test", "packages/*/scripts", "spikes/*/src", "spikes/*/test", "vitest.config.ts"]
+  "compilerOptions": {
+    "noEmit": true,
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "rootDir": ".",
+    "lib": [
+      "ES2023",
+      "DOM"
+    ]
+  },
+  "include": [
+    "packages/*/src",
+    "packages/*/test",
+    "packages/*/scripts",
+    "spikes/*/src",
+    "spikes/*/test",
+    "vitest.config.ts",
+    "fixtures/*/src",
+    "fixtures/*/test"
+  ]
 }

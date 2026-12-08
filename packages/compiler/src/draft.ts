@@ -1,0 +1,216 @@
+/**
+ * Rule-based draft compiler: recording bundle → flow, without any LLM (Phase 3).
+ *
+ *   recorded actions (before the first annotation)  → standard steps, each click/change preceded by a waitForElement
+ *   2 marked list items                             → waitForElement on the list + forEach over its items
+ *   marked fields                                   → extract (item-relative selectors inside the loop)
+ *   document_url                                    → download
+ *   next-page control                               → paginate(nextButton) around the loop
+ *   annotations                                     → target fields, dedupe key
+ * Phase 7 adds LLM help on top (fallbacks, cleanup, API strategy from the HAR).
+ */
+import {
+  FLOW_FORMAT,
+  validateFlow,
+  type FieldExtraction,
+  type FlowStep,
+  type Issue,
+} from "@webcrawler/dsl";
+import type { Bundle, FieldAnnotation, RecordedAction } from "@webcrawler/recorder";
+
+export interface DraftOptions {
+  /** ISO 3166-1 alpha-2, e.g. "GB". */
+  country: string;
+  sourceName: string;
+  flowId?: string;
+  /** Upper bound for pagination. Default 100. */
+  maxPages?: number;
+}
+
+export interface DraftResult {
+  /** The draft flow (present even when invalid, so it can be inspected). */
+  flow: Record<string, unknown>;
+  valid: boolean;
+  issues: Issue[];
+  /** Things the compiler dropped or guessed, for the person reviewing the draft. */
+  warnings: string[];
+}
+
+type FieldType = "string" | "date" | "number" | "url";
+
+const fieldType = (field: string): FieldType =>
+  field === "document_url" ? "url" : field === "filing_date" || field === "period_end" ? "date" : "string";
+
+const transformsFor = (type: FieldType): FieldExtraction["transforms"] =>
+  type === "url" ? ["trim", "absoluteUrl"] : type === "date" ? ["trim", "date"] : ["trim"];
+
+export function slug(text: string, max = 40): string {
+  return (
+    text
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/\p{M}/gu, "") // drop accents (combining marks) split off by NFKD
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, max)
+      .replace(/-+$/g, "") || "step"
+  );
+}
+
+function defaultFlowId(url: string): string {
+  const u = new URL(url);
+  const host = u.hostname.replace(/^www\./, "");
+  const first = u.pathname.split("/").filter(Boolean)[0] ?? "";
+  return slug(`${host}-${first}`, 64);
+}
+
+function sameSelectors(a: unknown, b: unknown): boolean {
+  const flat = (s: unknown) => (Array.isArray(s) ? s.map((x) => JSON.stringify(x)) : []);
+  const A = new Set(flat(a));
+  return flat(b).some((x) => A.has(x));
+}
+
+export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
+  const warnings: string[] = [];
+  const ids = new Set<string>();
+  const id = (base: string) => {
+    let candidate = slug(base, 56);
+    for (let n = 2; ids.has(candidate); n++) candidate = `${slug(base, 52)}-${n}`;
+    ids.add(candidate);
+    return candidate;
+  };
+
+  const a = bundle.annotations;
+  const annotationTimes = [a.list?.at, a.nextPage?.at, ...a.fields.map((f) => f.at)].filter((t): t is number => t !== undefined);
+  const cutoff = annotationTimes.length ? Math.min(...annotationTimes) : Infinity;
+
+  // ── Navigation steps from recorded actions ────────────────────────────────
+  const steps: FlowStep[] = [
+    {
+      id: id("set-viewport"),
+      type: "setViewport",
+      width: bundle.viewport.width,
+      height: bundle.viewport.height,
+      deviceScaleFactor: 1,
+      isMobile: false,
+      hasTouch: false,
+      isLandscape: false,
+    },
+  ];
+
+  const label = (act: RecordedAction) =>
+    act.label || ("fingerprint" in act.step ? act.step.fingerprint.text : undefined) || act.step.type;
+
+  for (const act of bundle.actions) {
+    const s = act.step;
+    if (act.at > cutoff && act.seq !== 1) {
+      warnings.push(`dropped ${s.type} #${act.seq} ("${label(act)}"): recorded after annotation started`);
+      continue;
+    }
+    if (s.type === "click" && a.nextPage && sameSelectors(s.selectors, a.nextPage.selectors)) {
+      warnings.push(`dropped click #${act.seq} on the next-page control: pagination handles it`);
+      continue;
+    }
+    if (s.type === "click" && s.interactive === false && !s.assertedEvents) {
+      warnings.push(`dropped click #${act.seq} ("${label(act)}"): not on a link, button or control, and nothing happened`);
+      continue;
+    }
+    switch (s.type) {
+      case "navigate":
+        steps.push({ id: id(act.seq === 1 ? `open-${new URL(s.url).pathname.split("/").filter(Boolean).pop() ?? "page"}` : `go-${s.url}`), type: "navigate", url: s.url });
+        break;
+      case "click":
+        steps.push({ id: id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors });
+        steps.push({
+          id: id(`click-${label(act)}`),
+          type: "click",
+          selectors: s.selectors,
+          fingerprint: s.fingerprint,
+          offsetX: s.offsetX,
+          offsetY: s.offsetY,
+          ...(s.assertedEvents ? { assertedEvents: s.assertedEvents } : {}),
+        });
+        break;
+      case "change":
+        steps.push({ id: id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors });
+        steps.push({ id: id(`fill-${label(act)}`), type: "change", selectors: s.selectors, fingerprint: s.fingerprint, value: s.value });
+        break;
+      case "keyDown":
+      case "keyUp":
+        steps.push({ id: id(`${s.type === "keyDown" ? "key-down" : "key-up"}-${s.key}`), type: s.type, key: s.key });
+        break;
+    }
+  }
+
+  // ── Extraction ────────────────────────────────────────────────────────────
+  const extraction = (f: FieldAnnotation, relative: boolean): FieldExtraction => {
+    const e: FieldExtraction = { field: f.field, transforms: transformsFor(fieldType(f.field)) };
+    const selectors = relative ? f.relativeSelectors : f.selectors;
+    if (selectors && selectors.length) e.selectors = selectors;
+    if (f.attribute) e.attribute = f.attribute;
+    return e;
+  };
+  const itemFields = a.fields.filter((f) => f.inItem && a.list);
+  const pageFields = a.fields.filter((f) => !(f.inItem && a.list));
+  const hasDocument = a.fields.some((f) => f.field === "document_url");
+
+  const recordSteps: FlowStep[] = [];
+  if (pageFields.length) recordSteps.push({ id: id("extract-page-fields"), type: "extract", fields: pageFields.map((f) => extraction(f, false)) });
+  if (itemFields.length) recordSteps.push({ id: id("extract-item-fields"), type: "extract", scope: "item", fields: itemFields.map((f) => extraction(f, true)) });
+  if (hasDocument) recordSteps.push({ id: id("download-document"), type: "download", field: "document_url", role: "primary" });
+
+  if (!a.fields.length) warnings.push("no fields were marked; the flow extracts nothing");
+
+  let body: FlowStep[];
+  if (a.list) {
+    steps.push({ id: id("wait-list"), type: "waitForElement", selectors: a.list.itemSelectors, operator: ">=", count: 1 });
+    body = [{ id: id("each-item"), type: "forEach", itemSelectors: a.list.itemSelectors, fingerprint: a.list.items[0]!.fingerprint, as: "item", steps: recordSteps }];
+  } else {
+    warnings.push("no list was marked; extracting a single record from the page");
+    body = recordSteps;
+  }
+  if (a.nextPage) {
+    steps.push({
+      id: id("pages"),
+      type: "paginate",
+      strategy: "nextButton",
+      selectors: a.nextPage.selectors,
+      fingerprint: a.nextPage.fingerprint,
+      maxPages: opts.maxPages ?? 100,
+      steps: body,
+    });
+  } else {
+    if (a.list) warnings.push("a list was marked but no next-page control; only the first page will be crawled");
+    steps.push(...body);
+  }
+
+  // ── Flow document ─────────────────────────────────────────────────────────
+  const fieldNames = [...new Set(a.fields.map((f) => f.field))];
+  if (!fieldNames.includes("document_url")) warnings.push("document_url was not marked; mark the document link and re-record");
+  const target = {
+    fields: fieldNames.map((name) => ({
+      name,
+      type: fieldType(name),
+      required: !name.startsWith("extra_info."),
+    })),
+    dedupeKey: a.dedupeKey ?? (fieldNames.includes("filing_id") ? "filing_id" : "document_url"),
+    newestFirst: false,
+  };
+
+  const flowId = opts.flowId ?? defaultFlowId(bundle.startUrl);
+  const flow: Record<string, unknown> = {
+    flowFormat: FLOW_FORMAT,
+    flowId,
+    version: 1,
+    title: bundle.title || flowId,
+    source: { country: opts.country, name: opts.sourceName, url: bundle.startUrl },
+    target,
+    ...(bundle.selectorAttribute ? { selectorAttribute: bundle.selectorAttribute } : {}),
+    strategies: [{ id: "ui", kind: "ui", steps }],
+  };
+
+  const result = validateFlow(flow);
+  return result.ok
+    ? { flow: result.flow as unknown as Record<string, unknown>, valid: true, issues: [], warnings }
+    : { flow, valid: false, issues: result.issues, warnings };
+}

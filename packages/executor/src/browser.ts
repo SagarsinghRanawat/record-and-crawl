@@ -1,0 +1,29 @@
+/**
+ * Browser launch with a predictable fallback, so nothing needs downloading on developer machines:
+ *   WEBCRAWLER_BROWSER_CHANNEL (if set) → Playwright's bundled Chromium (Docker/CI) → installed Chrome → installed Edge.
+ */
+import { chromium, type Browser, type LaunchOptions } from "playwright";
+
+export interface LaunchBrowserOptions {
+  headless?: boolean;
+  /** Force a channel: "chromium" (bundled), "chrome", "msedge", … */
+  channel?: string;
+  slowMo?: number;
+}
+
+export async function launchBrowser(opts: LaunchBrowserOptions = {}): Promise<Browser> {
+  const forced = opts.channel ?? process.env.WEBCRAWLER_BROWSER_CHANNEL;
+  const order = forced ? [forced] : ["chromium", "chrome", "msedge"];
+  const errors: string[] = [];
+  for (const channel of order) {
+    const launch: LaunchOptions = { headless: opts.headless ?? true };
+    if (opts.slowMo !== undefined) launch.slowMo = opts.slowMo;
+    if (channel !== "chromium") launch.channel = channel;
+    try {
+      return await chromium.launch(launch);
+    } catch (e) {
+      errors.push(`${channel}: ${(e as Error).message.split("\n")[0]}`);
+    }
+  }
+  throw new Error(`No usable Chromium-based browser.\n${errors.join("\n")}\nInstall one with: npx playwright install chromium`);
+}

@@ -7,19 +7,23 @@ See [design.md](design.md) for the agreed design. Each phase has an exit criteri
 ```
 packages/
   dsl/        Flow schema (Zod → JSON Schema), types, Recorder-format adapter, JSON Patch helpers
+  recorder/   Playwright launcher, action capture, trace/HAR, annotation overlay, recording bundle writer
+  compiler/   Bundle → flow: rule-based draft (Phase 3), LLM steps and HAR → API flow (Phase 7)
+  executor/   Interpreter, step handlers, locator resolver + fingerprint scorer, Crawlee wiring (starts as the Phase 3 replay)
   storage/    SQLite (better-sqlite3) migrations, filings repo, content-addressed file store interface
-  executor/   Interpreter, step handlers, locator resolver + fingerprint scorer, Crawlee wiring
   validate/   Schema/golden validation, volume anomaly, canary
-  recorder/   Playwright launcher, trace/HAR capture, annotation overlay, bundle writer
-  compiler/   Bundle → UI flow (LLM), list generalization, HAR → API flow
   healer/     Tier-1 healing, LLM repair (context bundle → JSON Patch), sandbox replay, promotion policy
   llm/        Claude client, model routing (Haiku/Sonnet/Opus), prompt caching, token budgets, DOM trimmer
   cli/        record | compile | run | heal | diff | approve | rollback | schedule
 flows/        Versioned flow JSON + recording bundles + golden values (git-tracked)
-fixtures/     Small static pages for unit/mutation tests
+fixtures/     Local fixture site + small static pages for unit/mutation tests
 ```
 
 Tooling: npm workspaces (pnpm/corepack not available on Node 26), TypeScript 6.0 strict (7.0 not yet supported by typescript-eslint), Vitest, ESLint, tsx. Dependencies are MIT, Apache or BSD only. A license check runs in CI.
+
+> **Reordered 2026-12-08.** The recorder now comes before the full executor, built together with a rule-based draft compiler
+> and a minimal replay, so every recording is checked by replaying it straight away. Storage moved after the executor because
+> nothing before it needs it. Old phase numbers: storage was 3, executor 4, validation 5, recorder 6.
 
 ## Phase 0: Scaffold (½ day)
 - Workspace, tsconfig, Vitest, ESLint, CI (lint, typecheck, test, license check), Dockerfile based on the Playwright base image.
@@ -39,41 +43,102 @@ Tooling: npm workspaces (pnpm/corepack not available on Node 26), TypeScript 6.0
   ✅ Done 2026-12-08: `packages/dsl` (schema, semantic validator, JSON Schema in `schema/flow.schema.json`, JSON Patch
   helpers with locator/structural classification, DevTools converter). 31 dsl tests. See ADR 0001 implementation notes.
 
-## Phase 3: Storage (1–2 days)
+## Phase 3: Recorder + draft compile + minimal replay (6–8 days). First end-to-end loop: record a site, see data come out.
+- **Fixture site** (`fixtures/site`): a small local web server that copies the target pattern: markets page → "Company filings"
+  tile → list of filings (2+ pages) with PDF links, plus a JSON API that serves the same data. Used by every automated test from
+  here on.
+- **Recorder** (`packages/recorder`, `record <url>`):
+  - Opens a headed Chromium via Playwright, with tracing and `recordHar` turned on.
+  - An injected script captures navigate, click, change and key actions in Recorder step format.
+  - Each action gets several locator candidates (`aria/` role+name, `text/`, `selectorAttribute` (for example `data-testid`),
+    CSS, XPath) and a fingerprint (tag, text, key attributes, bounding box, nearby label).
+  - A trimmed DOM snapshot and a screenshot are saved per step.
+- **Annotation overlay:**
+  - mark field → pick a root column or `extra_info.<key>`;
+  - mark 2 list items;
+  - mark the next-page control;
+  - choose the dedupe key.
+  - Values marked on the page become the golden values.
+- **Recording bundle:** a folder with `bundle.json` (zod-validated: actions, annotations, golden values, metadata), `snapshots/`,
+  `screenshots/` and `network.har`.
+- **Rule-based draft compile** (`packages/compiler`, `compile --draft`, no LLM):
+  - recorded actions → standard steps;
+  - the 2 marked items → common item selector → `forEach`;
+  - marked fields → `extract` with selectors relative to the item;
+  - next-page control → `paginate`;
+  - annotations → `target`.
+  - The draft must pass `validateFlow`.
+- **Minimal replay** (`packages/executor`, `replay`): Playwright browser mode only.
+  - Handlers: navigate, waitForElement, click, change, `forEach`, `extract`, `paginate` (nextButton).
+  - Locator candidates are tried in order; there's no fingerprint scoring yet.
+  - Prints the extracted records and compares them with the golden values.
+- **Exit:**
+  - On the fixture site, a scripted recording (Playwright standing in for the user) → draft flow → replay gives records equal to
+    the golden values, in a test.
+  - One manual recording of a real public page replays successfully.
+- **Status 2026-12-08:** built and tested on the fixture site (70 tests pass locally and in Docker). The record → compile → replay
+  test extracts all 25 filings across 3 pages, and both recorded examples match. **Still open:** the manual recording of a real
+  public page (needs a person at the browser).
+  - Choices made while building:
+    - Browsers: bundled Chromium, else installed Chrome, else Edge (`WEBCRAWLER_BROWSER_CHANNEL` overrides).
+    - Every recorded click/change is preceded by a `waitForElement` on the same selectors.
+    - Actions recorded after annotation starts are dropped, with a warning.
+    - Downloads and `httpRequest` are reported as skipped until Phase 4.
+  - **First real-site recording (Companies House filing history), 2026-12-08:** it showed 4 items instead of 25 and broken PDF
+    links. Fixed in the recorder:
+    - table cells are lifted to their row;
+    - two marks in one row use that row and the next one;
+    - header rows are excluded (`tr:has(> td)`);
+    - a URL field marked on a cell uses the link's `href`;
+    - a page number is refused as the next-page control;
+    - the dedupe default follows the best marked field until the user picks one;
+    - stray clicks on non-interactive elements are flagged and dropped by the compiler.
+    
+    A registry-style fixture page (`/registry/...`) and two regression tests reproduce that session. 78 tests pass. Re-recording the real site is still open.
+  - **Recorder tutorial and recording feedback, 2026-12-08** (added before the re-recording, because the first session showed
+    the toolbar alone doesn't explain what to mark):
+    - `webcrawler tutorial` starts the fixture site and runs the real recorder with a coach panel: 3 lessons
+      (cards with a walk from the markets tile, the registry table, and a new one-page `/notices` list with no Next).
+    - Every mark is checked against an answer key built from the fixture data. Wrong marks are refused with an
+      explanation (blocking): two values in one row, wrong field name, `href` used for a title, part of a cell, a page
+      number or another element as "next", marks out of order. Record-mode clicks and stray clicks are explained.
+    - Each lesson ends with a draft compile and full replay, a table of the first records and a short recap.
+    - For every recording, not only the tutorial: once the list is marked, every entry it matches gets a dashed outline
+      (the two marked ones are numbered), saved fields show their row 1 and row 2 values (with a warning when row 2 has
+      none), and `record` ends with a quick check (draft compile + headless replay of about two pages, golden comparison).
+      `--skip-check` turns that off.
+    - 83 tests pass.
+
+## Phase 4: Executor (4–5 days). The deterministic heart, grown from the Phase 3 replay.
+- Crawlee wiring: `PlaywrightCrawler` for `browser` steps and Cheerio/`HttpCrawler` for `http` steps, with the browser launched lazily.
+- Remaining handlers: hover, scroll, keys, all `paginate` strategies (page numbers, infinite scroll, load more), `download`,
+  and `httpRequest` (JSONPath mapping, page/offset/cursor pagination).
+- Locator resolver: candidates in order, then the fingerprint scorer, emitting soft-heal events.
+- Incremental logic (seen keys, early stop), `--full`, polite rate limits. Strategies are tried in order (API first, UI as the fallback).
+- **Exit:**
+  - every handler has a test against the fixture site;
+  - the Phase 3 recorded bundles replay with zero network calls beyond the local fixture site;
+  - a hand-written API-strategy flow runs against the fixture site's JSON API.
+
+## Phase 5: Storage (1–2 days)
 - Migrations for `filings` (the root columns plus `extra_info` JSON), `filing_files`, `runs`, `flow_versions`, `heal_events`,
   `token_usage`.
-- `FileStore` interface plus a local content-addressed implementation.
-- **Exit:** upsert-by-dedupe-key and attachment tests pass.
+- `FileStore` interface plus a local content-addressed implementation. The executor writes records and files through it.
+- **Exit:** upsert-by-dedupe-key and attachment tests pass, and a fixture-site run stores filings and PDFs.
 
-## Phase 4: Executor core (4–5 days). This is the deterministic heart.
-- Interpreter: walks the flow and dispatches to step handlers, with run context and variables (`{item.x}` style).
-- Handlers: navigate, waitForElement, click, change, scroll, `forEach`, `paginate` (next button, page numbers, infinite scroll,
-  load more), `extract`, `download`, `httpRequest` (with JSONPath mapping and pagination params).
-- Mode switching: Cheerio/`HttpCrawler` for `http` steps, `PlaywrightCrawler` for `browser` steps, browser launched lazily.
-- Locator resolver: tries candidates in order, then the fingerprint scorer, emitting soft-heal events.
-- Incremental logic (seen keys, early stop), `--full`, polite rate limits.
-- API flow first, then UI flow as the fallback.
-- **Exit:** every handler has a fixture-page test, and a hand-written flow runs end-to-end on a local fixture site with zero network
-  calls.
-
-## Phase 5: Validation and failure detection (1–2 days)
+## Phase 6: Validation and failure detection (1–2 days)
 - Schema, golden and MIME validation, rolling-average volume check, canary re-extraction.
 - Failure classification: hard, validation, volume or canary, with an "immediate" vs "only if it persists" policy.
 - **Exit:** each signal is triggered by a crafted fixture.
 
-## Phase 6: Recorder (4–5 days)
-- `record <url>` launches Chrome with trace and HAR.
-- Captures actions in Recorder format, with multi-candidate selectors and fingerprints per action.
-- Injected overlay modes: mark field (→ root column or `extra_info`), mark 2 list items, mark next-page control, pick the dedupe key.
-- Writes the bundle: actions, trimmed DOM per step, screenshots, HAR, annotations, golden values.
-- **Exit:** recording a fixture site produces a complete bundle that is checked against a schema.
-
 ## Phase 7: LLM layer and compiler (4–5 days)
 - `llm` package: Claude client, model routing, prompt caching, per-flow token and attempt budgets, usage logging, DOM trimmer.
-- Deterministic list generalization from the 2 marked items, with an LLM fallback.
-- Bundle → UI flow via Sonnet 5.5 with structured output, validated by the DSL schema, retried on validation errors.
-- HAR → API flow: find the responses that contain golden values, derive the request template, pagination and JSONPath mapping.
-- **Exit:** compiling the recorded fixture bundles produces flows that run deterministically and match the golden values.
+- LLM steps on top of the rule-based draft: a fallback when list generalization fails, cleanup (redundant waits, step names),
+  and better locator candidates. The output is validated by the DSL schema and retried on validation errors.
+- HAR → API flow: find the responses that contain golden values, derive the request template, pagination and JSONPath mapping,
+  and add it as an `api` strategy ahead of `ui`.
+- **Exit:** compiling the recorded fixture bundles produces flows that run deterministically and match the golden values, and the
+  fixture site's JSON API is detected and used.
 
 ## Phase 8: Healer (4–5 days)
 - Context bundle builder: failing step, original and current DOM and screenshots, schema and golden values, error, fresh HAR.
@@ -96,9 +161,10 @@ Tooling: npm workspaces (pnpm/corepack not available on Node 26), TypeScript 6.0
 - **Exit:** pilot report, plus a backlog for v2 (dashboard, login, S3, distributed workers).
 
 ## Critical path and parallelism
-`0 → 1 → 2 → 4 → 7 → 8 → 9 → 10`
-- Phase 3 (storage) and Phase 5 (validation) can run in parallel with Phase 4 once Phase 2 lands.
-- Phase 6 (recorder) can run in parallel with Phase 4 once Phase 2 lands.
+`0 → 1 → 2 → 3 → 4 → 7 → 8 → 9 → 10`
+- Phase 5 (storage) needs only Phase 2, so it can run any time alongside 3 or 4. The executor writes to it from Phase 5 onwards.
+- Phase 6 (validation) can run alongside Phase 4 once Phase 3 has produced golden values.
 
 ## Rough total
-About 6–7 weeks of engineering for one developer before the pilot, then 1–2 weeks of pilot.
+About 7 weeks of engineering for one developer before the pilot, then 1–2 weeks of pilot. That's a few days more than
+before, for the fixture site and for the minimal replay that later grows into the executor.

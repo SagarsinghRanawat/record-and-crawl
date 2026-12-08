@@ -1,7 +1,22 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
+const src = (p: string) => fileURLToPath(new URL(`./${p}/src/index.ts`, import.meta.url));
+
 export default defineConfig({
+  resolve: {
+    // Tests run against workspace sources, never stale dist/ output.
+    alias: {
+      "@webcrawler/dsl": src("packages/dsl"),
+      "@webcrawler/executor": src("packages/executor"),
+      "@webcrawler/recorder": src("packages/recorder"),
+      "@webcrawler/compiler": src("packages/compiler"),
+      "@webcrawler/fixture-site": src("fixtures/site"),
+    },
+  },
   test: {
-    include: ["packages/*/test/**/*.test.ts", "spikes/*/test/**/*.test.ts"],
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
+    include: ["packages/*/test/**/*.test.ts", "fixtures/*/test/**/*.test.ts", "spikes/*/test/**/*.test.ts"],
   },
 });

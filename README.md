@@ -1,0 +1,53 @@
+# Webcrawler
+
+Record a website once, then crawl it deterministically: the LLM is only used to build a flow and to repair it when the
+site changes. Design: [docs/design.md](docs/design.md) · Plan and status: [docs/implementation-plan.md](docs/implementation-plan.md) ·
+Flow format: [ADR 0001](docs/adr/0001-flow-format.md).
+
+## Setup
+
+Requires Node 22+ and a Chromium-based browser (Chrome or Edge is used if Playwright's bundled Chromium isn't installed).
+
+```sh
+npm ci
+npm run check        # lint, typecheck, tests, license and image checks
+```
+
+## Record → compile → replay
+
+New to recording? Run the guided tutorial first. It opens a browser on a practice site running on this computer and
+walks you through marking list entries, fields and the next page, with feedback on every step (about 10 minutes):
+
+```sh
+npm run wc -- tutorial
+```
+
+```sh
+# 1. Start the local fixture site (or use a real public site)
+npm run fixture-site                    # http://127.0.0.1:4173/markets
+
+# 2. Record: a browser opens; click through to the list, then use the toolbar (bottom-right) to
+#    mark two list items, each field, the next-page control and the dedupe key, then "Finish recording".
+npm run wc -- record http://127.0.0.1:4173/markets --out recordings/fixture
+
+# 3. Compile the recording into a draft flow (no LLM)
+npm run wc -- compile recordings/fixture --country GB --source-name "Fixture Exchange"
+
+# 4. Replay the flow and check it against the values you marked
+npm run wc -- replay recordings/fixture/flow.draft.json --golden recordings/fixture --out recordings/fixture/records.json
+```
+
+`record` ends with a quick check: it compiles a draft and replays about two pages headless, then says whether the
+values you marked come out again (`--skip-check` turns this off). Add `--headed` to `replay` to watch it run. Each recording folder holds `bundle.json`, per-step DOM snapshots and
+screenshots, `network.har` and a Playwright `trace.zip` (`npx playwright show-trace recordings/fixture/trace.zip`).
+
+## Packages
+
+| Package | Role |
+|---|---|
+| `packages/dsl` | Flow schema, validation, JSON Patch helpers, Chrome DevTools Recorder converter |
+| `packages/recorder` | Recording session, injected recorder + annotation toolbar, recording bundle |
+| `packages/compiler` | Recording → draft flow (rule-based; LLM steps in Phase 7) |
+| `packages/executor` | Replay (grows into the full executor in Phase 4), golden-value check |
+| `packages/cli` | `record`, `compile`, `replay`, `tutorial` (guided lessons + answer keys in `src/tutorial`) |
+| `fixtures/site` | Local test site copying the filings pattern (tile → paginated list → PDFs, plus a JSON API), a registry-style table and a one-page notices list |

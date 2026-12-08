@@ -1,0 +1,288 @@
+/**
+ * Minimal replay (Phase 3): runs a flow's first `ui` strategy in a Playwright browser, with no LLM and no network beyond
+ * the target site. It proves a recording works end to end. Phase 4 grows this into the full executor (Crawlee, http mode,
+ * downloads, API requests, fingerprint scoring, incremental runs).
+ *
+ * Supported: setViewport, navigate, waitForElement, click, doubleClick, hover, change, keyDown/keyUp, scroll,
+ *            forEach, extract, paginate(nextButton). Others are reported as skipped.
+ */
+import type { Flow, FlowStep } from "@webcrawler/dsl";
+import type { Browser, Locator, Page } from "playwright";
+import { launchBrowser } from "./browser.js";
+import { resolveOnce, resolveWithin, type Root, type Selector } from "./locators.js";
+import { applyRegex, applyTransforms } from "./transforms.js";
+
+export type RecordValues = Record<string, string | null>;
+
+export type ReplayEvent =
+  | { type: "step"; id: string; stepType: string; ms: number }
+  | { type: "fallback-selector"; id: string; candidate: number; selector: Selector }
+  | { type: "skipped"; id: string; stepType: string; reason: string }
+  | { type: "page"; id: string; page: number }
+  | { type: "missing-field"; id: string; field: string }
+  | { type: "record"; record: RecordValues };
+
+export interface ReplayOptions {
+  headless?: boolean;
+  channel?: string;
+  /** Run this strategy instead of the first `ui` one. */
+  strategyId?: string;
+  /** Default step timeout when neither step nor flow sets one. */
+  timeoutMs?: number;
+  /** Stop after this many records (useful for quick checks). */
+  maxRecords?: number;
+  onEvent?: (e: ReplayEvent) => void;
+  /** Reuse an existing browser (tests). */
+  browser?: Browser;
+}
+
+export interface ReplayResult {
+  records: RecordValues[];
+  events: ReplayEvent[];
+  durationMs: number;
+}
+
+export class StepError extends Error {
+  override name = "StepError";
+  constructor(
+    readonly stepId: string,
+    message: string,
+  ) {
+    super(`step "${stepId}": ${message}`);
+  }
+}
+
+class StopReplay extends Error {}
+
+interface Ctx {
+  page: Page;
+  flow: Flow;
+  vars: Map<string, Locator>;
+  record: RecordValues | null;
+  records: RecordValues[];
+  opts: ReplayOptions;
+  emit: (e: ReplayEvent) => void;
+  /** Step ids already reported as skipped (report once, not per item). */
+  skipped: Set<string>;
+}
+
+const SUPPORTED_PAGINATION = new Set(["nextButton"]);
+
+function timeoutFor(step: FlowStep, ctx: Ctx): number {
+  return step.timeout ?? ctx.flow.timeout ?? ctx.opts.timeoutMs ?? 30_000;
+}
+
+async function locate(ctx: Ctx, step: FlowStep & { selectors: Selector[] }, root: Root = ctx.page) {
+  const r = await resolveWithin(root, step.selectors, timeoutFor(step, ctx));
+  if (!r) throw new StepError(step.id, `no selector candidate matched within ${timeoutFor(step, ctx)} ms`);
+  if (r.candidate > 0) ctx.emit({ type: "fallback-selector", id: step.id, candidate: r.candidate, selector: step.selectors[r.candidate]! });
+  return r.locator.first();
+}
+
+/** Text signature of the page, used to see that a "next page" click changed the content. */
+async function pageSignature(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const t = document.body ? document.body.innerText : "";
+    let h = 0;
+    for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0;
+    return `${location.href}|${t.length}|${h}`;
+  });
+}
+
+function emitRecord(ctx: Ctx, record: RecordValues) {
+  const full = { ...(ctx.flow.constants ?? {}), ...record };
+  ctx.records.push(full);
+  ctx.emit({ type: "record", record: full });
+  if (ctx.opts.maxRecords !== undefined && ctx.records.length >= ctx.opts.maxRecords) throw new StopReplay();
+}
+
+async function runSteps(steps: FlowStep[], ctx: Ctx): Promise<void> {
+  for (const step of steps) {
+    const started = Date.now();
+    try {
+      await runStep(step, ctx);
+    } catch (e) {
+      if (e instanceof StepError || e instanceof StopReplay) throw e;
+      throw new StepError(step.id, (e as Error).message.split("\n")[0] ?? String(e));
+    }
+    ctx.emit({ type: "step", id: step.id, stepType: step.type, ms: Date.now() - started });
+  }
+}
+
+async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
+  const { page } = ctx;
+  const timeout = timeoutFor(step, ctx);
+  switch (step.type) {
+    case "setViewport":
+      await page.setViewportSize({ width: step.width, height: step.height });
+      return;
+    case "navigate":
+      await page.goto(step.url, { waitUntil: "domcontentloaded", timeout });
+      return;
+    case "waitForElement": {
+      const op = step.operator ?? "==";
+      const want = step.count ?? 1;
+      const ok = (n: number) => (op === "==" ? n === want : op === ">=" ? n >= want : n <= want);
+      const deadline = Date.now() + timeout;
+      for (;;) {
+        for (const [i, s] of step.selectors.entries()) {
+          const r = await resolveOnce(page, [s], 0);
+          if (!r) continue;
+          const visibleOk = step.visible === false || r.count === 0 || (await r.locator.first().isVisible());
+          if (ok(r.count) && visibleOk) {
+            if (i > 0) ctx.emit({ type: "fallback-selector", id: step.id, candidate: i, selector: s });
+            return;
+          }
+        }
+        if (Date.now() >= deadline) throw new StepError(step.id, `no candidate reached count ${op} ${want} within ${timeout} ms`);
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+    case "click": {
+      const el = await locate(ctx, step);
+      await el.click({ timeout });
+      const nav = step.assertedEvents?.find((e) => e.type === "navigation" && e.url);
+      if (nav?.url) await page.waitForURL(nav.url, { timeout, waitUntil: "domcontentloaded" }).catch(() => undefined);
+      return;
+    }
+    case "doubleClick":
+      await (await locate(ctx, step)).dblclick({ timeout });
+      return;
+    case "hover":
+      await (await locate(ctx, step)).hover({ timeout });
+      return;
+    case "change":
+      await (await locate(ctx, step)).fill(step.value, { timeout });
+      return;
+    case "keyDown":
+      await page.keyboard.down(step.key);
+      return;
+    case "keyUp":
+      await page.keyboard.up(step.key);
+      return;
+    case "scroll":
+      if (step.selectors) await (await locate(ctx, { ...step, selectors: step.selectors })).scrollIntoViewIfNeeded({ timeout });
+      else await page.evaluate(([x, y]) => window.scrollTo(x ?? 0, y ?? 0), [step.x, step.y]);
+      return;
+    case "forEach": {
+      const r = await resolveWithin(page, step.itemSelectors, timeout);
+      if (!r) throw new StepError(step.id, "no list items found");
+      if (r.candidate > 0) ctx.emit({ type: "fallback-selector", id: step.id, candidate: r.candidate, selector: step.itemSelectors[r.candidate]! });
+      const n = Math.min(r.count, step.maxItems ?? Infinity);
+      for (let i = 0; i < n; i++) {
+        ctx.vars.set(step.as, r.locator.nth(i));
+        const outer = ctx.record;
+        ctx.record = {};
+        await runSteps(step.steps, ctx);
+        const rec = ctx.record;
+        ctx.record = outer;
+        if (Object.keys(rec).length) emitRecord(ctx, rec);
+      }
+      ctx.vars.delete(step.as);
+      return;
+    }
+    case "extract": {
+      let scope: Root = page;
+      if (step.scope !== undefined) {
+        const v = ctx.vars.get(step.scope);
+        if (!v) throw new StepError(step.id, `scope "${step.scope}" is not set`);
+        scope = v;
+      }
+      const standalone = ctx.record === null;
+      const record = ctx.record ?? {};
+      for (const f of step.fields) {
+        let el: Locator | undefined;
+        if (f.selectors) {
+          const r = await resolveOnce(scope, f.selectors);
+          if (r) {
+            el = r.locator.first();
+            if (r.candidate > 0) ctx.emit({ type: "fallback-selector", id: step.id, candidate: r.candidate, selector: f.selectors[r.candidate]! });
+          }
+        } else if (scope !== page) {
+          el = scope as Locator;
+        }
+        let raw: string | null = null;
+        if (el) raw = f.attribute ? await el.getAttribute(f.attribute) : await el.innerText();
+        else ctx.emit({ type: "missing-field", id: step.id, field: f.field });
+        record[f.field] = applyTransforms(applyRegex(raw, f.regex), f.transforms, page.url());
+      }
+      if (standalone) emitRecord(ctx, record);
+      else ctx.record = record;
+      return;
+    }
+    case "paginate": {
+      if (!SUPPORTED_PAGINATION.has(step.strategy)) {
+        ctx.emit({ type: "skipped", id: step.id, stepType: step.type, reason: `${step.strategy} pagination arrives in Phase 4; running page 1 only` });
+        await runSteps(step.steps, ctx);
+        return;
+      }
+      const max = step.maxPages ?? 100;
+      for (let n = 1; ; n++) {
+        ctx.emit({ type: "page", id: step.id, page: n });
+        await runSteps(step.steps, ctx);
+        if (n >= max) return;
+        const next = await resolveOnce(page, step.selectors!);
+        if (!next) return;
+        const el = next.locator.first();
+        const disabled = await el.evaluate(
+          (e) => e.getAttribute("aria-disabled") === "true" || e.hasAttribute("disabled") || e.getAttribute("aria-hidden") === "true",
+        );
+        if (disabled || !(await el.isVisible())) return;
+        const before = await pageSignature(page);
+        await el.click({ timeout });
+        const deadline = Date.now() + timeout;
+        while ((await pageSignature(page)) === before) {
+          if (Date.now() >= deadline) throw new StepError(step.id, `page ${n + 1} did not load after clicking next`);
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      }
+    }
+    case "download":
+    case "httpRequest":
+    case "close":
+    case "emulateNetworkConditions":
+    case "waitForExpression":
+      if (!ctx.skipped.has(step.id)) {
+        ctx.skipped.add(step.id);
+        ctx.emit({ type: "skipped", id: step.id, stepType: step.type, reason: "not part of the minimal replay (Phase 4)" });
+      }
+      return;
+  }
+}
+
+export async function replayFlow(flow: Flow, opts: ReplayOptions = {}): Promise<ReplayResult> {
+  const strategy = opts.strategyId
+    ? flow.strategies.find((s) => s.id === opts.strategyId)
+    : flow.strategies.find((s) => s.kind === "ui");
+  if (!strategy) throw new Error(opts.strategyId ? `strategy "${opts.strategyId}" not found` : "flow has no ui strategy");
+
+  const started = Date.now();
+  const events: ReplayEvent[] = [];
+  const launch: { headless: boolean; channel?: string } = { headless: opts.headless ?? true };
+  if (opts.channel !== undefined) launch.channel = opts.channel;
+  const browser = opts.browser ?? (await launchBrowser(launch));
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const ctx: Ctx = {
+    page,
+    flow,
+    vars: new Map(),
+    record: null,
+    records: [],
+    opts,
+    skipped: new Set(),
+    emit: (e) => {
+      events.push(e);
+      opts.onEvent?.(e);
+    },
+  };
+  try {
+    await runSteps(strategy.steps, ctx);
+  } catch (e) {
+    if (!(e instanceof StopReplay)) throw e;
+  } finally {
+    await context.close();
+    if (!opts.browser) await browser.close();
+  }
+  return { records: ctx.records, events, durationMs: Date.now() - started };
+}
