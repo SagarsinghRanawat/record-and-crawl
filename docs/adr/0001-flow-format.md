@@ -48,6 +48,29 @@ The question is how much of `@puppeteer/replay` (v4.0.2, Apache-2.0) we can use 
    - The runner targets Puppeteer, while we need Crawlee queues, Playwright, and HTTP/Cheerio modes.
    - The `RunnerExtension` hook stays an option for a debug tool that replays a flow in DevTools.
 
+## Why both Playwright and `@puppeteer/replay`
+
+They do different jobs, so they do not compete here.
+
+| | Playwright | `@puppeteer/replay` |
+|---|---|---|
+| Job in this project | Drives the browser: **Recording**, **Replay**, **Watch replay**, **Unattended test** | Converts files to and from the Chrome DevTools Recorder format |
+| Where | `packages/recorder`, `packages/executor`, `packages/cli`, `packages/web` | `packages/dsl/src/recorder.ts` only |
+| Starts a browser | Yes | Never; its own runner is not used (decision 3) |
+
+- **Why Playwright drives the browser:** the executor design uses Crawlee's Playwright crawler
+  ([design.md](../design.md) §4). Playwright also gives one API for Chromium, Firefox and WebKit, auto-waiting
+  locators, and the tracing and HAR capture the recorder relies on. Using Puppeteer as well would mean two browser
+  drivers doing the same job.
+- **Why `@puppeteer/replay` is still here:** Playwright has no equivalent. Its recorder (codegen) writes code, and it has
+  no JSON recording format that other tools read. The DevTools Recorder JSON format is the only widely used one: it is
+  built into every copy of Chrome, and `@puppeteer/replay` is the reference parser and schema for it (Apache-2.0, from the
+  Chrome DevTools team). Using it lets people bring recordings made in stock Chrome and open our flows in DevTools.
+- **What it costs:** one small dependency at the import and export edge. Puppeteer itself is **not installed**: it is an
+  optional peer dependency of `@puppeteer/replay`, and only its runner needs it.
+- **If DevTools import and export are ever dropped,** `@puppeteer/replay` goes with them and nothing else changes,
+  because no other package imports it.
+
 ## Consequences
 
 - We keep the Recorder's step vocabulary and selector model and can exchange recordings with Chrome DevTools, without being
