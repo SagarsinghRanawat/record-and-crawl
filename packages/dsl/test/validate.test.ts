@@ -54,7 +54,7 @@ describe("semantic validation", () => {
     expect(issuesOf(f)).toEqual([]);
 
     f.target.fields.push({ name: "run_id", type: "string", required: false });
-    expect(issuesOf(f).some((i) => i.includes('"run_id" is added to every record by the crawler'))).toBe(true);
+    expect(issuesOf(f).some((i) => i.includes('"run_id" is added to every Item by the crawler'))).toBe(true);
   });
 
   it("filings Workflows need a dedupe key", () => {

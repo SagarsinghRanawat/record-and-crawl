@@ -19,7 +19,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { FIELD_SCHEMAS, formatIssues, validateFlow, validateRequestIdentity, type Flow, type RequestIdentity } from "@webcrawler/dsl";
+import { FIELD_SCHEMAS, formatIssues, validateWorkflow, validateRequestIdentity, type Workflow, type RequestIdentity } from "@webcrawler/dsl";
 import { z } from "zod";
 import { Recording } from "./recording.js";
 
@@ -99,9 +99,9 @@ export interface RecordingFolder {
   /** What the person gave when starting it; undefined for folders made before metadata was kept. */
   metadata(): RecordingMetadata | undefined;
   /** The Workflow made from the Recording. */
-  workflow(): Flow | undefined;
+  workflow(): Workflow | undefined;
   /** Saves a Workflow that passes validation, and returns it as saved. */
-  saveWorkflow(workflow: unknown): Flow;
+  saveWorkflow(workflow: unknown): Workflow;
   /**
    * The Request identity every Replay sends: the Workflow's copy. A folder without a Workflow gives the Recording's
    * copy, which the next compile puts in the Workflow.
@@ -156,9 +156,9 @@ const fromSchema =
     return { ok: false, problem };
   };
 
-const workflowFormat: Format<Flow> = (value) => {
-  const result = validateFlow(value);
-  return result.ok ? { ok: true, value: result.flow } : { ok: false, problem: formatIssues(result.issues.slice(0, 3)).replace(/\n/g, "; ") };
+const workflowFormat: Format<Workflow> = (value) => {
+  const result = validateWorkflow(value);
+  return result.ok ? { ok: true, value: result.workflow } : { ok: false, problem: formatIssues(result.issues.slice(0, 3)).replace(/\n/g, "; ") };
 };
 
 const FILES = {
@@ -268,7 +268,7 @@ export interface RecordingEntry {
   /** Undefined when the Recording file is corrupt (see problems). */
   recording?: Recording;
   metadata?: RecordingMetadata;
-  workflow?: Flow;
+  workflow?: Workflow;
   unattendedTest?: UnattendedTestResult;
   replay?: ReplayResult;
   /** The Request identity, as `RecordingFolder.requestIdentity` gives it. */

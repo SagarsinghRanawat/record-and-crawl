@@ -59,9 +59,9 @@ it("records one click per click on a label, no hover for what a click opened, an
   await page.locator(".opt").nth(2).hover();
   await page.waitForTimeout(200);
   await page.locator(".opt").nth(2).locator("label").click();
-  const { bundle } = await session.stop();
+  const { recording } = await session.stop();
 
-  const steps = bundle.actions.map((a) => a.step);
+  const steps = recording.actions.map((a) => a.step);
   expect(steps.map((s) => s.type)).toEqual(["navigate", "click", "click", "click", "click"]);
   const selectors = steps.slice(1).map((s) => ("selectors" in s ? s.selectors.flat().join(" ") : ""));
   expect(selectors[0]).toMatch(/#from/);

@@ -1,6 +1,9 @@
-/** The glossary's names, exported beside the old ones while the rename is under way (removed in the contract step). */
-import { goldenRecords, type RecordOptions, type RecordResult } from "./session.js";
+/** The old names, kept as aliases of the glossary names until the contract step deletes them. */
+import { goldenItems, type RecordingOptions, type RecordingResult } from "./session.js";
 
-export type RecordingOptions = RecordOptions;
-export type RecordingResult = RecordResult;
-export const goldenItems = goldenRecords;
+/** @deprecated Use RecordingOptions. */
+export type RecordOptions = RecordingOptions;
+/** @deprecated Use RecordingResult. */
+export type RecordResult = RecordingResult;
+/** @deprecated Use goldenItems. */
+export const goldenRecords = goldenItems;

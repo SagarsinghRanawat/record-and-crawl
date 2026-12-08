@@ -1,15 +1,15 @@
 /**
- * CLI commands (Phase 3): record → compile → replay.
+ * CLI commands: record → compile → replay.
  *   webcrawler record <url> [--schema custom|filings] [--user-agent UA] [--header "Name: value"]... [--out DIR] [--headless] [--selector-attribute ATTR] [--channel NAME] [--skip-check]
  *   webcrawler tutorial [--channel NAME] [--out DIR]
- *   webcrawler compile <bundle-dir> --country CC --source-name NAME [--workflow-id ID] [--out FILE]
- *   webcrawler replay <recording-folder | flow.json> [--golden BUNDLE_DIR] [--headed] [--max-items N] [--out FILE]
+ *   webcrawler compile <recording-folder> --country CC --source-name NAME [--workflow-id ID] [--out FILE]
+ *   webcrawler replay <recording-folder | workflow.json> [--golden RECORDING_FOLDER] [--headed] [--max-items N] [--out FILE]
  */
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { compileDraft } from "@webcrawler/compiler";
-import { formatIssues, parseRequestIdentity, validateFlow, type FlowStep } from "@webcrawler/dsl";
+import { formatIssues, parseRequestIdentity, validateWorkflow, type WorkflowStep } from "@webcrawler/dsl";
 import type { ReplayEvent } from "@webcrawler/executor";
 import { startRecording } from "@webcrawler/recorder";
 import {
@@ -34,10 +34,10 @@ const defaultIo: Io = { out: (l) => console.log(l), err: (l) => console.error(l)
 const USAGE = `Usage:
   webcrawler record <url> [--schema custom|filings] [--user-agent UA] [--header "Name: value"]... [--out DIR] [--headless] [--selector-attribute ATTR] [--channel chrome|msedge|chromium] [--skip-check]
   webcrawler tutorial [--channel chrome|msedge|chromium] [--out DIR]
-  webcrawler compile <bundle-dir> --country CC --source-name NAME [--workflow-id ID] [--out FILE]
-  webcrawler replay <recording-folder | flow.json> [--golden BUNDLE_DIR] [--headed] [--max-items N] [--out FILE] [--channel NAME]`;
+  webcrawler compile <recording-folder> --country CC --source-name NAME [--workflow-id ID] [--out FILE]
+  webcrawler replay <recording-folder | workflow.json> [--golden RECORDING_FOLDER] [--headed] [--max-items N] [--out FILE] [--channel NAME]`;
 
-function outline(steps: FlowStep[], depth = 0): string[] {
+function outline(steps: WorkflowStep[], depth = 0): string[] {
   return steps.flatMap((s) => [`${"  ".repeat(depth + 1)}${s.id.padEnd(30 - depth * 2)} ${s.type}`, ...("steps" in s ? outline(s.steps, depth + 1) : [])]);
 }
 
@@ -80,13 +80,13 @@ async function record(args: string[], io: Io): Promise<number> {
   const session = await startRecording(opts);
   io.out(`Recording ${url}`);
   io.out("In the browser: click through to the list, then use the toolbar (bottom-right) to:");
-  io.out("  1. Mark list items (click two items)   2. Mark field (each value; 'Parent ↑' widens the selection)");
+  io.out("  1. Mark List items (click two Items)   2. Mark field (each value; 'Parent ↑' widens the selection)");
   io.out("  3. Mark next page                       4. Pick the dedupe key, then Finish recording");
-  const { dir, bundle } = await session.finished;
-  io.out(`\nSaved ${bundle.status} recording to ${dir}`);
-  io.out(`  actions: ${bundle.actions.length}   fields: ${bundle.annotations.fields.map((f) => f.field).join(", ") || "none"}`);
-  io.out(`  list: ${bundle.annotations.list ? `${bundle.annotations.list.count} items` : "not marked"}   next page: ${bundle.annotations.nextPage ? "marked" : "not marked"}`);
-  if (bundle.status !== "finished") return 1;
+  const { dir, recording } = await session.finished;
+  io.out(`\nSaved ${recording.status} Recording to ${dir}`);
+  io.out(`  actions: ${recording.actions.length}   fields: ${recording.annotations.fields.map((f) => f.field).join(", ") || "none"}`);
+  io.out(`  list: ${recording.annotations.list ? `${recording.annotations.list.count} items` : "not marked"}   next page: ${recording.annotations.nextPage ? "marked" : "not marked"}`);
+  if (recording.status !== "finished") return 1;
   if (values["skip-check"]) return 0;
 
   io.out("\nUnattended test: compiling the Workflow and replaying it in a hidden browser…");
@@ -95,7 +95,7 @@ async function record(args: string[], io: Io): Promise<number> {
   const test = await runUnattendedTest(openRecordingFolder(dir), testOpts);
   for (const line of describeReplay(test)) io.out(`  ${line}`);
   if (!test.ok) {
-    io.err("The recording was saved, but it does not replay cleanly. Consider recording again (try `webcrawler tutorial`).");
+    io.err("The Recording was saved, but its Workflow does not replay cleanly. Consider making a new Recording (try `webcrawler tutorial`).");
     return 1;
   }
   return 0;
@@ -114,21 +114,21 @@ async function compile(args: string[], io: Io): Promise<number> {
   }
   const opts: Parameters<typeof compileDraft>[1] = { country: values.country, sourceName: values["source-name"] };
   const workflowId = values["workflow-id"] ?? values["flow-id"];
-  if (workflowId) opts.flowId = workflowId;
+  if (workflowId) opts.workflowId = workflowId;
   const result = compileDraft(openRecordingFolder(dir).recording(), opts);
   const out = resolve(values.out ?? join(dir, "flow.draft.json"));
   mkdirSync(dirname(out), { recursive: true });
-  writeFileSync(out, JSON.stringify(result.flow, null, 2) + "\n");
+  writeFileSync(out, JSON.stringify(result.workflow, null, 2) + "\n");
 
-  const strategies = (result.flow.strategies ?? []) as { id: string; steps: FlowStep[] }[];
+  const strategies = (result.workflow.strategies ?? []) as { id: string; steps: WorkflowStep[] }[];
   for (const s of strategies) io.out([`strategy "${s.id}":`, ...outline(s.steps)].join("\n"));
   for (const w of result.warnings) io.out(`warning: ${w}`);
   if (!result.valid) {
-    io.err(`\nDraft flow is NOT valid:\n${formatIssues(result.issues)}`);
+    io.err(`\nDraft Workflow is NOT valid:\n${formatIssues(result.issues)}`);
     io.err(`Written anyway for inspection: ${out}`);
     return 1;
   }
-  io.out(`\nValid draft flow written to ${out}`);
+  io.out(`\nValid draft Workflow written to ${out}`);
   return 0;
 }
 
@@ -183,19 +183,19 @@ async function replay(args: string[], io: Io): Promise<number> {
     io.out(`Replaying the Recording in ${folder.dir}`);
     summary = await replayRecording(folder, opts);
   } else {
-    const parsed = validateFlow(JSON.parse(readFileSync(target, "utf8")));
+    const parsed = validateWorkflow(JSON.parse(readFileSync(target, "utf8")));
     if (!parsed.ok) {
-      io.err(`Flow is not valid:\n${formatIssues(parsed.issues)}`);
+      io.err(`Workflow is not valid:\n${formatIssues(parsed.issues)}`);
       return 1;
     }
-    const flow = parsed.flow;
-    io.out(`Replaying "${flow.title}" (${flow.flowId} v${flow.version})`);
-    summary = await replayWorkflow(flow, values.golden ? { ...opts, comparedWith: openRecordingFolder(values.golden).recording() } : opts);
+    const workflow = parsed.workflow;
+    io.out(`Replaying "${workflow.title}" (${workflow.flowId} v${workflow.version})`);
+    summary = await replayWorkflow(workflow, values.golden ? { ...opts, comparedWith: openRecordingFolder(values.golden).recording() } : opts);
   }
 
   io.out("");
   for (const line of describeReplay(summary)) io.out(line);
-  for (const r of summary.items.slice(0, 5)) io.out(`  ${JSON.stringify(r)}`);
+  for (const item of summary.items.slice(0, 5)) io.out(`  ${JSON.stringify(item)}`);
   if (summary.items.length > 5) io.out(`  … ${summary.items.length - 5} more`);
   if (values.out) {
     writeFileSync(values.out, JSON.stringify(summary.items, null, 2) + "\n");

@@ -36,8 +36,8 @@ it("hides the toolbar from page scripts during a real Recording", async () => {
   void session.finished.then(() => (finished = true));
   await page.waitForTimeout(200);
   expect(finished).toBe(false);
-  const { bundle } = await session.stop();
-  expect(bundle.status).toBe("aborted");
+  const { recording } = await session.stop();
+  expect(recording.status).toBe("aborted");
 });
 
 it("lets tests drive the toolbar when started with the test option", async () => {
