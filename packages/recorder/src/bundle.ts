@@ -48,6 +48,8 @@ export const RecordedAction = z.object({
   step: RecordedStep,
   snapshot: z.string().optional(),
   screenshot: z.string().optional(),
+  /** For the person reading the Recording, e.g. why the page snapshot was skipped. */
+  note: z.string().optional(),
 });
 export type RecordedAction = z.infer<typeof RecordedAction>;
 
