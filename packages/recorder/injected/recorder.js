@@ -511,14 +511,15 @@
   /**
    * A generalised selector can also match siblings built differently from the two marked entries (sec.gov puts a
    * one-cell company row between its six-cell filing rows). When it does, narrow it with a `:has()` refinement that
-   * keeps both marked entries and drops every differently-shaped match; the least specific one that works wins.
-   * If nothing differs (an ordinary list), or no refinement separates them, the selector is returned unchanged.
+   * keeps both marked entries and drops every differently-shaped match; of those, the one keeping the most rows wins.
+   * "Shape" is the direct-children layout only: a class the two marked entries happen to share (a "new" badge) must
+   * not shrink the list to the rows that carry it. If nothing differs, or nothing separates them, the selector stays.
    */
   function refineToSampleShape(sel, itemA, itemB) {
     const shape = childShape(itemA);
     if (childShape(itemB) !== shape) return sel;
     const sharedSigs = Array.from(descendantSigs(itemA)).filter((s) => descendantSigs(itemB).has(s));
-    const sameShape = (el) => childShape(el) === shape && sharedSigs.every((s) => descendantSigs(el).has(s));
+    const sameShape = (el) => childShape(el) === shape;
     let found;
     try {
       found = Array.from(document.querySelectorAll(sel));
@@ -541,15 +542,20 @@
       const [tag, cls] = s.split("|");
       if (cls) parts.push(`:has(${tag.toLowerCase()}.${cls.split(".").map(cssEscape).join(".")})`);
     });
+    let best = null;
+    let bestCount = 0;
     for (const part of parts) {
       try {
         const next = Array.from(document.querySelectorAll(sel + part));
-        if (next.includes(itemA) && next.includes(itemB) && next.every(sameShape)) return sel + part;
+        if (next.includes(itemA) && next.includes(itemB) && next.every(sameShape) && next.length > bestCount) {
+          best = sel + part;
+          bestCount = next.length;
+        }
       } catch {
         /* invalid selector */
       }
     }
-    return sel;
+    return best || sel;
   }
 
   /**
