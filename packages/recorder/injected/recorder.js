@@ -50,6 +50,9 @@
   };
   const cleanText = (s) => (s || "").replace(/\s+/g, " ").trim();
   const visibleText = (el) => cleanText(el.innerText !== undefined ? el.innerText : el.textContent);
+  /** Page or user text put into the toolbar's own HTML: always through this, so it shows as text. */
+  const escapeHtml = (s) =>
+    String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   const cssEscape = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/[^a-zA-Z0-9_-]/g, "\\$&"));
   const attrValue = (s) => String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
@@ -632,7 +635,8 @@
     const host = document.createElement("div");
     host.id = HOST_ID;
     host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647;";
-    const root = host.attachShadow({ mode: "open" });
+    // Closed, so page scripts cannot reach the toolbar; only automated tests ask for it open (openToolbarForTests).
+    const root = host.attachShadow({ mode: CFG.openToolbar === true ? "open" : "closed" });
     root.innerHTML = `
       <style>
         * { box-sizing: border-box; font: 13px/1.4 system-ui, sans-serif; }
@@ -730,7 +734,7 @@
         <div id="field-el"></div>
         <button id="parent" title="Select the parent element">Parent ↑</button>
         ${SCHEMA === "filings"
-          ? `<label>Field<select id="field-name">${ROOT_FIELDS.map((f) => `<option value="${f}">${f}</option>`).join("")}<option value="__extra">extra_info…</option></select></label>
+          ? `<label>Field<select id="field-name">${ROOT_FIELDS.map((f) => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join("")}<option value="__extra">extra_info…</option></select></label>
         <input id="extra-name" placeholder="extra_info key (snake_case)" style="display:none">`
           : `<label>Key <span class="hint">your name for this value</span><input id="field-key" list="key-list" autocomplete="off" spellcheck="false"></label>
         <datalist id="key-list"></datalist>`}
@@ -870,8 +874,6 @@
       })
       .join("");
   }
-
-  const escapeHtml = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
   /** Coach panel (guided tutorial). Node keeps the current view and serves it with the "state" message. */
   function renderCoach(view) {
@@ -1211,7 +1213,7 @@
     const options = [`<option value="">text</option>`].concat(
       Array.from(el.attributes)
         .filter((a) => a.name !== "class" && a.name !== "style")
-        .map((a) => `<option value="${a.name}">${a.name} = ${a.value.slice(0, 30).replace(/</g, "&lt;")}</option>`),
+        .map((a) => `<option value="${escapeHtml(a.name)}">${escapeHtml(a.name)} = ${escapeHtml(a.value.slice(0, 30))}</option>`),
     );
     attrSel.innerHTML = options.join("");
     // Sensible defaults: links → href, <time> → datetime.
@@ -1346,7 +1348,7 @@
     // Until the user picks one, keep choosing the best key marked so far (an id, then the document URL).
     const preferred = fields.includes("filing_id") ? "filing_id" : fields.includes("document_url") ? "document_url" : fields[0];
     const chosen = state.dedupeExplicit && fields.includes(state.dedupeKey) ? state.dedupeKey : preferred;
-    dd.innerHTML = fields.map((f) => `<option value="${f}" ${f === chosen ? "selected" : ""}>${f}</option>`).join("");
+    dd.innerHTML = fields.map((f) => `<option value="${escapeHtml(f)}" ${f === chosen ? "selected" : ""}>${escapeHtml(f)}</option>`).join("");
     if (chosen && chosen !== state.dedupeKey) {
       state.dedupeKey = chosen;
       send("mark", { kind: "dedupeKey", value: chosen });

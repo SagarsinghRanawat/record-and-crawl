@@ -13,7 +13,7 @@ let bundle: Bundle;
 beforeAll(async () => {
   site = await startFixtureSite();
   dir = mkdtempSync(join(tmpdir(), "wc-rec-"));
-  const session = await startRecording({ url: `${site.url}/markets`, outDir: dir, headless: true, schema: "filings" });
+  const session = await startRecording({ url: `${site.url}/markets`, outDir: dir, headless: true, openToolbarForTests: true, schema: "filings" });
   await driveFixtureRecording(session.page);
   ({ bundle } = await session.finished);
 });

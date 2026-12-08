@@ -24,7 +24,7 @@ const capture = () => {
 beforeAll(async () => {
   site = await startFixtureSite();
   dir = mkdtempSync(join(tmpdir(), "wc-reg-e2e-"));
-  const session = await startRecording({ url: `${site.url}/registry/company/${REGISTRY_COMPANY}/filing-history`, outDir: join(dir, "recording"), headless: true, schema: "filings" });
+  const session = await startRecording({ url: `${site.url}/registry/company/${REGISTRY_COMPANY}/filing-history`, outDir: join(dir, "recording"), headless: true, openToolbarForTests: true, schema: "filings" });
   await driveRegistryRecording(session.page);
   await session.finished;
 });
