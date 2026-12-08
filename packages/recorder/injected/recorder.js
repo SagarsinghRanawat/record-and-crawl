@@ -503,6 +503,55 @@
     return sib;
   }
 
+  /** Direct-children tag sequence: "TD,TD,TD". Rows of the same kind have the same one. */
+  const childShape = (el) => Array.from(el.children).map((c) => c.tagName).join(",");
+  /** Descendant signatures (tag + stable classes, classes only) that an element holds. */
+  const descendantSigs = (el) => new Set(Array.from(el.querySelectorAll("*")).filter((d) => d.classList.length).map(signature));
+
+  /**
+   * A generalised selector can also match siblings built differently from the two marked entries (sec.gov puts a
+   * one-cell company row between its six-cell filing rows). When it does, narrow it with a `:has()` refinement that
+   * keeps both marked entries and drops every differently-shaped match; the least specific one that works wins.
+   * If nothing differs (an ordinary list), or no refinement separates them, the selector is returned unchanged.
+   */
+  function refineToSampleShape(sel, itemA, itemB) {
+    const shape = childShape(itemA);
+    if (childShape(itemB) !== shape) return sel;
+    const sharedSigs = Array.from(descendantSigs(itemA)).filter((s) => descendantSigs(itemB).has(s));
+    const sameShape = (el) => childShape(el) === shape && sharedSigs.every((s) => descendantSigs(el).has(s));
+    let found;
+    try {
+      found = Array.from(document.querySelectorAll(sel));
+    } catch {
+      return sel;
+    }
+    if (found.every(sameShape)) return sel;
+    const parts = [];
+    const tagCounts = {};
+    Array.from(itemA.children).forEach((c) => {
+      const t = c.tagName.toLowerCase();
+      tagCounts[t] = (tagCounts[t] || 0) + 1;
+    });
+    Object.entries(tagCounts).forEach(([t, n]) => parts.push(`:has(> ${t}:nth-of-type(${n}))`));
+    Array.from(itemA.children).forEach((c) => {
+      const classes = Array.from(c.classList).filter(stableToken);
+      if (classes.length) parts.push(`:has(> ${c.tagName.toLowerCase()}.${classes.map(cssEscape).join(".")})`);
+    });
+    sharedSigs.forEach((s) => {
+      const [tag, cls] = s.split("|");
+      if (cls) parts.push(`:has(${tag.toLowerCase()}.${cls.split(".").map(cssEscape).join(".")})`);
+    });
+    for (const part of parts) {
+      try {
+        const next = Array.from(document.querySelectorAll(sel + part));
+        if (next.includes(itemA) && next.includes(itemB) && next.every(sameShape)) return sel + part;
+      } catch {
+        /* invalid selector */
+      }
+    }
+    return sel;
+  }
+
   /**
    * Given two marked elements, find the repeated items (rows, list items, cards) they belong to, and selectors that
    * match all items of that list. Cells are lifted to rows; two marks inside the same item use that item and its next
@@ -558,6 +607,9 @@
     if (shared.length) add(`${tag}.${shared.map(cssEscape).join(".")}`);
     sharedAttrs.forEach((n) => add(`${tag}[${n}]`));
     if (!candidates.length) return { error: "Could not find a selector that matches only the list items." };
+    const refined = candidates.map(([sel]) => [refineToSampleShape(sel, itemA, itemB)]);
+    candidates.length = 0;
+    refined.forEach((c) => { if (!candidates.some((x) => x[0] === c[0])) candidates.push(c); });
     const count = document.querySelectorAll(candidates[0][0]).length;
     return { itemA, itemB, itemSelectors: candidates, count, note };
   }

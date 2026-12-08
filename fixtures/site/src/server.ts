@@ -8,6 +8,7 @@
  *   /notices → a single-page list of notice cards, no pagination (see notices.ts); linked from a hover menu on /markets
  *   /filings-feed?start=N → sec.gov-shaped list with input-button Previous/Next controls whose position shifts (see feed.ts)
  *   /markup → text and attribute values that look like HTML; the recorder toolbar must show them as plain text
+ *   /two-row-filings → sec.gov-shaped table with TWO rows per filing: a company row, then the filing row (see two-row.ts)
  * No dependencies; every automated test of the recorder/executor runs against this, never a real website.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -15,6 +16,7 @@ import type { AddressInfo } from "node:net";
 import { FILINGS, filingsPage, TOTAL_PAGES } from "./data.js";
 import { feedPage } from "./feed.js";
 import { NOTICES, noticesPage } from "./notices.js";
+import { twoRowPage } from "./two-row.js";
 import { REGISTRY_COMPANY, REGISTRY_FILINGS, REGISTRY_TOTAL_PAGES, registryPage } from "./registry.js";
 
 export interface FixtureSiteOptions {
@@ -178,6 +180,7 @@ export async function startFixtureSite(opts: FixtureSiteOptions = {}): Promise<F
       else send(res, 404, "text/plain", "not found");
     } else if (path === "/notices") send(res, 200, "text/html; charset=utf-8", noticesPage());
     else if (path === "/filings-feed") send(res, 200, "text/html; charset=utf-8", feedPage(Number(url.searchParams.get("start") ?? 0)));
+    else if (path === "/two-row-filings") send(res, 200, "text/html; charset=utf-8", twoRowPage());
     else if (path === "/markup") send(res, 200, "text/html; charset=utf-8", markup());
     else if (/^\/docs\/notices\/N-\d{4}\.pdf$/.test(path)) {
       const id = path.slice("/docs/notices/".length, -".pdf".length);
