@@ -6,7 +6,7 @@
  * and show its own panel above the toolbar (`setCoach`). Without a coach the recorder behaves as before.
  */
 import { readFileSync } from "node:fs";
-import type { FieldSchema, RequestIdentity } from "@webcrawler/dsl";
+import { readSettings, type FieldSchema, type RequestIdentity } from "@webcrawler/dsl";
 import { identityContextOptions, launchBrowser } from "@webcrawler/executor";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { bringWindowToFront } from "./window.js";
@@ -118,7 +118,11 @@ const INJECTED = new URL("../injected/recorder.js", import.meta.url);
 /** Navigation this soon after an action is attributed to that action. */
 const NAV_ATTRIBUTION_MS = 2_000;
 
+/** Bytes as megabytes for a note, e.g. 2, 0.5, 3.14. */
+const megabytes = (bytes: number) => String(Number((bytes / (1024 * 1024)).toPrecision(3)));
+
 export async function startRecording(opts: RecordOptions): Promise<RecordingSession> {
+  const settings = readSettings(); // first, so an invalid setting stops the Recording before anything is written
   const folder = openRecordingFolder(opts.outDir);
   const dir = folder.dir;
   folder.prepareForCapture();
@@ -159,12 +163,26 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     rejectFinished = rej;
   });
 
+  let snapshotBytes = 0; // written to snapshots/ so far, for WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB
+  /** Writes the action's page snapshot, unless a snapshot limit says to skip it and leave a note instead. */
+  const saveSnapshot = (action: RecordedAction, html: string) => {
+    const bytes = Buffer.byteLength(html);
+    if (bytes > settings.snapshotMaxBytes) {
+      action.note = `Page snapshot skipped: ${megabytes(bytes)} MB is over WEBCRAWLER_SNAPSHOT_MAX_MB (${megabytes(settings.snapshotMaxBytes)} MB)`;
+    } else if (snapshotBytes + bytes > settings.recordingSnapshotsMaxBytes) {
+      action.note = `Page snapshot skipped: this Recording's snapshots reached WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB (${megabytes(settings.recordingSnapshotsMaxBytes)} MB)`;
+    } else {
+      snapshotBytes += bytes;
+      action.snapshot = folder.saveSnapshot(action.seq, html);
+    }
+  };
+
   const addAction = (step: RecordedStep, url: string, extra: { label?: string; dom?: string }, page: Page) => {
     seq += 1;
     const n = seq;
     const action: RecordedAction = { seq: n, at: Date.now(), url, step };
     if (extra.label) action.label = extra.label;
-    if (extra.dom !== undefined) action.snapshot = folder.saveSnapshot(n, extra.dom);
+    if (extra.dom !== undefined) saveSnapshot(action, extra.dom);
     const screenshot = folder.screenshot(n);
     action.screenshot = screenshot.path;
     actions.push(action);
@@ -342,7 +360,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
           return { width: w.innerWidth, height: w.innerHeight };
         });
       start.url = page.url();
-      start.snapshot = folder.saveSnapshot(start.seq, await page.content());
+      saveSnapshot(start, await page.content());
     } finally {
       ignoreNavigation = false;
     }

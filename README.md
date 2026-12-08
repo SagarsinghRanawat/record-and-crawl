@@ -35,6 +35,16 @@ npm ci
 npm run check        # lint, typecheck, tests, license and image checks
 ```
 
+### Settings
+
+All settings are optional environment variables. An invalid value stops the command with a message naming it.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `WEBCRAWLER_BROWSER_CHANNEL` | unset | Browser to use: `chromium` (Playwright's bundled one), `chrome` or `msedge`. Unset: bundled Chromium, then Chrome, then Edge. |
+| `WEBCRAWLER_SNAPSHOT_MAX_MB` | `2` | Largest page snapshot kept for one action. A larger one is skipped; the action is still recorded, with a note. |
+| `WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB` | `50` | Total size of the page snapshots kept for one Recording. Past it, further snapshots are skipped and noted the same way. |
+
 ## Record → compile → replay
 
 New to recording? Run the guided tutorial first. It opens a browser on a practice site running on this computer and
