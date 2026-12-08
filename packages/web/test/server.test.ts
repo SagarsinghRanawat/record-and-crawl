@@ -216,4 +216,13 @@ describe("local web server", () => {
     expect((await post("/api/recordings/nope/delete", {})).status).toBe(404);
     expect((await post("/api/focus", {})).status).toBe(409); // no window open
   });
+
+  it("answers 400 to an address with a malformed percent-escape", async () => {
+    for (const action of ["replay", "request", "delete"]) {
+      const res = await post(`/api/recordings/%ZZ/${action}`, {});
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toMatch(/address/i);
+    }
+    expect((await fetch(new URL("/api/recordings/%E0%A4%A/records", server.url))).status).toBe(400);
+  });
 });

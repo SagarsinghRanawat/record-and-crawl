@@ -101,6 +101,15 @@ class HttpError extends Error {
   }
 }
 
+/** The Recording folder name in an address segment; a malformed percent-escape is the caller's mistake (400). */
+function idFrom(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    throw new HttpError(400, "This address is malformed: it has a broken percent-escape.");
+  }
+}
+
 export async function startWebServer(opts: WebServerOptions = {}): Promise<WebServer> {
   const recordingsDir = resolve(opts.recordingsDir ?? "recordings");
   mkdirSync(recordingsDir, { recursive: true });
@@ -346,7 +355,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     if (method === "GET" && path === "/api/state") return send(res, 200, { job, recordings: list(), practiceUrl: new URL("/markets", practice.url).toString() });
     const records = /^\/api\/recordings\/([^/]+)\/records$/.exec(path);
     if (method === "GET" && records) {
-      return send(res, 200, folder(decodeURIComponent(records[1]!)).items());
+      return send(res, 200, folder(idFrom(records[1]!)).items());
     }
     if (method === "POST") {
       const body = await readBody(req);
@@ -355,11 +364,11 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       if (path === "/api/stop") return send(res, 202, (await stopJob(), job));
       if (path === "/api/focus") return send(res, 200, (await focusJob(), job));
       const replay = /^\/api\/recordings\/([^/]+)\/replay$/.exec(path);
-      if (replay) return send(res, 202, (startReplayJob(decodeURIComponent(replay[1]!), body.watch === true), job));
+      if (replay) return send(res, 202, (startReplayJob(idFrom(replay[1]!), body.watch === true), job));
       const identity = /^\/api\/recordings\/([^/]+)\/request$/.exec(path);
-      if (identity) return send(res, 200, setIdentity(decodeURIComponent(identity[1]!), body));
+      if (identity) return send(res, 200, setIdentity(idFrom(identity[1]!), body));
       const del = /^\/api\/recordings\/([^/]+)\/delete$/.exec(path);
-      if (del) return send(res, 200, (deleteRecording(decodeURIComponent(del[1]!)), { deleted: true }));
+      if (del) return send(res, 200, (deleteRecording(idFrom(del[1]!)), { deleted: true }));
     }
     throw new HttpError(404, "Not found.");
   }
