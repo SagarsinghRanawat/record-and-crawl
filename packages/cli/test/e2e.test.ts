@@ -37,7 +37,7 @@ describe("record → compile → replay", () => {
   it("compiles the recording into a valid draft Workflow", async () => {
     const c = capture();
     const code = await main(["compile", join(dir, "recording"), "--country", "GB", "--source-name", "Fixture Exchange", "--out", join(dir, "flow.json")], c.io);
-    expect(c.text()).toContain("Valid draft Workflow written");
+    expect(c.text()).toContain("Valid draft Workflow saved");
     expect(code).toBe(0);
   });
 
