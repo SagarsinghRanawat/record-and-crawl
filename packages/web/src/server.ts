@@ -17,7 +17,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { checkRecording, startTutorial, type TutorialHandle } from "@webcrawler/cli";
+import { checkRecording } from "@webcrawler/cli";
+import { startTutorial, type TutorialHandle } from "@webcrawler/tutorial";
 import { compileDraft } from "@webcrawler/compiler";
 import { parseRequestIdentity, validateFlow, type RequestIdentity } from "@webcrawler/dsl";
 import { compareWithGolden, replayFlow, type RecordValues } from "@webcrawler/executor";
@@ -230,7 +231,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   function startTutorialJob() {
     begin({ kind: "tutorial", title: "Recorder tutorial", phase: "running", message: "Opening the tutorial…" });
     run(async () => {
-      const t: Parameters<typeof startTutorial>[0] = { siteUrl: practice.url, outDir: mkdtempSync(join(tmpdir(), "webcrawler-tutorial-")), headless };
+      const t: Parameters<typeof startTutorial>[0] = { siteUrl: practice.url, outDir: mkdtempSync(join(tmpdir(), "webcrawler-tutorial-")), headless, check: checkRecording };
       if (opts.channel) t.channel = opts.channel;
       tutorial = await startTutorial(t);
       update({ message: "The tutorial is open in a browser window: follow the yellow panel. Close that window to stop." });

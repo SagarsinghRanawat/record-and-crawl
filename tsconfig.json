@@ -20,6 +20,9 @@
       "path": "packages/compiler"
     },
     {
+      "path": "packages/tutorial"
+    },
+    {
       "path": "packages/cli"
     },
     {
