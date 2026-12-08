@@ -9,19 +9,10 @@
   ],
   "references": [
     {
-      "path": "../cli"
-    },
-    {
-      "path": "../compiler"
-    },
-    {
       "path": "../dsl"
     },
     {
       "path": "../recordings"
-    },
-    {
-      "path": "../executor"
     },
     {
       "path": "../recorder"

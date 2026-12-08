@@ -6,8 +6,8 @@
  * time. It listens on 127.0.0.1 only and accepts only JSON POSTs (a page on another site cannot send those without a
  * CORS preflight, which this server never answers). It is a demo, not a service to expose on a network.
  *
- * Recording folders (under `recordingsDir`) are created, read and listed through the recordings package, which knows
- * their layout.
+ * Recording folders (under `recordingsDir`) are created, read, listed, tested and replayed through the recordings
+ * package, which knows their layout and words every Unattended test and Replay the same way as the CLI.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -16,16 +16,18 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startTutorial, type TutorialHandle } from "@webcrawler/tutorial";
 import { parseRequestIdentity, type Flow, type RequestIdentity } from "@webcrawler/dsl";
-import { compareWithGolden, replayFlow } from "@webcrawler/executor";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
 import { startRecording, type RecordingSession } from "@webcrawler/recorder";
 import {
   createRecordingFolder,
+  describeReplay,
   findRecording,
   listRecordings,
   PLACEHOLDER_MARKET,
   RecordingFolderError,
   type RecordingFolder,
+  replayRecording,
+  type ReplayRecordingOptions,
   type ReplayResult,
   runUnattendedTest,
   type UnattendedTestResult,
@@ -40,8 +42,8 @@ export interface WebServerOptions {
   /** Run the recording browser without a window (tests). */
   headless?: boolean;
   channel?: string;
-  /** Records kept by a full replay. Default 500. */
-  maxReplayRecords?: number;
+  /** Items kept by a full Replay. Default 500. */
+  maxReplayItems?: number;
   /** Tests only: keeps the recorder toolbar reachable by automated tests (see RecordOptions.openToolbarForTests). */
   openToolbarForTests?: boolean;
 }
@@ -177,16 +179,19 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
         update({ phase: "failed", message: "Stopped before “Finish recording”. What was recorded so far is kept: delete it below if you do not need it." });
         return;
       }
-      update({ phase: "checking", message: "Checking: the crawler is replaying your recording on its own…" });
+      update({ phase: "checking", message: "Unattended test: the crawler is replaying your Recording on its own…" });
       // Compiles the Workflow once, with this market and source, and keeps it with the result.
       const check = await runUnattendedTest(folder, {
         ...(opts.channel ? { channel: opts.channel } : {}),
-        onProgress: ({ page, items }) => update({ message: `Checking: page ${page} · ${items} records found…` }),
+        onProgress: ({ page, items }) => update({ message: `Unattended test: page ${page} · ${items} Items found…` }),
       });
       update(
         check.ok
-          ? { phase: "done", message: `Recorded. The check found ${check.items.length}${check.capped ? "+" : ""} records on ${check.pages} page(s) and they match what you marked.` }
-          : { phase: "failed", message: `Saved, but the check failed: ${check.error ?? "unknown reason"} Try recording again, or do the tutorial first.` },
+          ? { phase: "done", message: ["Recorded. The Unattended test replayed it on its own:", ...describeReplay(check)].join("\n") }
+          : {
+              phase: "failed",
+              message: ["Saved, but the Unattended test failed:", ...describeReplay(check), "Try recording again, or do the tutorial first."].join("\n"),
+            },
       );
     });
   }
@@ -224,44 +229,18 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     });
     const abort = (replayAbort = new AbortController());
     run(async () => {
-      let pages = 1;
-      let found = 0;
-      let endedWhy = "";
-      const ro: Parameters<typeof replayFlow>[1] = {
+      const ro: ReplayRecordingOptions = {
         // Watch: a visible window (unless the server itself runs headless, as in tests).
         headless: !watch || headless,
         watch,
         signal: abort.signal,
-        maxRecords: opts.maxReplayRecords ?? 500,
-        onEvent: (e) => {
-          if (e.type === "end") endedWhy = e.reason;
-          if (e.type === "page") pages = Math.max(pages, e.page);
-          else if (e.type === "record") found += 1;
-          else return;
-          update({ message: `${watch ? "Watching" : "Replaying"}: page ${pages} · ${found} records…` });
-        },
+        maxItems: opts.maxReplayItems ?? 500,
+        onProgress: ({ page, items }) => update({ message: `${watch ? "Watching" : "Replaying"}: page ${page} · ${items} Items…` }),
       };
       if (opts.channel) ro.channel = opts.channel;
-      const result = await replayFlow(flow, ro).finally(() => (replayAbort = undefined));
-      const bundle = recordingFolder.recording();
-      const golden = compareWithGolden(flow, result.records, bundle.golden, bundle.annotations.list?.pageUrl ?? bundle.finalUrl);
-      recordingFolder.saveItems(result.records);
-      const ended = {
-        "last-page": `Reached the last page (${endedWhy || "no next page"}).`,
-        "max-pages": "Stopped at the page limit; there may be more.",
-        "max-records": `Stopped at the ${opts.maxReplayRecords ?? 500}-record limit; there may be more.`,
-        complete: "Done.",
-        stopped: "Stopped.",
-      }[result.ended];
-      const empty = result.records.length === 0;
-      // With no items there is nothing to compare, so the warning stands in for the golden comparison.
-      const goldenOk = empty || golden.ok;
-      const summary: ReplayResult = { records: result.records.length, pages, ended, warnings: result.warnings, durationMs: result.durationMs, goldenOk, at: new Date().toISOString() };
-      recordingFolder.saveReplay(summary);
-      update({
-        phase: goldenOk ? "done" : "failed",
-        message: `Replay found ${result.records.length} records on ${pages} page(s) in ${(result.durationMs / 1000).toFixed(1)} s${goldenOk ? "." : ", but they do not match the marked values."} ${ended}${result.warnings.map((w) => ` ⚠ ${w}`).join("")}`,
-      });
+      // Keeps the Items and the result in the Recording folder.
+      const summary = await replayRecording(recordingFolder, ro).finally(() => (replayAbort = undefined));
+      update({ phase: summary.ok ? "done" : "failed", message: describeReplay(summary).join("\n") });
     });
   }
 

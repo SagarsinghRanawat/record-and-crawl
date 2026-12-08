@@ -77,7 +77,7 @@
 
   <div class="job" id="job">
     <div id="job-icon"></div>
-    <div class="j-body"><div class="j-title" id="job-title"></div><div id="job-message"></div></div>
+    <div class="j-body"><div class="j-title" id="job-title"></div><div id="job-message" style="white-space:pre-line"></div></div>
     <button class="small" id="focus" hidden>Show recording window</button>
     <button class="small" id="stop" hidden>Stop</button>
   </div>
@@ -198,15 +198,15 @@
   function checkCell(r) {
     if (r.status !== "finished") return '<span class="muted">not finished</span>';
     if (!r.check) return '<span class="muted">not checked</span>';
-    if (r.check.ok) return `<span class="ok">✓ replays</span><div class="hint">${r.check.records}${r.check.capped ? "+" : ""} records, ${r.check.pages} page(s)</div>`;
-    return `<span class="bad">✗ check failed</span><div class="hint">${esc(r.check.error || "")}</div>`;
+    if (r.check.ok) return `<span class="ok">✓ replays</span><div class="hint">${r.check.records}${r.check.capped ? "+" : ""} Items, ${r.check.pages} page(s)</div>`;
+    return `<span class="bad">✗ Unattended test failed</span><div class="hint">${esc(r.check.error || "")}</div>`;
   }
 
   function replayCell(r) {
     if (!r.replay) return '<span class="muted">—</span>';
     const warn = (r.replay.warnings || []).map((w) => `<div class="warn">⚠ ${esc(w)}</div>`).join("");
     const cls = !r.replay.goldenOk ? "bad" : r.replay.records ? "ok" : "warn";
-    return `<span class="${cls}">${r.replay.records ? "" : "⚠ "}${r.replay.records} records</span><div class="hint">${r.replay.pages} page(s) · ${(r.replay.durationMs / 1000).toFixed(1)} s</div>${r.replay.ended ? `<div class="hint">${esc(r.replay.ended)}</div>` : ""}${warn}`;
+    return `<span class="${cls}">${r.replay.records ? "" : "⚠ "}${r.replay.records} Items</span><div class="hint">${r.replay.pages} page(s) · ${(r.replay.durationMs / 1000).toFixed(1)} s</div>${r.replay.ended ? `<div class="hint">${esc(r.replay.ended)}</div>` : ""}${warn}`;
   }
 
   function renderRecordings() {
@@ -235,21 +235,21 @@
         <td style="white-space:nowrap">
           ${r.hasFlow ? `<button class="small primary" data-watch="${esc(r.id)}"${busy() ? " disabled" : ""} title="Replay in a visible browser window, slowed down, highlighting each click and entry">Watch replay</button>
           <button class="small" data-replay="${esc(r.id)}"${busy() ? " disabled" : ""} title="Replay in a hidden browser, as fast as possible">Replay all</button>` : ""}
-          ${r.check || r.replay ? `<button class="small" data-records="${esc(r.id)}">${open === r.id ? "Hide" : "Records"}</button>` : ""}
+          ${r.check || r.replay ? `<button class="small" data-records="${esc(r.id)}">${open === r.id ? "Hide" : "Items"}</button>` : ""}
           <button class="small" data-identity="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""} title="User-Agent and extra headers every run sends">Headers</button>
           <button class="small danger" data-delete="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""}>Delete</button>
         </td></tr>`;
       if (open === r.id) html += `<tr class="records"><td colspan="6">${recordsTable(openRecords)}</td></tr>`;
       return html;
     });
-    $("recordings").innerHTML = `<table><tr><th>Source</th><th>Recorded</th><th>Marked</th><th>Check</th><th>Last replay</th><th></th></tr>${rows.join("")}</table>`;
+    $("recordings").innerHTML = `<table><tr><th>Source</th><th>Recorded</th><th>Marked</th><th>Unattended test</th><th>Last replay</th><th></th></tr>${rows.join("")}</table>`;
   }
 
   function recordsTable(records) {
-    if (!records.length) return '<div class="records-wrap muted">No records.</div>';
+    if (!records.length) return '<div class="records-wrap muted">No Items.</div>';
     const cols = [...new Set(records.flatMap((r) => Object.keys(r)))];
     const shown = records.slice(0, 100);
-    return `<div class="records-wrap"><div class="hint">${records.length} records${records.length > shown.length ? `, first ${shown.length} shown` : ""}</div>
+    return `<div class="records-wrap"><div class="hint">${records.length} Items${records.length > shown.length ? `, first ${shown.length} shown` : ""}</div>
       <table><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>${shown
         .map((r) => `<tr>${cols.map((c) => `<td title="${esc(r[c])}">${esc(r[c])}</td>`).join("")}</tr>`)
         .join("")}</table></div>`;
