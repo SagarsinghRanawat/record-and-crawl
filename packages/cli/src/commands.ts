@@ -114,13 +114,13 @@ async function compile(args: string[], io: Io): Promise<number> {
   }
   const opts: Parameters<typeof compileDraft>[1] = { country: values.country, sourceName: values["source-name"] };
   const workflowId = values["workflow-id"] ?? values["flow-id"];
-  if (workflowId) opts.flowId = workflowId;
+  if (workflowId) opts.workflowId = workflowId;
   const result = compileDraft(openRecordingFolder(dir).recording(), opts);
   const out = resolve(values.out ?? join(dir, "flow.draft.json"));
   mkdirSync(dirname(out), { recursive: true });
-  writeFileSync(out, JSON.stringify(result.flow, null, 2) + "\n");
+  writeFileSync(out, JSON.stringify(result.workflow, null, 2) + "\n");
 
-  const strategies = (result.flow.strategies ?? []) as { id: string; steps: WorkflowStep[] }[];
+  const strategies = (result.workflow.strategies ?? []) as { id: string; steps: WorkflowStep[] }[];
   for (const s of strategies) io.out([`strategy "${s.id}":`, ...outline(s.steps)].join("\n"));
   for (const w of result.warnings) io.out(`warning: ${w}`);
   if (!result.valid) {
@@ -188,7 +188,7 @@ async function replay(args: string[], io: Io): Promise<number> {
       io.err(`Workflow is not valid:\n${formatIssues(parsed.issues)}`);
       return 1;
     }
-    const workflow = parsed.flow;
+    const workflow = parsed.workflow;
     io.out(`Replaying "${workflow.title}" (${workflow.flowId} v${workflow.version})`);
     summary = await replayWorkflow(workflow, values.golden ? { ...opts, comparedWith: openRecordingFolder(values.golden).recording() } : opts);
   }

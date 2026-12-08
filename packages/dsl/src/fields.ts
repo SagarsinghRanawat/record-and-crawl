@@ -37,7 +37,7 @@ export function fieldRules(): FieldRules {
   };
 }
 
-/** The dedupe key a Workflow gets when the person picks none. Custom Workflows tell records apart by all values. */
+/** The dedupe key a Workflow gets when the person picks none. Custom Workflows tell Items apart by all values. */
 export function defaultDedupeKey(schema: FieldSchema, fieldNames: readonly string[]): string | undefined {
   if (schema !== "filings") return undefined;
   return DEFAULT_DEDUPE_KEYS.find((k) => fieldNames.includes(k));

@@ -46,7 +46,7 @@ async function record(schema: FieldSchema): Promise<RecordingSession> {
 
 const compile = async (session: RecordingSession) => {
   const r = compileDraft(await session.current(), { country: "GB", sourceName: "Practice site" });
-  return { issues: r.issues, flow: r.flow as unknown as Workflow };
+  return { issues: r.issues, workflow: r.workflow as unknown as Workflow };
 };
 
 describe("custom keys", () => {
@@ -67,7 +67,7 @@ describe("custom keys", () => {
       await expect.poll(async () => (await session.current()).annotations.fields.map((f) => f.field)).toEqual(["headline"]);
       const r = await compile(session);
       expect(r.issues).toEqual([]);
-      expect(r.flow.target.fields.map((f) => f.name)).toEqual(["headline"]);
+      expect(r.workflow.target.fields.map((f) => f.name)).toEqual(["headline"]);
     } finally {
       await session.stop();
     }
@@ -130,7 +130,7 @@ describe("the filings preset", () => {
       await page.locator("#field-name").selectOption("document_url");
       await page.locator("#save-field").click();
       await expect.poll(async () => (await session.current()).annotations.dedupeKey).toBe("document_url");
-      expect((await compile(session)).flow.target.dedupeKey).toBe("document_url");
+      expect((await compile(session)).workflow.target.dedupeKey).toBe("document_url");
 
       await page.locator("#doc").click();
       await page.locator("#field-name").selectOption("filing_id");
@@ -139,7 +139,7 @@ describe("the filings preset", () => {
       await expect.poll(async () => (await session.current()).annotations.dedupeKey).toBe("filing_id");
       const r = await compile(session);
       expect(r.issues).toEqual([]);
-      expect(r.flow.target.dedupeKey).toBe("filing_id");
+      expect(r.workflow.target.dedupeKey).toBe("filing_id");
     } finally {
       await session.stop();
     }

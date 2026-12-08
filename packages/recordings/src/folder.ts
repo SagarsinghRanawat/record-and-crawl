@@ -158,7 +158,7 @@ const fromSchema =
 
 const workflowFormat: Format<Workflow> = (value) => {
   const result = validateWorkflow(value);
-  return result.ok ? { ok: true, value: result.flow } : { ok: false, problem: formatIssues(result.issues.slice(0, 3)).replace(/\n/g, "; ") };
+  return result.ok ? { ok: true, value: result.workflow } : { ok: false, problem: formatIssues(result.issues.slice(0, 3)).replace(/\n/g, "; ") };
 };
 
 const FILES = {

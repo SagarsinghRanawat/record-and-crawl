@@ -46,7 +46,7 @@ it("records the hover that opened a menu, just before the click in it", async ()
   expect(recording.actions[1]!.step).toMatchObject({ fingerprint: { tag: "button" } });
 
   // The draft Workflow waits for the menu button, hovers it, then waits for the link and clicks it.
-  const steps = (compileDraft(recording, { country: "ZZ", sourceName: "t" }).flow.strategies as { steps: { type: string }[] }[])[0]!.steps;
+  const steps = (compileDraft(recording, { country: "ZZ", sourceName: "t" }).workflow.strategies as { steps: { type: string }[] }[])[0]!.steps;
   expect(steps.map((s) => s.type).slice(1, 6)).toEqual(["navigate", "waitForElement", "hover", "waitForElement", "click"]);
 
   // Replaying those steps gets through the menu (without the hover the link stays hidden and the wait times out).
@@ -63,9 +63,9 @@ it("records the hover that opened a menu, just before the click in it", async ()
   if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
   const browser = await launchBrowser();
   try {
-    const { records: items } = await replayWorkflow(parsed.flow, { browser });
+    const { items } = await replayWorkflow(parsed.workflow, { browser });
     expect(items).toEqual([{ heading: "Notices" }]);
-    const noHover = { ...parsed.flow, strategies: [{ ...parsed.flow.strategies[0]!, steps: parsed.flow.strategies[0]!.steps.filter((s) => s.type !== "hover") }] };
+    const noHover = { ...parsed.workflow, strategies: [{ ...parsed.workflow.strategies[0]!, steps: parsed.workflow.strategies[0]!.steps.filter((s) => s.type !== "hover") }] };
     await expect(replayWorkflow(noHover, { browser })).rejects.toThrow(/wait-/);
   } finally {
     await browser.close();

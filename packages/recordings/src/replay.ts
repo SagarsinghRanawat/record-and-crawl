@@ -145,9 +145,9 @@ function compile(folder: RecordingFolder, recording: Recording): Compiled {
   const sourceName = metadata?.source ?? new URL(recording.startUrl).hostname.replace(/^www\./, "");
   const draft = compileDraft(recording, { country, sourceName });
   if (!draft.valid) return { ok: false, error: `The Workflow is not valid:\n${formatIssues(draft.issues)}`, warnings: draft.warnings };
-  const parsed = validateWorkflow(draft.flow);
+  const parsed = validateWorkflow(draft.workflow);
   if (!parsed.ok) return { ok: false, error: `The Workflow is not valid:\n${formatIssues(parsed.issues)}`, warnings: draft.warnings };
-  return { ok: true, workflow: parsed.flow, warnings: draft.warnings };
+  return { ok: true, workflow: parsed.workflow, warnings: draft.warnings };
 }
 
 function failed(error: string, warnings: string[] = []): ReplaySummary {
@@ -165,12 +165,12 @@ async function run(workflow: Workflow, recording: Recording | undefined, opts: R
       opts.onEvent?.(e);
       if (e.type === "end") lastPageWhy = e.reason;
       if (e.type === "page") pages = Math.max(pages, e.page);
-      else if (e.type === "record") found += 1;
+      else if (e.type === "item") found += 1;
       else return;
       opts.onProgress?.({ page: pages, items: found });
     },
   };
-  if (opts.maxItems !== undefined) replayOpts.maxRecords = opts.maxItems;
+  if (opts.maxItems !== undefined) replayOpts.maxItems = opts.maxItems;
   if (opts.browser) replayOpts.browser = opts.browser;
   if (opts.channel) replayOpts.channel = opts.channel;
   if (opts.watch) replayOpts.watch = true;
@@ -185,24 +185,24 @@ async function run(workflow: Workflow, recording: Recording | undefined, opts: R
   const ended = {
     "last-page": `Reached the last page (${lastPageWhy || "no next page"}).`,
     "max-pages": "Stopped at the page limit; there may be more.",
-    "max-records": `Stopped at the ${opts.maxItems}-Item limit; there may be more.`,
+    "max-items": `Stopped at the ${opts.maxItems}-Item limit; there may be more.`,
     complete: "Done.",
     stopped: "Stopped.",
   }[result.ended];
   const summary: ReplaySummary = {
     ok: true,
-    items: result.records,
+    items: result.items,
     pages,
     durationMs: result.durationMs,
     end: result.ended,
     ended,
-    capped: result.ended === "max-records" || result.ended === "max-pages",
+    capped: result.ended === "max-items" || result.ended === "max-pages",
     warnings: result.warnings,
     workflow,
   };
   // With no Items there is nothing to compare: the "No items extracted" warning stands in for the comparison.
-  if (recording && result.records.length) {
-    summary.comparison = compareWithGolden(workflow, result.records, recording.golden, recording.annotations.list?.pageUrl ?? recording.finalUrl);
+  if (recording && result.items.length) {
+    summary.comparison = compareWithGolden(workflow, result.items, recording.golden, recording.annotations.list?.pageUrl ?? recording.finalUrl);
     if (!summary.comparison.ok) {
       summary.ok = false;
       summary.error = "The Items found do not match the values you marked.";

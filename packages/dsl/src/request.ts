@@ -1,6 +1,6 @@
 /**
  * Reading a request identity typed by a person: a User-Agent line and "Name: value" header lines.
- * Checks the same rules as the flow validator, so a form can say what is wrong before anything is recorded.
+ * Checks the same rules as the Workflow validator, so a form can say what is wrong before anything is recorded.
  */
 import { FORBIDDEN_REQUEST_HEADERS } from "./constants.js";
 import { HeaderName, RequestIdentity } from "./schema.js";
