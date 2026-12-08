@@ -39,5 +39,7 @@ if (!values["no-open"]) {
 const shutdown = () => {
   void server.close().finally(() => process.exit(0));
 };
+// A failure in one job must not take the whole local server down: log it and keep serving.
+process.on("unhandledRejection", (e) => console.error("Unexpected error (the server keeps running):", e));
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);

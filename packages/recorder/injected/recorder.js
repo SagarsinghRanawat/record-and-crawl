@@ -252,6 +252,11 @@
   let mode = "record";
   const send = (name, payload) => (window[name] ? window[name](payload) : Promise.resolve());
 
+  function clickOffset(client, start, size) {
+    const v = Number.isFinite(client) ? client - start : size / 2;
+    return Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0;
+  }
+
   function reportAction(step, el) {
     send("__wcAction", { step, url: location.href, label: visibleText(el).slice(0, MAX_TEXT), dom: trimmedDom() });
   }
@@ -276,8 +281,9 @@
           type: "click",
           selectors: selectorsFor(target),
           fingerprint: fingerprint(target),
-          offsetX: Math.max(0, Math.round(e.clientX - r.left)),
-          offsetY: Math.max(0, Math.round(e.clientY - r.top)),
+          // A click a page script dispatches (new Event("click")) has no position: use the element's centre.
+          offsetX: clickOffset(e.clientX, r.left, r.width),
+          offsetY: clickOffset(e.clientY, r.top, r.height),
           interactive: !!clickable || getComputedStyle(el).cursor === "pointer",
         },
         target,

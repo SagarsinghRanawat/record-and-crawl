@@ -11,7 +11,7 @@ import type { FieldSchema, RequestIdentity } from "@webcrawler/dsl";
 import { identityContextOptions, launchBrowser } from "@webcrawler/executor";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { bringWindowToFront } from "./window.js";
-import { Bundle, BUNDLE_FORMAT, type Annotations, type FieldAnnotation, type RecordedAction, type RecordedStep } from "./bundle.js";
+import { Bundle, BUNDLE_FORMAT, RecordedStep as RecordedStepSchema, type Annotations, type FieldAnnotation, type RecordedAction, type RecordedStep } from "./bundle.js";
 
 export interface RecordOptions {
   url: string;
@@ -178,7 +178,12 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     const extra: { label?: string; dom?: string } = {};
     if (payload.label) extra.label = payload.label;
     if (payload.dom !== undefined) extra.dom = payload.dom;
-    const action = addAction(payload.step, payload.url, extra, page);
+    // The page can tamper with what the overlay reports: one bad number must not lose the whole recording.
+    const raw = { ...(payload.step as object) } as Record<string, unknown>;
+    for (const k of ["offsetX", "offsetY"]) if (k in raw && !Number.isFinite(raw[k])) raw[k] = 0;
+    const step = RecordedStepSchema.safeParse(raw);
+    if (!step.success) return; // not something the overlay sends: ignore it
+    const action = addAction(step.data, String(payload.url), extra, page);
     coach?.onAction?.(action);
   });
   await context.exposeBinding("__wcMark", async (_src, raw: { kind: MarkEvent["kind"]; value: unknown; explicit?: boolean; meta?: { sameItem?: boolean } }) => {
@@ -211,12 +216,12 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
       const refusal = await coach.onFinish(await current());
       return refusal ? { rejected: refusal } : { kept: true };
     }
-    void finalize("finished");
+    finalize("finished").catch(() => undefined); // a failure reaches `finished`
     return { saved: true };
   });
   // "Stop recording" in the toolbar: keep what was captured (status aborted) and close the browser.
   await context.exposeBinding("__wcStop", () => {
-    void finalize("aborted");
+    finalize("aborted").catch(() => undefined);
   });
   await context.exposeBinding("__wcCoach", (_src, payload: { button: string }) => {
     coach?.onButton?.(payload.button);
@@ -237,7 +242,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     addAction({ type: "navigate", url }, url, {}, page);
   });
   page.on("close", () => {
-    if (!done) void finalize("aborted");
+    if (!done) finalize("aborted").catch(() => undefined);
   });
 
   function buildBundle(status: "finished" | "aborted", finalUrl: string, title: string, files: Bundle["files"]): Bundle {
