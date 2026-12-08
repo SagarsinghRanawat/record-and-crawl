@@ -63,6 +63,18 @@ npm run wc -- replay recordings/fixture/flow.draft.json --golden recordings/fixt
 values you marked come out again (`--skip-check` turns this off). Add `--headed` to `replay` to watch it run. Each recording folder holds `bundle.json`, per-step DOM snapshots and
 screenshots, `network.har` and a Playwright `trace.zip` (`npx playwright show-trace recordings/fixture/trace.zip`).
 
+### Sites that refuse hidden browsers
+
+Some sites answer `403` to a hidden (headless) browser. Use **Watch replay** (or `--headed`) for those. Replays send
+the browser's own User-Agent by default.
+
+For a few sites, setting a browser-like User-Agent on that one Workflow can get a hidden Replay through. Do it under
+*Headers* in the web app or with `record --user-agent "..."`, for example
+`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/<version>.0.0.0 Safari/537.36`.
+
+> **Risk:** sites that detect this may block your IP address, and some forbid it. sec.gov, for one, asks automated
+> clients to declare a company name and contact email in the User-Agent instead. Check a site's terms before you use it.
+
 ## Packages
 
 | Package | Role |
