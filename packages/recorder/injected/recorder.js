@@ -545,7 +545,12 @@
         .form label.check input { width: auto; margin: 0; }
         .form .hint { color: #9ca3af; font-weight: 400; font-size: 12px; }
         .form .f-msg { display: none; margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: #fee2e2; color: #7f1d1d; white-space: pre-line; }
-        .title { font-weight: 600; }
+        .title { font-weight: 600; display: flex; align-items: center; gap: 6px; cursor: move; user-select: none; touch-action: none; }
+        .title .grip { color: #6b7280; letter-spacing: -2px; }
+        .title .tb { margin-left: auto; display: flex; gap: 4px; }
+        .title .tb button { padding: 1px 7px; font-size: 12px; cursor: pointer; }
+        .panel.min { width: auto; }
+        .panel.min > :not(.title) { display: none !important; }
         .coach { display: none; position: fixed; pointer-events: auto; background: #fffbeb; color: #1f2937; border: 2px solid #f59e0b;
                  border-radius: 10px; padding: 10px 12px; width: 340px; box-shadow: 0 8px 24px rgba(0,0,0,.25); max-height: 60vh; overflow: auto; }
         .arrow { display: none; position: fixed; pointer-events: none; width: 16px; height: 16px; background: #fffbeb;
@@ -574,7 +579,8 @@
       </style>
       <div id="outlines"></div>
       <div class="panel" part="panel">
-        <div class="title">● Recording</div>
+        <div class="title" id="drag" title="Drag to move the toolbar"><span class="grip">⋮⋮</span>● Recording
+          <span class="tb"><button id="corner" title="Move to the next corner">⇆</button><button id="collapse" title="Hide the buttons">–</button></span></div>
         <div class="row">
           <button data-mode="record" class="active">Record</button>
           <button data-mode="list">Mark list items</button>
@@ -654,6 +660,7 @@
       b.textContent = "Stopping…";
       send("__wcStop", {});
     });
+    setupPanelMoving(root);
     root.getElementById("coach-buttons").addEventListener("click", (e) => {
       const b = e.target.closest && e.target.closest("[data-coach]");
       if (b) send("__wcCoach", { button: b.dataset.coach });
@@ -839,6 +846,82 @@
       }
     });
     return { el, inToolbar: false, avoid: others.filter(Boolean) };
+  }
+
+  // ── Moving the toolbar off whatever it covers ────────────────────────────
+  // Drag it by the title, send it to the next corner, or collapse it to the title. Kept per site for this tab.
+  const PANEL_KEY = "__wcPanel";
+  function loadPanel() {
+    try { return JSON.parse(sessionStorage.getItem(PANEL_KEY) || "null") || {}; } catch { return {}; }
+  }
+  function savePanel(v) {
+    try { sessionStorage.setItem(PANEL_KEY, JSON.stringify(v)); } catch { /* storage blocked */ }
+  }
+  function placePanel(panel, x, y) {
+    const r = panel.getBoundingClientRect();
+    const left = Math.min(Math.max(0, x), Math.max(0, innerWidth - r.width));
+    const top = Math.min(Math.max(0, y), Math.max(0, innerHeight - Math.min(r.height, 40)));
+    Object.assign(panel.style, { left: `${left}px`, top: `${top}px`, right: "auto", bottom: "auto" });
+    return { x: left, y: top };
+  }
+  function setupPanelMoving(root) {
+    const panel = root.querySelector(".panel");
+    const saved = loadPanel();
+    const collapse = root.getElementById("collapse");
+    const setMin = (min) => {
+      panel.classList.toggle("min", min);
+      collapse.textContent = min ? "+" : "–";
+      collapse.title = min ? "Show the buttons" : "Hide the buttons";
+    };
+    setMin(!!saved.min);
+    if (typeof saved.x === "number") placePanel(panel, saved.x, saved.y);
+    const store = (pos) => savePanel({ ...loadPanel(), ...pos });
+
+    collapse.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const min = !panel.classList.contains("min");
+      setMin(min);
+      store({ min });
+      scheduleLayout();
+    });
+    let corner = 0;
+    root.getElementById("corner").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const r = panel.getBoundingClientRect();
+      corner = (corner + 1) % 4; // bottom-left, top-left, top-right, bottom-right
+      const corners = [[16, innerHeight - r.height - 16], [16, 16], [innerWidth - r.width - 16, 16], [innerWidth - r.width - 16, innerHeight - r.height - 16]];
+      store(placePanel(panel, corners[corner][0], corners[corner][1]));
+      scheduleLayout();
+    });
+
+    const drag = root.getElementById("drag");
+    let start = null;
+    drag.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || (e.target.closest && e.target.closest("button"))) return;
+      const r = panel.getBoundingClientRect();
+      start = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+      drag.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    drag.addEventListener("pointermove", (e) => {
+      if (!start) return;
+      placePanel(panel, e.clientX - start.dx, e.clientY - start.dy);
+      scheduleLayout();
+    });
+    const end = (e) => {
+      if (!start) return;
+      start = null;
+      drag.releasePointerCapture(e.pointerId);
+      const r = panel.getBoundingClientRect();
+      store({ x: r.left, y: r.top });
+    };
+    drag.addEventListener("pointerup", end);
+    drag.addEventListener("pointercancel", end);
+    // Keep it on screen when the window shrinks.
+    window.addEventListener("resize", () => {
+      const p = loadPanel();
+      if (typeof p.x === "number") placePanel(panel, p.x, p.y);
+    });
   }
 
   function layout() {
