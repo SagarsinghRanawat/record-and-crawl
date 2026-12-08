@@ -6,3 +6,4 @@ export * from "./patch.js";
 export * from "./recorder.js";
 export * from "./request.js";
 export * from "./settings.js";
+export * from "./glossary-names.js";
