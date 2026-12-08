@@ -16,25 +16,28 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-// Seen on sgx.com: page scripts dispatch plain click events (no mouse position), which used to give NaN offsets,
-// fail the bundle and crash the local server.
-it("keeps the recording when a page dispatches a click without a position", async () => {
+// Seen on sgx.com: page scripts fire their own clicks (a second click on the menu link, with no position) and
+// change events (dropdowns set on load). Those are not the person's actions: replaying them fails.
+it("records only what the person did, not events the page fires itself", async () => {
   const session = await startRecording({ url: `${site.url}/markets`, outDir: dir, headless: true });
-  await session.page.evaluate(() => {
-    document.querySelector("h1")!.dispatchEvent(new Event("click", { bubbles: true }));
-    // A page tampering with the overlay's channel directly.
+  const { page } = session;
+  await page.getByTestId("filings-tile").waitFor();
+  await page.evaluate(() => {
+    document.querySelector("h1")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    input.value = "set by script";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    // A page tampering with the overlay's channel directly: a malformed step is dropped, not fatal.
     (window as unknown as { __wcAction: (p: unknown) => void }).__wcAction({
       step: { type: "click", selectors: [["h1"]], offsetX: Number.NaN, offsetY: "x" },
       url: location.href,
     });
   });
-  await new Promise((r) => setTimeout(r, 300));
+  await page.getByTestId("filings-tile").click(); // a real click
+  await page.waitForURL(/\/filings/);
   const { bundle } = await session.stop();
-  const clicks = bundle.actions.filter((a) => a.step.type === "click");
-  // The synthetic click is kept (offset: the element centre); the tampered step has no fingerprint, so it is dropped.
-  expect(clicks).toHaveLength(1);
-  for (const c of clicks) {
-    const s = c.step as { offsetX: number; offsetY: number };
-    expect(Number.isFinite(s.offsetX) && Number.isFinite(s.offsetY)).toBe(true);
-  }
+  expect(bundle.actions.map((a) => a.step.type)).toEqual(["navigate", "click"]);
+  expect(bundle.actions[1]!.label).toBe("Company filings");
 });

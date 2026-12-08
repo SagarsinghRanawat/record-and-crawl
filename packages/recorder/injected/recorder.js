@@ -354,6 +354,9 @@
   document.addEventListener(
     "click",
     (e) => {
+      // Only what the person did: page scripts also fire clicks and changes (e.g. sgx.com clicks a menu link again,
+      // and sets its dropdowns as it loads), and replaying those fails.
+      if (!e.isTrusted) return;
       const el = eventTarget(e);
       if (!el) return;
       if (mode !== "record") {
@@ -398,6 +401,7 @@
   document.addEventListener(
     "change",
     (e) => {
+      if (!e.isTrusted) return;
       const el = eventTarget(e);
       if (!el || mode !== "record" || !("value" in el)) return;
       if (el.type === "checkbox" || el.type === "radio") return; // captured as clicks
@@ -408,6 +412,7 @@
   document.addEventListener(
     "keydown",
     (e) => {
+      if (!e.isTrusted) return;
       const el = eventTarget(e);
       if (!el || mode !== "record" || e.key !== "Enter") return;
       if (!el.matches("input, textarea, [contenteditable]")) return;
