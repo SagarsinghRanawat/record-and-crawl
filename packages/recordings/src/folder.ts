@@ -103,8 +103,9 @@ export interface RecordingFolder {
   /** Saves a Workflow that passes validation, and returns it as saved. */
   saveWorkflow(workflow: unknown): Workflow;
   /**
-   * The Request identity every Replay sends: the Workflow's copy. A folder without a Workflow gives the Recording's
-   * copy, which the next compile puts in the Workflow.
+   * The Request identity every Replay sends. The rule: when the folder has a Workflow, its copy is the answer (even if
+   * it has none, and whatever the Recording's copy says); only when the folder has no Workflow at all does the
+   * Recording's copy answer, because the next compile puts that copy in the Workflow. A corrupt Workflow file throws.
    */
   requestIdentity(): RequestIdentity | undefined;
   /**
