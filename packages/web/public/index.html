@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Webcrawler · local demo</title>
+<style>
+  :root {
+    --ink: #111827; --muted: #6b7280; --line: #e5e7eb; --bg: #f6f7f9; --card: #fff;
+    --blue: #2563eb; --green: #16a34a; --amber: #f59e0b; --red: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  main { max-width: 1100px; margin: 0 auto; padding: 28px 24px 60px; }
+  header h1 { margin: 0; font-size: 26px; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  h2 { font-size: 17px; margin: 0 0 12px; }
+  .grid { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; margin-top: 22px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  label { display: block; font-weight: 600; font-size: 13px; margin: 12px 0 4px; }
+  label small { font-weight: 400; color: var(--muted); }
+  input { width: 100%; padding: 9px 11px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; }
+  input:focus { outline: 2px solid #bfdbfe; border-color: var(--blue); }
+  .row2 { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 8px; padding: 9px 16px; cursor: pointer; background: #e5e7eb; color: var(--ink); }
+  button.primary { background: var(--blue); color: #fff; }
+  button.go { background: var(--green); color: #fff; }
+  button.small { padding: 5px 10px; font-size: 13px; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .link { background: none; padding: 0; color: var(--blue); font-weight: 500; text-decoration: underline; }
+  .actions { display: flex; gap: 10px; align-items: center; margin-top: 16px; flex-wrap: wrap; }
+  .hint { color: var(--muted); font-size: 13px; }
+  .error { color: var(--red); font-size: 14px; margin-top: 10px; min-height: 1em; }
+  ol.how { margin: 0; padding-left: 20px; }
+  ol.how li { margin: 6px 0; }
+  .job { display: none; margin-top: 20px; border-radius: 12px; padding: 14px 18px; border: 1px solid; align-items: center; gap: 14px; }
+  .job.show { display: flex; }
+  .job.running, .job.checking, .job.replaying { background: #eff6ff; border-color: #bfdbfe; }
+  .job.done { background: #f0fdf4; border-color: #bbf7d0; }
+  .job.failed { background: #fef2f2; border-color: #fecaca; }
+  .job .j-body { flex: 1; }
+  .job .j-title { font-weight: 700; }
+  .spin { width: 18px; height: 18px; flex: none; border: 3px solid var(--blue); border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
+  .icon { width: 22px; height: 22px; flex: none; border-radius: 50%; color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+  .icon.ok { background: var(--green); } .icon.bad { background: var(--red); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  section.recs { margin-top: 28px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 14px; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+  td .url { color: var(--muted); font-size: 12px; word-break: break-all; }
+  .chip { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: #e0e7ff; color: #3730a3; margin-right: 6px; }
+  .ok { color: var(--green); } .bad { color: var(--red); } .muted { color: var(--muted); }
+  tr.records td { background: #fafafa; padding: 0; }
+  .records-wrap { max-height: 360px; overflow: auto; padding: 8px 12px 12px; }
+  .records-wrap table td, .records-wrap table th { font-size: 12px; padding: 5px 6px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .empty { color: var(--muted); padding: 20px 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Webcrawler</h1>
+    <p>Record a website once, then let the crawler repeat it. Everything runs on this computer.</p>
+  </header>
+
+  <div class="job" id="job">
+    <div id="job-icon"></div>
+    <div class="j-body"><div class="j-title" id="job-title"></div><div id="job-message"></div></div>
+    <button class="small" id="stop" hidden>Stop</button>
+  </div>
+
+  <div class="grid">
+    <form class="card" id="record-form" autocomplete="off">
+      <h2>Record a website</h2>
+      <label for="url">Start page <small>where the crawler begins, e.g. a company's filing history</small></label>
+      <input id="url" name="url" type="url" placeholder="https://…" required>
+      <div class="hint">No site in mind? <button type="button" class="link" id="use-practice">Use the practice site</button> (it runs on this computer).</div>
+      <div class="row2">
+        <div>
+          <label for="country">Market <small>country code</small></label>
+          <input id="country" name="country" maxlength="2" placeholder="GB" required>
+        </div>
+        <div>
+          <label for="source">Source name</label>
+          <input id="source" name="source" maxlength="60" placeholder="Companies House" required>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="primary" id="start" type="submit">Start recording</button>
+        <span class="hint">A browser window opens next to this page.</span>
+      </div>
+      <div class="error" id="form-error"></div>
+    </form>
+
+    <div class="card">
+      <h2>How recording works</h2>
+      <ol class="how">
+        <li>Click through the site to the list you want, like a normal visitor.</li>
+        <li>In the toolbar (bottom-right of that window), mark two list entries, then each value you want, then the “Next” control.</li>
+        <li>Press <b>Finish recording</b>. The crawler replays it on its own and shows what it found below.</li>
+      </ol>
+      <div class="actions">
+        <button class="go" id="tutorial" type="button">Start the tutorial</button>
+        <span class="hint">New to this? 3 short lessons, about 10 minutes.</span>
+      </div>
+    </div>
+  </div>
+
+  <section class="card recs">
+    <h2>Recordings</h2>
+    <div id="recordings"></div>
+  </section>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  let state = { job: null, recordings: [], practiceUrl: "" };
+  let open = null; // recording id whose records are shown
+  let openRecords = [];
+  let lastListKey = "";
+
+  async function api(path, body) {
+    const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || `Request failed (${r.status})`);
+    return data;
+  }
+
+  const busy = () => !!state.job && ["running", "checking", "replaying"].includes(state.job.phase);
+
+  function renderJob() {
+    const j = state.job;
+    const box = $("job");
+    if (!j) { box.className = "job"; return; }
+    box.className = `job show ${j.phase}`;
+    $("job-icon").outerHTML = busy() ? '<div class="spin" id="job-icon"></div>'
+      : `<div class="icon ${j.phase === "done" ? "ok" : "bad"}" id="job-icon">${j.phase === "done" ? "✓" : "!"}</div>`;
+    $("job-title").textContent = j.title;
+    $("job-message").textContent = j.message;
+    $("stop").hidden = !(j.phase === "running" && (j.kind === "record" || j.kind === "tutorial"));
+    for (const b of document.querySelectorAll("#start, #tutorial, [data-replay]")) b.disabled = busy();
+  }
+
+  function when(iso) {
+    const d = new Date(iso);
+    return isNaN(d) ? "" : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  }
+
+  function checkCell(r) {
+    if (r.status !== "finished") return '<span class="muted">not finished</span>';
+    if (!r.check) return '<span class="muted">not checked</span>';
+    if (r.check.ok) return `<span class="ok">✓ replays</span><div class="hint">${r.check.records}${r.check.capped ? "+" : ""} records, ${r.check.pages} page(s)</div>`;
+    return `<span class="bad">✗ check failed</span><div class="hint">${esc(r.check.error || "")}</div>`;
+  }
+
+  function replayCell(r) {
+    if (!r.replay) return '<span class="muted">—</span>';
+    return `<span class="${r.replay.goldenOk ? "ok" : "bad"}">${r.replay.records} records</span><div class="hint">${r.replay.pages} page(s) · ${(r.replay.durationMs / 1000).toFixed(1)} s</div>`;
+  }
+
+  function renderRecordings() {
+    const key = JSON.stringify([state.recordings, open, openRecords.length, busy()]);
+    if (key === lastListKey) return;
+    lastListKey = key;
+    const list = state.recordings;
+    if (!list.length) {
+      $("recordings").innerHTML = '<div class="empty">No recordings yet. Start one above, or try the tutorial first.</div>';
+      return;
+    }
+    const rows = list.map((r) => {
+      const marks = [
+        r.listCount ? `list of ${r.listCount}` : "no list",
+        `${r.fields.length} field${r.fields.length === 1 ? "" : "s"}`,
+        r.nextPage ? "next page" : "one page",
+      ].join(" · ");
+      const name = r.source ? `${r.country ? `<span class="chip">${esc(r.country)}</span>` : ""}${esc(r.source)}` : esc(r.id);
+      let html = `<tr>
+        <td><b>${name}</b><div class="url">${esc(r.url)}</div></td>
+        <td>${esc(when(r.createdAt))}</td>
+        <td>${esc(marks)}<div class="hint">${esc(r.fields.join(", "))}</div></td>
+        <td>${checkCell(r)}</td>
+        <td>${replayCell(r)}</td>
+        <td style="white-space:nowrap">
+          ${r.hasFlow ? `<button class="small" data-replay="${esc(r.id)}"${busy() ? " disabled" : ""}>Replay all</button>` : ""}
+          ${r.check || r.replay ? `<button class="small" data-records="${esc(r.id)}">${open === r.id ? "Hide" : "Records"}</button>` : ""}
+        </td></tr>`;
+      if (open === r.id) html += `<tr class="records"><td colspan="6">${recordsTable(openRecords)}</td></tr>`;
+      return html;
+    });
+    $("recordings").innerHTML = `<table><tr><th>Source</th><th>Recorded</th><th>Marked</th><th>Check</th><th>Last replay</th><th></th></tr>${rows.join("")}</table>`;
+  }
+
+  function recordsTable(records) {
+    if (!records.length) return '<div class="records-wrap muted">No records.</div>';
+    const cols = [...new Set(records.flatMap((r) => Object.keys(r)))];
+    const shown = records.slice(0, 100);
+    return `<div class="records-wrap"><div class="hint">${records.length} records${records.length > shown.length ? `, first ${shown.length} shown` : ""}</div>
+      <table><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>${shown
+        .map((r) => `<tr>${cols.map((c) => `<td title="${esc(r[c])}">${esc(r[c])}</td>`).join("")}</tr>`)
+        .join("")}</table></div>`;
+  }
+
+  async function refresh() {
+    try {
+      const prev = state.job;
+      state = await api("/api/state");
+      // A job on the open recording just finished: reload its records.
+      if (open && prev && state.job && prev.phase !== state.job.phase && state.job.id === open) await loadRecords(open);
+    } catch { /* server restarting */ }
+    renderJob();
+    renderRecordings();
+  }
+
+  async function loadRecords(id) {
+    openRecords = await api(`/api/recordings/${encodeURIComponent(id)}/records`).catch(() => []);
+  }
+
+  $("record-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("form-error").textContent = "";
+    try {
+      state.job = await api("/api/record", { url: $("url").value, country: $("country").value, source: $("source").value });
+      renderJob();
+    } catch (err) {
+      $("form-error").textContent = err.message;
+    }
+  });
+  $("use-practice").addEventListener("click", () => {
+    $("url").value = state.practiceUrl;
+    if (!$("country").value) $("country").value = "ZZ";
+    if (!$("source").value) $("source").value = "Practice site";
+  });
+  $("tutorial").addEventListener("click", async () => {
+    try { state.job = await api("/api/tutorial", {}); renderJob(); } catch (err) { alert(err.message); }
+  });
+  $("stop").addEventListener("click", () => api("/api/stop", {}).catch((err) => alert(err.message)));
+  $("recordings").addEventListener("click", async (e) => {
+    const replay = e.target.closest("[data-replay]");
+    const records = e.target.closest("[data-records]");
+    if (replay) {
+      try { state.job = await api(`/api/recordings/${encodeURIComponent(replay.dataset.replay)}/replay`, {}); renderJob(); } catch (err) { alert(err.message); }
+    } else if (records) {
+      const id = records.dataset.records;
+      if (open === id) { open = null; openRecords = []; } else { open = id; await loadRecords(id); }
+      renderRecordings();
+    }
+  });
+
+  refresh();
+  setInterval(refresh, 1000);
+</script>
+</body>
+</html>

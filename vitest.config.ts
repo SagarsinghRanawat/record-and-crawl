@@ -12,6 +12,7 @@ export default defineConfig({
       "@webcrawler/recorder": src("packages/recorder"),
       "@webcrawler/compiler": src("packages/compiler"),
       "@webcrawler/fixture-site": src("fixtures/site"),
+      "@webcrawler/cli": src("packages/cli"),
     },
   },
   test: {

@@ -4,6 +4,26 @@ Record a website once, then crawl it deterministically: the LLM is only used to 
 site changes. Design: [docs/design.md](docs/design.md) · Plan and status: [docs/implementation-plan.md](docs/implementation-plan.md) ·
 Flow format: [ADR 0001](docs/adr/0001-flow-format.md).
 
+## Quick start
+
+Requires Node 22+ and Chrome or Edge (or run `npx playwright install chromium` once).
+
+```sh
+npm install
+npm start
+```
+
+`npm start` opens <http://127.0.0.1:4310/> in your browser. From there:
+
+1. **Start the tutorial** to learn recording on a practice site that runs on this computer (about 10 minutes).
+2. **Record a website**: enter its start page, a market (country code) and a source name, then press *Start recording*.
+   A browser window opens: click through to the list, mark it with the toolbar and press *Finish recording*.
+   No site in mind? *Use the practice site* fills the form in for you.
+3. The crawler replays your recording on its own and lists it under **Recordings**: whether it replays, the records it
+   found, and a *Replay all* button for a full run. Files are saved in `recordings/<market>-<source>-<time>/`.
+
+The server is a local demo: it listens on 127.0.0.1 only and runs one recording at a time.
+
 ## Setup
 
 Requires Node 22+ and a Chromium-based browser (Chrome or Edge is used if Playwright's bundled Chromium isn't installed).
@@ -50,4 +70,5 @@ screenshots, `network.har` and a Playwright `trace.zip` (`npx playwright show-tr
 | `packages/compiler` | Recording → draft flow (rule-based; LLM steps in Phase 7) |
 | `packages/executor` | Replay (grows into the full executor in Phase 4), golden-value check |
 | `packages/cli` | `record`, `compile`, `replay`, `tutorial` (guided lessons + answer keys in `src/tutorial`) |
+| `packages/web` | Local demo web server (`npm start`): home page to start a recording or the tutorial, recordings list, replay |
 | `fixtures/site` | Local test site copying the filings pattern (tile → paginated list → PDFs, plus a JSON API), a registry-style table and a one-page notices list |
