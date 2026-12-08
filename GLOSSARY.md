@@ -12,6 +12,10 @@ _Avoid_: script, flow, user journey
 One capture of a person showing a **Workflow** once in the browser, from which the **Workflow** is made.
 _Avoid_: bundle, session
 
+**Recording folder**:
+The folder on disk that holds one **Recording**, the **Workflow** made from it, and the results of its **Replays**.
+_Avoid_: bundle dir, recording dir, output folder
+
 **Replay**:
 One execution of a **Workflow** without the person, by hand or on a schedule, that produces **Items**.
 _Avoid_: run, execution
