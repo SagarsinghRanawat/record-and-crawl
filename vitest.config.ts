@@ -14,6 +14,7 @@ export default defineConfig({
       "@webcrawler/compiler": src("packages/compiler"),
       "@webcrawler/fixture-site": src("fixtures/site"),
       "@webcrawler/cli": src("packages/cli"),
+      "@webcrawler/tutorial": src("packages/tutorial"),
     },
   },
   test: {

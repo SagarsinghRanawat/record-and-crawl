@@ -18,7 +18,8 @@
     "@webcrawler/recorder": "*",
     "@webcrawler/compiler": "*",
     "@webcrawler/executor": "*",
-    "@webcrawler/fixture-site": "*"
+    "@webcrawler/fixture-site": "*",
+    "@webcrawler/tutorial": "*"
   },
   "bin": {
     "webcrawler": "dist/main.js"

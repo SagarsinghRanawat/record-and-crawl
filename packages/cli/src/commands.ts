@@ -14,7 +14,7 @@ import { compareWithGolden, replayFlow, type ReplayEvent } from "@webcrawler/exe
 import { startRecording } from "@webcrawler/recorder";
 import { createRecordingFolder, openRecordingFolder } from "@webcrawler/recordings";
 import { checkRecording, describeCheck } from "./check.js";
-import { tutorial } from "./tutorial/command.js";
+import { tutorial } from "./tutorial.js";
 
 export interface Io {
   out: (line: string) => void;

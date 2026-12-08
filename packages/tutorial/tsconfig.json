@@ -1,0 +1,27 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../dsl"
+    },
+    {
+      "path": "../executor"
+    },
+    {
+      "path": "../recorder"
+    },
+    {
+      "path": "../recordings"
+    },
+    {
+      "path": "../../fixtures/site"
+    }
+  ]
+}

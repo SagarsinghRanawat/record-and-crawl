@@ -7,14 +7,28 @@
  * - Once a list is marked, every entry it matches gets a dashed outline; saved fields show their row 1 and row 2 values.
  * - Optional coach panel (guided tutorial), rendered from views Node pushes. It sits beside what to click next, with an
  *   arrow and a pulsing ring (view.point), or above the toolbar when there is nothing to point at.
- * Node side bindings: __wcAction, __wcMark (may refuse a mark), __wcState, __wcFinish, __wcCoach, __wcStop (see src/session.ts).
- * Recording state (marks, mode) lives in Node so it survives page navigations.
+ * Node side: one channel taking { token, kind, payload }; kinds action, mark (may be refused), state, finish, stop,
+ * coach (see src/channel.ts and src/session.ts). Recording state (marks, mode) lives in Node so it survives navigations.
  */
 (() => {
+  // This script runs before any page script, in every frame. It takes the configuration (with the Recording's token)
+  // and the channel into its closure and removes both from the page first, so the website can neither sign messages
+  // nor call the recorder.
+  const CFG = window.__wcConfig || { selectorAttribute: "data-testid" };
+  delete window.__wcConfig;
+  const TOKEN = CFG.token;
+  const CHANNEL = CFG.channel && typeof window[CFG.channel] === "function" ? window[CFG.channel] : null;
+  if (CFG.channel) {
+    try {
+      delete window[CFG.channel];
+    } catch {
+      /* not removable: without the token it is useless anyway */
+    }
+  }
+
   if (window.top !== window || window.__wcRecorderLoaded) return;
   window.__wcRecorderLoaded = true;
 
-  const CFG = window.__wcConfig || { selectorAttribute: "data-testid" };
   /** "custom": the user types each key; "filings": the filings field list (ADR 0002). */
   const SCHEMA = CFG.schema === "filings" ? "filings" : "custom";
   const CUSTOM_KEY = /^[a-z][a-z0-9_]{0,63}$/;
@@ -254,7 +268,8 @@
 
   let mode = "record";
   let lastLabel = null; // { el, at }: the label just clicked, whose control the browser clicks next
-  const send = (name, payload) => (window[name] ? window[name](payload) : Promise.resolve());
+  /** Every message to Node goes through the one channel, signed with the token only this closure holds. */
+  const send = (kind, payload) => (CHANNEL ? CHANNEL({ token: TOKEN, kind, payload: payload || {} }) : Promise.resolve());
 
   function clickOffset(client, start, size) {
     const v = Number.isFinite(client) ? client - start : size / 2;
@@ -262,7 +277,7 @@
   }
 
   function reportAction(step, el) {
-    send("__wcAction", { step, url: location.href, label: visibleText(el).slice(0, MAX_TEXT), dom: trimmedDom() });
+    send("action", { step, url: location.href, label: visibleText(el).slice(0, MAX_TEXT), dom: trimmedDom() });
     if (step.type !== "hover") resetHoverTrail();
   }
 
@@ -774,12 +789,12 @@
       }
       b.disabled = true;
       b.textContent = "Stopping…";
-      send("__wcStop", {});
+      send("stop");
     });
     setupPanelMoving(root);
     root.getElementById("coach-buttons").addEventListener("click", (e) => {
       const b = e.target.closest && e.target.closest("[data-coach]");
-      if (b) send("__wcCoach", { button: b.dataset.coach });
+      if (b) send("coach", { button: b.dataset.coach });
     });
     document.addEventListener("mousemove", (e) => {
       if (mode === "record") return;
@@ -798,7 +813,7 @@
   async function commit(kind, value, extra) {
     let r;
     try {
-      r = await send("__wcMark", Object.assign({ kind, value }, extra || {}));
+      r = await send("mark", Object.assign({ kind, value }, extra || {}));
     } catch {
       r = undefined;
     }
@@ -858,7 +873,7 @@
 
   const escapeHtml = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-  /** Coach panel (guided tutorial). Node pushes views with __wcCoachRender and serves the last one in __wcState. */
+  /** Coach panel (guided tutorial). Node keeps the current view and serves it with the "state" message. */
   function renderCoach(view) {
     if (!ui) return;
     state.coach = view;
@@ -1104,7 +1119,14 @@
       Object.assign(arrow.style, { display: "block", left: `${pos[0]}px`, top: `${pos[1]}px` });
     }
   }
-  window.__wcCoachRender = renderCoach;
+  // Node nudges the toolbar when the coach view changes; the view itself comes over the channel, out of the page's
+  // sight. Fixed in place so the page cannot swap it out.
+  Object.defineProperty(window, "__wcCoachRefresh", {
+    value: async () => {
+      const s = await send("state");
+      if (s) renderCoach(s.coach || null);
+    },
+  });
 
   const stopLabel = () => (state.coach ? "Stop tutorial" : "Stop recording");
 
@@ -1317,7 +1339,7 @@
         .join("");
       if ((state.dedupeKey || "") !== chosen) {
         state.dedupeKey = chosen || null;
-        send("__wcMark", { kind: "dedupeKey", value: chosen });
+        send("mark", { kind: "dedupeKey", value: chosen });
       }
       return;
     }
@@ -1327,7 +1349,7 @@
     dd.innerHTML = fields.map((f) => `<option value="${f}" ${f === chosen ? "selected" : ""}>${f}</option>`).join("");
     if (chosen && chosen !== state.dedupeKey) {
       state.dedupeKey = chosen;
-      send("__wcMark", { kind: "dedupeKey", value: chosen });
+      send("mark", { kind: "dedupeKey", value: chosen });
     }
   }
 
@@ -1348,7 +1370,7 @@
     setStatus(state.coach ? "Checking your recording: progress is shown in the tutorial panel." : "Saving recording…");
     let r;
     try {
-      r = await send("__wcFinish", { url: location.href });
+      r = await send("finish");
     } finally {
       btn.disabled = false;
       btn.textContent = label;
@@ -1360,7 +1382,7 @@
 
   async function init() {
     try {
-      const s = await send("__wcState", {});
+      const s = await send("state");
       if (s) state = s;
     } catch {
       /* node side not ready */

@@ -3,17 +3,34 @@
  * by step, checks every mark against the lesson's answer key, refuses wrong marks with an explanation (blocking), and
  * at the end of a lesson replays the recording and shows what the crawler extracted.
  */
-import { launchBrowser } from "@webcrawler/executor";
+import { launchBrowser, type RecordValues } from "@webcrawler/executor";
 import { startRecording, type Coach, type CoachView, type MarkEvent, type RecordingSession } from "@webcrawler/recorder";
 import type { Annotations, RecordedAction, Recording } from "@webcrawler/recordings";
 import type { Browser, Page } from "playwright";
-import { checkRecording, type CheckResult } from "../check.js";
 import { FIELD_NAMES, lessons, type FieldStep, type Lesson } from "./lessons.js";
+
+/** What the tutorial reads from the Unattended test run at the end of each lesson. */
+export interface TutorialCheckResult {
+  ok: boolean;
+  records: RecordValues[];
+  /** Highest page number the Replay reached. */
+  pages: number;
+  /** Why the check failed, in plain words. */
+  error?: string;
+}
+
+/** Runs the Unattended test on a lesson's Recording; callers pass the CLI's `checkRecording`. */
+export type TutorialCheck = (
+  bundle: Recording,
+  opts: { browser: Browser; maxRecords: number; onProgress: (p: { page: number; records: number }) => void },
+) => Promise<TutorialCheckResult>;
 
 export interface TutorialOptions {
   /** Base URL of a running fixture site. */
   siteUrl: string;
   outDir: string;
+  /** Replays each lesson's Recording and compares the Items with the marked values. */
+  check: TutorialCheck;
   headless?: boolean;
   channel?: string;
   /** Lesson to start at (0-based). */
@@ -272,7 +289,7 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
 ${text}` });
       busy("Starting…");
       let last = "";
-      const check = await checkRecording(bundle, {
+      const check = await opts.check(bundle, {
         browser: await headlessBrowser(),
         maxRecords: 1_000,
         onProgress: ({ page, records }) => {
@@ -297,7 +314,7 @@ ${text}` });
     },
   };
 
-  function resultView(check: CheckResult, bundle: Recording): { view: CoachView; passed: boolean } {
+  function resultView(check: TutorialCheckResult, bundle: Recording): { view: CoachView; passed: boolean } {
     const l = lesson();
     const exp = l.expected;
     const n = check.records.length;

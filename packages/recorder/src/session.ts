@@ -14,12 +14,12 @@ import {
   openRecordingFolder,
   Recording,
   RECORDING_FORMAT,
-  RecordedStep as RecordedStepSchema,
   type Annotations,
   type FieldAnnotation,
   type RecordedAction,
   type RecordedStep,
 } from "@webcrawler/recordings";
+import { CHANNEL_BINDING, channelReader, newChannelToken, type MarkPayload } from "./channel.js";
 
 export interface RecordOptions {
   url: string;
@@ -174,28 +174,62 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     return action;
   };
 
-  await context.addInitScript({ content: `window.__wcConfig = ${JSON.stringify({ selectorAttribute, schema })};` });
-  await context.addInitScript({ content: readFileSync(INJECTED, "utf8") });
-
-  await context.exposeBinding("__wcAction", ({ page }, payload: { step: RecordedStep; url: string; label?: string; dom?: string }) => {
-    if (done) return;
-    const extra: { label?: string; dom?: string } = {};
-    if (payload.label) extra.label = payload.label;
-    if (payload.dom !== undefined) extra.dom = payload.dom;
-    // The page can tamper with what the overlay reports: one bad number must not lose the whole recording.
-    const raw = { ...(payload.step as object) } as Record<string, unknown>;
-    for (const k of ["offsetX", "offsetY"]) if (k in raw && !Number.isFinite(raw[k])) raw[k] = 0;
-    const step = RecordedStepSchema.safeParse(raw);
-    if (!step.success) return; // not something the overlay sends: ignore it
-    const action = addAction(step.data, String(payload.url), extra, page);
-    coach?.onAction?.(action);
+  // One checked channel (see channel.ts). The binding is set up before the toolbar script, which runs before any page
+  // script and keeps its own reference to it; the configuration and the token live only in the toolbar's closure.
+  const token = newChannelToken();
+  const read = channelReader(token);
+  await context.exposeBinding(CHANNEL_BINDING, async ({ page }, raw: unknown) => {
+    const msg = read(raw);
+    if (!msg) return undefined; // not from the toolbar, or not in a format it sends: ignore it
+    switch (msg.kind) {
+      case "action": {
+        if (done) return undefined;
+        const { step, url, label, dom } = msg.payload;
+        const extra: { label?: string; dom?: string } = {};
+        if (label) extra.label = label;
+        if (dom !== undefined) extra.dom = dom;
+        const action = addAction(step, url, extra, page);
+        coach?.onAction?.(action);
+        return undefined;
+      }
+      case "mark":
+        return storeMark(msg.payload);
+      case "state":
+        return {
+          marks: { list: annotations.list, fields: annotations.fields, nextPage: annotations.nextPage },
+          dedupeKey: annotations.dedupeKey,
+          dedupeExplicit,
+          coach: coachView,
+        };
+      case "finish": {
+        if (coach?.onFinish) {
+          const refusal = await coach.onFinish(await current());
+          return refusal ? { rejected: refusal } : { kept: true };
+        }
+        finalize("finished").catch(() => undefined); // a failure reaches `finished`
+        return { saved: true };
+      }
+      case "stop":
+        // "Stop recording" in the toolbar: keep what was captured (status aborted) and close the browser.
+        finalize("aborted").catch(() => undefined);
+        return undefined;
+      case "coach":
+        coach?.onButton?.(msg.payload.button);
+        return undefined;
+    }
   });
-  await context.exposeBinding("__wcMark", async (_src, raw: { kind: MarkEvent["kind"]; value: unknown; explicit?: boolean; meta?: { sameItem?: boolean } }) => {
-    const mark = {
-      kind: raw.kind,
-      value: raw.value,
-      meta: raw.kind === "list" ? { sameItem: !!raw.meta?.sameItem } : raw.kind === "dedupeKey" ? { explicit: !!raw.explicit } : {},
-    } as MarkEvent;
+  const config = { selectorAttribute, schema, token, channel: CHANNEL_BINDING };
+  // One script, so nothing runs between setting the configuration and the toolbar taking it off the page.
+  await context.addInitScript({ content: `window.__wcConfig = ${JSON.stringify(config)};\n${readFileSync(INJECTED, "utf8")}` });
+
+  async function storeMark(payload: MarkPayload) {
+    const mark = (
+      payload.kind === "list"
+        ? { kind: "list", value: payload.value, meta: { sameItem: !!payload.meta?.sameItem } }
+        : payload.kind === "dedupeKey"
+          ? { kind: "dedupeKey", value: payload.value, meta: { explicit: !!payload.explicit } }
+          : { kind: payload.kind, value: payload.value, meta: {} }
+    ) as MarkEvent;
     const refusal = coach?.onMark ? await coach.onMark(mark, annotations) : undefined;
     if (refusal) return { rejected: refusal };
     if (mark.kind === "list") annotations.list = mark.value;
@@ -208,28 +242,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
       annotations.fields = annotations.fields.filter((x) => x.field !== f.field).concat(f);
     }
     return { ok: true };
-  });
-  await context.exposeBinding("__wcState", () => ({
-    marks: { list: annotations.list, fields: annotations.fields, nextPage: annotations.nextPage },
-    dedupeKey: annotations.dedupeKey,
-    dedupeExplicit,
-    coach: coachView,
-  }));
-  await context.exposeBinding("__wcFinish", async () => {
-    if (coach?.onFinish) {
-      const refusal = await coach.onFinish(await current());
-      return refusal ? { rejected: refusal } : { kept: true };
-    }
-    finalize("finished").catch(() => undefined); // a failure reaches `finished`
-    return { saved: true };
-  });
-  // "Stop recording" in the toolbar: keep what was captured (status aborted) and close the browser.
-  await context.exposeBinding("__wcStop", () => {
-    finalize("aborted").catch(() => undefined);
-  });
-  await context.exposeBinding("__wcCoach", (_src, payload: { button: string }) => {
-    coach?.onButton?.(payload.button);
-  });
+  }
 
   const page = await context.newPage();
 
@@ -342,12 +355,13 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
 
   async function setCoach(view: CoachView | null): Promise<void> {
     coachView = view;
+    // Only a nudge goes into the page: the toolbar fetches the view over the channel, so page scripts never see it.
     await page
-      .evaluate((v) => {
-        const w = globalThis as unknown as { __wcCoachRender?: (v: unknown) => void };
-        w.__wcCoachRender?.(v);
-      }, view)
-      .catch(() => undefined); // navigating: the overlay picks the view up from __wcState
+      .evaluate(() => {
+        const w = globalThis as unknown as { __wcCoachRefresh?: () => void };
+        w.__wcCoachRefresh?.();
+      })
+      .catch(() => undefined); // navigating: the overlay fetches the view when it loads
   }
 
   const focus = () => (headless ? Promise.resolve() : bringWindowToFront(page, fitWindow ? "maximized" : "normal"));
