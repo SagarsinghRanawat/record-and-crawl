@@ -10,7 +10,7 @@ import type { Workflow, WorkflowStep } from "@webcrawler/dsl";
 import type { Browser, Locator, Page } from "playwright";
 import { identityContextOptions, launchBrowser } from "./browser.js";
 import { bringWindowToFront } from "./window.js";
-import { resolveOnce, resolveWithin, type Root, type Selector } from "./locators.js";
+import { resolveOnce, resolveWithin, toLocator, type Root, type Selector } from "./locators.js";
 import { applyRegex, applyTransforms } from "./transforms.js";
 
 export type ItemValues = Record<string, string | null>;
@@ -146,6 +146,43 @@ async function pageSignature(page: Page): Promise<string> {
     for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0;
     return `${location.href.split("#")[0]}|${t.length}|${h}`; // a bare "#" link is not a new page
   });
+}
+
+/**
+ * The next-page control. When the Workflow recorded the control's text, only an element with that tag and that text
+ * counts: a position can hold "Previous" on one page and "Next" on another. The saved selectors are tried first, then
+ * every element of that tag on the page. Without recorded text, the first selector that matches is taken.
+ */
+async function findNextControl(page: Page, step: { selectors?: Selector[]; fingerprint?: { tag: string; text?: string } }): Promise<Locator | undefined> {
+  const selectors = step.selectors ?? [];
+  const want = step.fingerprint?.text?.replace(/\s+/g, " ").trim().toLowerCase();
+  if (!want) return (await resolveOnce(page, selectors))?.locator.first();
+  const tag = step.fingerprint!.tag.toLowerCase();
+  const isMatch = (loc: Locator) =>
+    loc.evaluate(
+      (e, [wanted, tagName]) => {
+        if (e.tagName.toLowerCase() !== tagName) return false;
+        const type = (e.getAttribute("type") ?? "").toLowerCase();
+        const own = e instanceof HTMLInputElement && ["button", "submit", "reset"].includes(type) ? e.value : ((e as HTMLElement).innerText ?? e.textContent ?? "");
+        const clean = (x: string) => x.replace(/\s+/g, " ").trim().toLowerCase();
+        return clean(own).slice(0, 200) === wanted || clean(e.getAttribute("aria-label") ?? "") === wanted;
+      },
+      [want, tag] as [string, string],
+    );
+  const scan = async (loc: Locator): Promise<Locator | undefined> => {
+    const n = Math.min(await loc.count(), 200);
+    for (let i = 0; i < n; i++) if (await isMatch(loc.nth(i))) return loc.nth(i);
+    return undefined;
+  };
+  for (const sel of selectors) {
+    try {
+      const hit = await scan(toLocator(page, sel));
+      if (hit) return hit;
+    } catch {
+      continue; // invalid selector on this page; try the next candidate
+    }
+  }
+  return scan(page.locator(tag));
 }
 
 /**
@@ -320,9 +357,11 @@ async function runStep(step: WorkflowStep, ctx: Ctx): Promise<void> {
         return;
       }
       const max = step.maxPages ?? 100;
+      const seen = new Set<string>(); // what every page read so far looked like, so a page is never read twice
       for (let n = 1; ; n++) {
         ctx.emit({ type: "page", id: step.id, page: n });
         await runSteps(step.steps, ctx);
+        seen.add(await pageSignature(page));
         if (n >= max) {
           ctx.ended = "max-pages";
           return;
@@ -331,9 +370,8 @@ async function runStep(step: WorkflowStep, ctx: Ctx): Promise<void> {
           ctx.ended = "last-page";
           ctx.emit({ type: "end", id: step.id, page: n, reason: why });
         };
-        const next = await resolveOnce(page, step.selectors!);
-        if (!next) return end("no next-page control on this page");
-        const el = next.locator.first();
+        const el = await findNextControl(page, step);
+        if (!el) return end("no next-page control on this page");
         const disabled = await el.evaluate(
           (e) =>
             e.getAttribute("aria-disabled") === "true" ||
@@ -353,6 +391,7 @@ async function runStep(step: WorkflowStep, ctx: Ctx): Promise<void> {
           if (Date.now() >= deadline) return end(`clicking next changed nothing for ${Math.round(Math.min(timeout, NEXT_PAGE_WAIT_MS) / 1000)} s`);
           await new Promise((r) => setTimeout(r, 100));
         }
+        if (seen.has(await pageSignature(page))) return end("clicking next went back to a page already read");
       }
     }
     case "download":

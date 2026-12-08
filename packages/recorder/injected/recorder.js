@@ -48,6 +48,9 @@
   };
   const cleanText = (s) => (s || "").replace(/\s+/g, " ").trim();
   const visibleText = (el) => cleanText(el.innerText !== undefined ? el.innerText : el.textContent);
+  /** What a control says: the `value` of an input button, else its text, else its aria-label. */
+  const isInputButton = (el) => el.tagName === "INPUT" && ["button", "submit", "reset"].includes((el.getAttribute("type") || "").toLowerCase());
+  const controlText = (el) => (isInputButton(el) ? cleanText(el.value) : "") || visibleText(el) || cleanText(el.getAttribute("aria-label"));
   /** Page or user text put into the toolbar's own HTML: always through this, so it shows as text. */
   const escapeHtml = (s) =>
     String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -129,6 +132,15 @@
     return matches.length === 1 && matches[0] === el ? `text/${t}` : null;
   }
 
+  /** An input button pinned by what it says, e.g. `input[type="button"][value="Next 40"]`, when that is unique on the page. */
+  function valueSelector(el) {
+    if (!isInputButton(el)) return null;
+    const v = el.getAttribute("value");
+    if (!v || v.length > MAX_TEXT) return null;
+    const sel = `input[type="${attrValue((el.getAttribute("type") || "").toLowerCase())}"][value="${attrValue(v)}"]`;
+    return unique(document, sel) ? sel : null;
+  }
+
   /** One step of a CSS path: tag + stable id/classes/attributes, plus :nth-of-type if needed among siblings. */
   function cssStep(el, preferUniqueIn) {
     const tag = el.tagName.toLowerCase();
@@ -194,6 +206,7 @@
     push(attrSelector(el, document));
     push(ariaSelector(el));
     push(textSelector(el));
+    push(valueSelector(el));
     push(cssPath(el, document));
     push(xpath(el));
     return out;
@@ -245,7 +258,7 @@
     });
     const r = el.getBoundingClientRect();
     const fp = { tag: el.tagName.toLowerCase(), attributes, bbox: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } };
-    const text = visibleText(el).slice(0, 200);
+    const text = controlText(el).slice(0, 200);
     if (text) fp.text = text;
     const label = nearLabel(el);
     if (label) fp.nearLabel = label;
@@ -1186,7 +1199,7 @@
       openFieldForm(el);
     } else if (mode === "next") {
       const target = el.closest(INTERACTIVE) || el;
-      const text = visibleText(target);
+      const text = controlText(target);
       if (/^\d+$/.test(text)) {
         setStatus(`“${text}” is a page number. Click the “Next” control instead (the arrow or “Next page” link).`, "error");
         return;
