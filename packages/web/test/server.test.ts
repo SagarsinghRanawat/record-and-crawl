@@ -113,5 +113,6 @@ describe("local web server", () => {
     expect((await post("/api/recordings/..%2F..%2Fetc/replay", {})).status).toBe(404);
     expect((await fetch(new URL("/api/recordings/nope/records", server.url))).status).toBe(404);
     expect((await post("/api/recordings/nope/delete", {})).status).toBe(404);
+    expect((await post("/api/focus", {})).status).toBe(409); // no window open
   });
 });

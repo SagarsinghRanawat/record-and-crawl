@@ -29,6 +29,8 @@ export interface TutorialSummary {
 export interface TutorialHandle {
   page: Page;
   done: Promise<TutorialSummary>;
+  /** Brings the tutorial window to the front. */
+  focus(): Promise<void>;
   /** Where the learner is (tests). */
   position(): { lesson: string; step: Step["kind"] };
 }
@@ -352,5 +354,5 @@ ${text}` });
     return { completed: all.filter((l) => completed.has(l.id)).map((l) => l.id), total: all.length, dir };
   });
 
-  return { page: session.page, done, position: () => ({ lesson: lesson().id, step: step().kind }) };
+  return { page: session.page, done, focus: () => session.focus(), position: () => ({ lesson: lesson().id, step: step().kind }) };
 }

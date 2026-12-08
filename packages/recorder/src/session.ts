@@ -9,6 +9,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launchBrowser } from "@webcrawler/executor";
 import type { Browser, BrowserContext, Page } from "playwright";
+import { bringWindowToFront } from "./window.js";
 import { Bundle, BUNDLE_FORMAT, type Annotations, type FieldAnnotation, type RecordedAction, type RecordedStep } from "./bundle.js";
 
 export interface RecordOptions {
@@ -89,6 +90,8 @@ export interface RecordingSession {
   current(): Promise<Bundle>;
   /** Forgets all actions and marks and starts over at `url` (tutorial lessons). */
   restart(url: string): Promise<void>;
+  /** Puts the browser window in front of the user's other windows (headed only). */
+  focus(): Promise<void>;
   /** Shows (or with null hides) the coach panel above the toolbar. */
   setCoach(view: CoachView | null): Promise<void>;
 }
@@ -331,9 +334,12 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
       .catch(() => undefined); // navigating: the overlay picks the view up from __wcState
   }
 
+  const focus = () => (headless ? Promise.resolve() : bringWindowToFront(page, fitWindow ? "maximized" : "normal"));
   await begin(opts.url);
+  // Opened by a background process, the window would otherwise stay behind the user's browser.
+  await focus();
 
-  return { page, finished, stop: () => finalize("aborted"), current, restart, setCoach };
+  return { page, finished, stop: () => finalize("aborted"), current, restart, setCoach, focus };
 }
 
 /** Golden records (raw values) for the two marked list items, or one record for a page without a list. */

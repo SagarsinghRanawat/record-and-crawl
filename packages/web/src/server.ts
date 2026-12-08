@@ -267,6 +267,12 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     if (job?.id === id) job = null;
   }
 
+  async function focusJob() {
+    if (recording) await recording.focus();
+    else if (tutorial) await tutorial.focus();
+    else throw new HttpError(409, "No recording window is open.");
+  }
+
   async function stopJob() {
     if (recording) await recording.stop();
     else if (tutorial) await tutorial.page.close();
@@ -347,6 +353,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       if (path === "/api/record") return send(res, 202, (startRecordJob(body), job));
       if (path === "/api/tutorial") return send(res, 202, (startTutorialJob(), job));
       if (path === "/api/stop") return send(res, 202, (await stopJob(), job));
+      if (path === "/api/focus") return send(res, 200, (await focusJob(), job));
       const replay = /^\/api\/recordings\/([^/]+)\/replay$/.exec(path);
       if (replay) return send(res, 202, (startReplayJob(decodeURIComponent(replay[1]!)), job));
       const del = /^\/api\/recordings\/([^/]+)\/delete$/.exec(path);

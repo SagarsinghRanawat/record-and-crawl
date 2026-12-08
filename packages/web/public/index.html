@@ -32,6 +32,7 @@
   button.small { padding: 5px 10px; font-size: 13px; }
   button.danger { background: #fee2e2; color: #991b1b; }
   #stop { background: var(--red); color: #fff; }
+  #focus { background: var(--blue); color: #fff; margin-right: 8px; }
   button:disabled { opacity: .5; cursor: not-allowed; }
   .link { background: none; padding: 0; color: var(--blue); font-weight: 500; text-decoration: underline; }
   .actions { display: flex; gap: 10px; align-items: center; margin-top: 16px; flex-wrap: wrap; }
@@ -73,6 +74,7 @@
   <div class="job" id="job">
     <div id="job-icon"></div>
     <div class="j-body"><div class="j-title" id="job-title"></div><div id="job-message"></div></div>
+    <button class="small" id="focus" hidden>Show recording window</button>
     <button class="small" id="stop" hidden>Stop</button>
   </div>
 
@@ -151,6 +153,8 @@
     $("job-message").textContent = j.message;
     $("stop").hidden = !(j.phase === "running" && (j.kind === "record" || j.kind === "tutorial"));
     $("stop").textContent = j.kind === "tutorial" ? "Stop tutorial" : "Stop recording";
+    $("focus").hidden = $("stop").hidden;
+    $("focus").textContent = j.kind === "tutorial" ? "Show tutorial window" : "Show recording window";
     for (const b of document.querySelectorAll("#start, #tutorial, [data-replay]")) b.disabled = busy();
   }
 
@@ -245,6 +249,7 @@
   $("tutorial").addEventListener("click", async () => {
     try { state.job = await api("/api/tutorial", {}); renderJob(); } catch (err) { alert(err.message); }
   });
+  $("focus").addEventListener("click", () => api("/api/focus", {}).catch((err) => alert(err.message)));
   $("stop").addEventListener("click", () => api("/api/stop", {}).catch((err) => alert(err.message)));
   $("recordings").addEventListener("click", async (e) => {
     const replay = e.target.closest("[data-replay]");
