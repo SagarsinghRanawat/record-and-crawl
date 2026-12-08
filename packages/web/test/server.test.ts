@@ -72,6 +72,15 @@ describe("local web server", () => {
     await driveFixtureRecording(server.activePage()!);
     await until(() => server.job()?.phase === "done" || server.job()?.phase === "failed", "the check");
     expect(server.job()).toMatchObject({ kind: "record", phase: "done" });
+    // The same words as the CLI's Unattended test (describeReplay in the recordings package).
+    expect(server.job()!.message.split("\n")).toEqual(
+      expect.arrayContaining([
+        "Recorded. The Unattended test replayed it on its own:",
+        expect.stringMatching(/^20\+ Items from 2 pages in \d+\.\d s$/),
+        "Ended: Stopped at the 20-Item limit; there may be more.",
+        "✓ your 2 marked Items match",
+      ]),
+    );
 
     const [rec] = (await state()).recordings;
     expect(rec).toMatchObject({ country: "GB", source: "Practice site", status: "finished", nextPage: true, hasFlow: true });
@@ -93,7 +102,13 @@ describe("local web server", () => {
     expect((await post(`/api/recordings/${rec!.id}/replay`, {})).status).toBe(202);
     await until(() => server.job()?.kind === "replay" && server.job()?.phase !== "replaying", "the replay");
     expect(server.job()?.phase).toBe("done");
-    const records = (await (await fetch(new URL(`/api/recordings/${rec!.id}/records`, server.url))).json()) as unknown[];
+    // The same words as the CLI's Replay.
+    expect(server.job()!.message.split("\n")).toEqual([
+      expect.stringMatching(new RegExp(`^${FILINGS.length} Items from 3 pages in \\d+\\.\\d s$`)),
+      expect.stringMatching(/^Ended: Reached the last page \(.+\)\.$/),
+      "✓ your 2 marked Items match",
+    ]);
+    const records =(await (await fetch(new URL(`/api/recordings/${rec!.id}/records`, server.url))).json()) as unknown[];
     expect(records).toHaveLength(FILINGS.length);
     expect((await state()).recordings[0]!.replay).toMatchObject({ records: FILINGS.length, goldenOk: true });
 
