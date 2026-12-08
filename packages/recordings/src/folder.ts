@@ -19,7 +19,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { FIELD_SCHEMAS, formatIssues, validateFlow, type Flow } from "@webcrawler/dsl";
+import { FIELD_SCHEMAS, formatIssues, validateFlow, validateRequestIdentity, type Flow, type RequestIdentity } from "@webcrawler/dsl";
 import { z } from "zod";
 import { Recording } from "./recording.js";
 
@@ -102,6 +102,17 @@ export interface RecordingFolder {
   workflow(): Flow | undefined;
   /** Saves a Workflow that passes validation, and returns it as saved. */
   saveWorkflow(workflow: unknown): Flow;
+  /**
+   * The Request identity every Replay sends: the Workflow's copy. A folder without a Workflow gives the Recording's
+   * copy, which the next compile puts in the Workflow.
+   */
+  requestIdentity(): RequestIdentity | undefined;
+  /**
+   * Sets the Request identity (undefined removes it) in both the Workflow and the Recording, so a recompile keeps it.
+   * Both are checked before either is written: an identity the Workflow validator refuses (passwords, cookies, a
+   * User-Agent given as a header) throws a RecordingFolderError and leaves both files as they were.
+   */
+  setRequestIdentity(identity: RequestIdentity | undefined): void;
   unattendedTest(): UnattendedTestResult | undefined;
   saveUnattendedTest(result: UnattendedTestResult): void;
   replay(): ReplayResult | undefined;
@@ -207,6 +218,28 @@ export function openRecordingFolder(dir: string): RecordingFolder {
     metadata: () => optional(FILES.metadata),
     workflow: () => optional(FILES.workflow),
     saveWorkflow: (workflow) => save(abs, FILES.workflow, workflow),
+    requestIdentity() {
+      const workflow = optional(FILES.workflow);
+      return workflow ? workflow.request : read(abs, FILES.recording).request;
+    },
+    setRequestIdentity(identity) {
+      if (identity) {
+        const checked = validateRequestIdentity(identity);
+        if (!checked.ok) throw notSaved(FILES.workflow, formatIssues(checked.issues.slice(0, 3)).replace(/\n/g, "; "));
+      }
+      const withIdentity = <T extends { request?: RequestIdentity | undefined }>(value: T): T => {
+        const edited = { ...value };
+        if (identity) edited.request = identity;
+        else delete edited.request;
+        return edited;
+      };
+      const workflow = optional(FILES.workflow);
+      const edited = workflow && check(FILES.workflow, withIdentity(workflow));
+      const recording = check(FILES.recording, withIdentity(read(abs, FILES.recording)));
+      // Replays read the Workflow, so it goes first.
+      if (edited) write(abs, FILES.workflow, edited);
+      write(abs, FILES.recording, recording);
+    },
     unattendedTest: () => optional(FILES.unattendedTest),
     saveUnattendedTest: (result) => void save(abs, FILES.unattendedTest, result),
     replay: () => optional(FILES.replay),
@@ -238,6 +271,8 @@ export interface RecordingEntry {
   workflow?: Flow;
   unattendedTest?: UnattendedTestResult;
   replay?: ReplayResult;
+  /** The Request identity, as `RecordingFolder.requestIdentity` gives it. */
+  request?: RequestIdentity;
   /** Files that could not be read, in plain words. Empty when all is well. */
   problems: string[];
 }
@@ -272,6 +307,9 @@ export function listRecordings(root: string): RecordingEntry[] {
     if (workflow) entry.workflow = workflow;
     if (unattendedTest) entry.unattendedTest = unattendedTest;
     if (replay) entry.replay = replay;
+    // The rule of requestIdentity(), from what was read above: a corrupt Workflow gives none.
+    const request = existsSync(join(folder.dir, FILES.workflow.name)) ? workflow?.request : recording?.request;
+    if (request) entry.request = request;
     entries.push({ entry, createdAt: metadata?.createdAt ?? recording?.createdAt ?? "" });
   }
   return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((e) => e.entry);
@@ -299,9 +337,22 @@ function read<T>(dir: string, spec: FileSpec<T>): T {
 }
 
 function save<T>(dir: string, spec: FileSpec<T>, value: unknown): T {
+  const checked = check(spec, value);
+  write(dir, spec, checked);
+  return checked;
+}
+
+/** `value` as its file would hold it; throws a RecordingFolderError when it does not match the file's format. */
+function check<T>(spec: FileSpec<T>, value: unknown): T {
   const parsed = spec.format(value);
-  if (!parsed.ok) throw new RecordingFolderError(spec.name, `Not saved: ${spec.name} would not match its format: ${parsed.problem}`);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, spec.name), JSON.stringify(parsed.value, null, 2) + "\n");
+  if (!parsed.ok) throw notSaved(spec, parsed.problem);
   return parsed.value;
 }
+
+function write<T>(dir: string, spec: FileSpec<T>, value: T): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, spec.name), JSON.stringify(value, null, 2) + "\n");
+}
+
+const notSaved = (spec: FileSpec<unknown>, problem: string) =>
+  new RecordingFolderError(spec.name, `Not saved: ${spec.name} would not match its format: ${problem}`);

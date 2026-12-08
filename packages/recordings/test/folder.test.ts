@@ -2,7 +2,7 @@
  * The Recording folder through the package's interface: a real Recording made on the Practice site, then opened and
  * listed, including a folder named the CLI's old way and folders whose files are corrupt.
  */
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -129,6 +129,64 @@ describe("Recording folder", () => {
     });
   });
 
+  it("keeps a Request identity through set, read and recompile", () => {
+    withCopy((copy) => {
+      copy.saveWorkflow(compileDraft(recording, { country: "GB", sourceName: "Practice Site" }).flow);
+      const identity = { userAgent: "ExampleResearch/1.0 (ops@example.org)", headers: { From: "ops@example.org" } };
+      copy.setRequestIdentity(identity);
+
+      const reopened = openRecordingFolder(copy.dir);
+      expect(reopened.requestIdentity()).toEqual(identity);
+      expect(reopened.workflow()!.request).toEqual(identity);
+      expect(listRecordings(dirname(copy.dir))[0]!.request).toEqual(identity);
+      expect(compileDraft(reopened.recording(), { country: "GB", sourceName: "Practice Site" }).flow.request).toEqual(identity);
+    });
+  });
+
+  it.each([
+    ["a cookie", { headers: { Cookie: "session=abc" } }],
+    ["a password", { headers: { Authorization: "Basic dXNlcjpwYXNz" } }],
+    ["a User-Agent given as a header", { headers: { "User-Agent": "ExampleResearch/1.0" } }],
+    ["a header value on two lines", { headers: { From: "a\r\nCookie: x" } }],
+  ])("refuses %s, leaving the Workflow and the Recording untouched", (_, identity) => {
+    withCopy((copy) => {
+      copy.saveWorkflow(compileDraft(recording, { country: "GB", sourceName: "Practice Site" }).flow);
+      copy.setRequestIdentity({ userAgent: "ExampleResearch/1.0 (ops@example.org)" });
+      const before = files(copy);
+      expect(() => copy.setRequestIdentity(identity)).toThrow(RecordingFolderError);
+      expect(files(copy)).toEqual(before);
+    });
+  });
+
+  it("refuses a cookie in a folder without a Workflow, leaving the Recording untouched", () => {
+    withCopy((copy) => {
+      const before = files(copy);
+      expect(() => copy.setRequestIdentity({ headers: { Cookie: "session=abc" } })).toThrow(/Cookie/);
+      expect(files(copy)).toEqual(before);
+    });
+  });
+
+  it("keeps an identity in a folder without a Workflow, for its first compile", () => {
+    withCopy((copy) => {
+      copy.setRequestIdentity({ userAgent: "ExampleResearch/1.0 (ops@example.org)" });
+      expect(copy.workflow()).toBeUndefined();
+      expect(copy.requestIdentity()).toEqual({ userAgent: "ExampleResearch/1.0 (ops@example.org)" });
+      expect(compileDraft(copy.recording(), { country: "GB", sourceName: "Practice Site" }).flow.request).toEqual({ userAgent: "ExampleResearch/1.0 (ops@example.org)" });
+    });
+  });
+
+  it("removes the identity from both copies", () => {
+    withCopy((copy) => {
+      copy.saveWorkflow(compileDraft(recording, { country: "GB", sourceName: "Practice Site" }).flow);
+      copy.setRequestIdentity({ headers: { From: "ops@example.org" } });
+      copy.setRequestIdentity(undefined);
+      expect(copy.requestIdentity()).toBeUndefined();
+      expect(copy.workflow()!.request).toBeUndefined();
+      expect(copy.recording().request).toBeUndefined();
+      expect(listRecordings(dirname(copy.dir))[0]!.request).toBeUndefined();
+    });
+  });
+
   it("finds a folder by name, and nothing for names that are not Recording folders", () => {
     expect(findRecording(root, folder.id)?.dir).toBe(folder.dir);
     expect(findRecording(root, "../outside")).toBeUndefined();
@@ -144,6 +202,12 @@ function withCopy(test: (copy: RecordingFolder) => void): void {
   } finally {
     rmSync(other, { recursive: true, force: true });
   }
+}
+
+/** The Recording and Workflow files exactly as they are on disk. */
+function files(folder: RecordingFolder): Record<string, string | undefined> {
+  const at = (name: string) => (existsSync(join(folder.dir, name)) ? readFileSync(join(folder.dir, name), "utf8") : undefined);
+  return { recording: at("bundle.json"), workflow: at("flow.draft.json") };
 }
 
 /** Copies a Recording folder into `root` under another name; returns the copy's path. */

@@ -26,6 +26,7 @@ import {
   findRecording,
   listRecordings,
   PLACEHOLDER_MARKET,
+  RecordingFolderError,
   type RecordingFolder,
   type ReplayResult,
   type UnattendedTestResult,
@@ -278,27 +279,17 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     return parsed.identity;
   }
 
-  /** Changes what an existing recording's runs send: its draft flow (what replays and schedules use) and bundle. */
+  /** Changes what an existing recording's runs send: its Request identity, in its Workflow and its Recording. */
   function setIdentity(id: string, body: Record<string, unknown>) {
     const recordingFolder = folder(id);
     if (busy() && job?.id === id) throw new HttpError(409, "This recording is in use. Stop it or wait for it to finish first.");
     const request = identityFrom(body);
-    const bundle = { ...recordingFolder.recording() };
-    if (request) bundle.request = request;
-    else delete bundle.request;
-    const flow: Record<string, unknown> | undefined = recordingFolder.workflow();
-    // The Workflow first: if the headers would make it invalid, nothing is changed.
-    if (flow) {
-      const edited = { ...flow };
-      if (request) edited.request = request;
-      else delete edited.request;
-      try {
-        recordingFolder.saveWorkflow(edited);
-      } catch {
-        throw new HttpError(400, "These headers would make the flow invalid.");
-      }
+    try {
+      recordingFolder.setRequestIdentity(request);
+    } catch (e) {
+      if (e instanceof RecordingFolderError) throw new HttpError(400, "These headers would make the flow invalid.");
+      throw e;
     }
-    recordingFolder.saveRecording(bundle);
     return list().find((r) => r.id === id);
   }
 
@@ -343,8 +334,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       if (meta) s.country = meta.country;
       if (meta) s.source = meta.source;
       if (bundle.annotations.list) s.listCount = bundle.annotations.list.count;
-      const request = workflow ? workflow.request : bundle.request;
-      if (request) s.request = request;
+      if (entry.request) s.request = entry.request;
       if (entry.unattendedTest) s.check = entry.unattendedTest;
       if (entry.replay) s.replay = entry.replay;
       if (entry.problems.length) s.problems = entry.problems;
