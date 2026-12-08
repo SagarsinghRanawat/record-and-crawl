@@ -20,6 +20,8 @@ export type ReplayEvent =
   | { type: "fallback-selector"; id: string; candidate: number; selector: Selector }
   | { type: "skipped"; id: string; stepType: string; reason: string }
   | { type: "page"; id: string; page: number }
+  /** Pagination decided the list has ended on `page`. */
+  | { type: "end"; id: string; page: number; reason: string }
   | { type: "missing-field"; id: string; field: string }
   | { type: "record"; record: RecordValues };
 
@@ -44,10 +46,20 @@ export interface ReplayOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * Why a replay stopped. A list has no "end" marker, so the crawler decides it is done when:
+ * - `last-page`: the next-page control is missing, disabled or hidden, or clicking it changes nothing;
+ * - `max-pages` / `max-records`: a limit was reached (there may be more);
+ * - `complete`: the flow has no pagination and ran to its end;
+ * - `stopped`: the signal stopped it, or the watcher closed the window.
+ */
+export type EndReason = "last-page" | "max-pages" | "max-records" | "complete" | "stopped";
+
 export interface ReplayResult {
   records: RecordValues[];
   events: ReplayEvent[];
   durationMs: number;
+  ended: EndReason;
 }
 
 export class StepError extends Error {
@@ -72,7 +84,14 @@ interface Ctx {
   emit: (e: ReplayEvent) => void;
   /** Step ids already reported as skipped (report once, not per item). */
   skipped: Set<string>;
+  ended?: EndReason;
 }
+
+/** How long a click on "next" may take to change the page before the list is taken to have ended. */
+const NEXT_PAGE_WAIT_MS = 10_000;
+/** After a click: the page counts as settled once it has not changed for this long (at most SETTLE_MAX_MS). */
+const SETTLE_QUIET_MS = 500;
+const SETTLE_MAX_MS = 5_000;
 
 const SUPPORTED_PAGINATION = new Set(["nextButton"]);
 /** Pause after a hover so a menu that opens on hover has time to appear. */
@@ -120,15 +139,36 @@ async function pageSignature(page: Page): Promise<string> {
     const t = document.body ? document.body.innerText : "";
     let h = 0;
     for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0;
-    return `${location.href}|${t.length}|${h}`;
+    return `${location.href.split("#")[0]}|${t.length}|${h}`; // a bare "#" link is not a new page
   });
+}
+
+/**
+ * Waits until the page stops changing after an action (a filter or page-size choice reloading the list), so the
+ * next step does not read the old content. At most SETTLE_MAX_MS.
+ */
+async function settle(page: Page): Promise<void> {
+  const deadline = Date.now() + SETTLE_MAX_MS;
+  let last = await pageSignature(page).catch(() => "");
+  let stableSince = Date.now();
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 150));
+    const now = await pageSignature(page).catch(() => last);
+    if (now !== last) {
+      last = now;
+      stableSince = Date.now();
+    } else if (Date.now() - stableSince >= SETTLE_QUIET_MS) return;
+  }
 }
 
 function emitRecord(ctx: Ctx, record: RecordValues) {
   const full = { ...(ctx.flow.constants ?? {}), ...record };
   ctx.records.push(full);
   ctx.emit({ type: "record", record: full });
-  if (ctx.opts.maxRecords !== undefined && ctx.records.length >= ctx.opts.maxRecords) throw new StopReplay();
+  if (ctx.opts.maxRecords !== undefined && ctx.records.length >= ctx.opts.maxRecords) {
+    ctx.ended = "max-records";
+    throw new StopReplay();
+  }
 }
 
 async function runSteps(steps: FlowStep[], ctx: Ctx): Promise<void> {
@@ -188,6 +228,7 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
       await el.click({ timeout });
       const nav = step.assertedEvents?.find((e) => e.type === "navigation" && e.url);
       if (nav?.url) await page.waitForURL(nav.url, { timeout, waitUntil: "domcontentloaded" }).catch(() => undefined);
+      await settle(page);
       return;
     }
     case "doubleClick": {
@@ -276,20 +317,34 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
       for (let n = 1; ; n++) {
         ctx.emit({ type: "page", id: step.id, page: n });
         await runSteps(step.steps, ctx);
-        if (n >= max) return;
+        if (n >= max) {
+          ctx.ended = "max-pages";
+          return;
+        }
+        const end = (why: string) => {
+          ctx.ended = "last-page";
+          ctx.emit({ type: "end", id: step.id, page: n, reason: why });
+        };
         const next = await resolveOnce(page, step.selectors!);
-        if (!next) return;
+        if (!next) return end("no next-page control on this page");
         const el = next.locator.first();
         const disabled = await el.evaluate(
-          (e) => e.getAttribute("aria-disabled") === "true" || e.hasAttribute("disabled") || e.getAttribute("aria-hidden") === "true",
+          (e) =>
+            e.getAttribute("aria-disabled") === "true" ||
+            e.hasAttribute("disabled") ||
+            e.getAttribute("aria-hidden") === "true" ||
+            /(^|[-_\s])disabled($|\s)/i.test(e.getAttribute("class") ?? "") ||
+            getComputedStyle(e).pointerEvents === "none",
         );
-        if (disabled || !(await el.isVisible())) return;
+        if (disabled) return end("the next-page control is disabled");
+        if (!(await el.isVisible())) return end("the next-page control is hidden");
         const before = await pageSignature(page);
         await show(ctx, el);
         await el.click({ timeout });
-        const deadline = Date.now() + timeout;
+        const deadline = Date.now() + Math.min(timeout, NEXT_PAGE_WAIT_MS);
         while ((await pageSignature(page)) === before) {
-          if (Date.now() >= deadline) throw new StepError(step.id, `page ${n + 1} did not load after clicking next`);
+          // On the last page many sites leave "next" in place but inert: nothing changing is the end of the list.
+          if (Date.now() >= deadline) return end(`clicking next changed nothing for ${Math.round(Math.min(timeout, NEXT_PAGE_WAIT_MS) / 1000)} s`);
           await new Promise((r) => setTimeout(r, 100));
         }
       }
@@ -344,10 +399,11 @@ export async function replayFlow(flow: Flow, opts: ReplayOptions = {}): Promise<
     // Stopped on purpose (record limit, or the signal) or the watcher closed the window: keep what was found.
     const closed = opts.watch && page.isClosed();
     if (!(e instanceof StopReplay) && !opts.signal?.aborted && !closed) throw e;
+    if (!(e instanceof StopReplay)) ctx.ended = "stopped";
   } finally {
     opts.signal?.removeEventListener("abort", stop);
     await context.close().catch(() => undefined);
     if (!opts.browser) await browser.close();
   }
-  return { records: ctx.records, events, durationMs: Date.now() - started };
+  return { records: ctx.records, events, durationMs: Date.now() - started, ended: ctx.ended ?? "complete" };
 }

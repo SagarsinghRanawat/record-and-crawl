@@ -40,7 +40,10 @@
   const attrValue = (s) => String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
   // Ids/classes that look generated (hashes, long digit runs) make brittle selectors.
-  const stableToken = (t) => !!t && t.length < 40 && !/\d{3,}/.test(t) && !/^(css|sc|jsx|tw)-[a-z0-9]+$/i.test(t) && !/[A-Z0-9]{6,}/.test(t);
+  // Classes that describe a passing state (the highlighted option, the open menu): a selector built on one matches
+  // whatever is in that state at replay time, not the element the person chose.
+  const STATE_CLASS = /(^|[-_])(active|selected|highlighted|hover|hovered|focus|focused|focus-visible|open|opened|current|checked|expanded|collapsed|visible|hidden|show|shown|disabled|pressed|loading|loaded)$|^(is|has)-|^ng-/i;
+  const stableToken = (t) => !!t && t.length < 40 && !STATE_CLASS.test(t) && !/\d{3,}/.test(t) && !/^(css|sc|jsx|tw)-[a-z0-9]+$/i.test(t) && !/[A-Z0-9]{6,}/.test(t);
 
   const unique = (root, sel) => {
     try {
@@ -250,6 +253,7 @@
   ].join(", ");
 
   let mode = "record";
+  let lastLabel = null; // { el, at }: the label just clicked, whose control the browser clicks next
   const send = (name, payload) => (window[name] ? window[name](payload) : Promise.resolve());
 
   function clickOffset(client, start, size) {
@@ -288,10 +292,14 @@
     path = [];
     if (rests.length > MAX_RESTS) rests.shift();
   }
+  let settleAfterAction = false;
   function resetHoverTrail() {
     rests = [];
     path = [];
     clearTimeout(restTimer);
+    // What the action itself opened (a date picker, a dropdown) shows up before the pointer moves again: the first
+    // move takes a fresh look, so those are not credited to a hover.
+    settleAfterAction = true;
     // The page as it is after this action is the starting point for the next one.
     setTimeout(takeRest, 0);
   }
@@ -310,6 +318,10 @@
     "mousemove",
     () => {
       if (mode !== "record") return;
+      if (settleAfterAction) {
+        settleAfterAction = false;
+        takeRest();
+      }
       clearTimeout(restTimer);
       restTimer = setTimeout(takeRest, REST_MS);
     },
@@ -368,6 +380,13 @@
       // Report the interactive element the user meant (the link, not the <span> inside it).
       const clickable = el.closest(INTERACTIVE);
       const target = clickable || el;
+      // Clicking a <label> makes the browser click its control too: one click for the person, one step for replay.
+      const now = Date.now();
+      if (lastLabel && now - lastLabel.at < 300 && (lastLabel.el.control === target || lastLabel.el.contains(target))) {
+        lastLabel = null;
+        return;
+      }
+      lastLabel = target.tagName === "LABEL" ? { el: target, at: now } : null;
       // A menu that opened on hover: replay the hover(s) first.
       for (const o of openersOf(target)) reportAction({ type: "hover", selectors: selectorsFor(o), fingerprint: fingerprint(o) }, o);
       const r = target.getBoundingClientRect();

@@ -204,7 +204,7 @@
 
   function replayCell(r) {
     if (!r.replay) return '<span class="muted">—</span>';
-    return `<span class="${r.replay.goldenOk ? "ok" : "bad"}">${r.replay.records} records</span><div class="hint">${r.replay.pages} page(s) · ${(r.replay.durationMs / 1000).toFixed(1)} s</div>`;
+    return `<span class="${r.replay.goldenOk ? "ok" : "bad"}">${r.replay.records} records</span><div class="hint">${r.replay.pages} page(s) · ${(r.replay.durationMs / 1000).toFixed(1)} s</div>${r.replay.ended ? `<div class="hint">${esc(r.replay.ended)}</div>` : ""}`;
   }
 
   function renderRecordings() {

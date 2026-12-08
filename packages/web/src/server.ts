@@ -78,6 +78,8 @@ interface CheckSummary {
 interface ReplaySummary {
   records: number;
   pages: number;
+  /** Why it stopped, in plain words. */
+  ended?: string;
   durationMs: number;
   goldenOk: boolean;
   at: string;
@@ -253,6 +255,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     run(async () => {
       let pages = 1;
       let found = 0;
+      let endedWhy = "";
       const ro: Parameters<typeof replayFlow>[1] = {
         // Watch: a visible window (unless the server itself runs headless, as in tests).
         headless: !watch || headless,
@@ -260,6 +263,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
         signal: abort.signal,
         maxRecords: opts.maxReplayRecords ?? 500,
         onEvent: (e) => {
+          if (e.type === "end") endedWhy = e.reason;
           if (e.type === "page") pages = Math.max(pages, e.page);
           else if (e.type === "record") found += 1;
           else return;
@@ -271,11 +275,18 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       const bundle = readBundle(dir);
       const golden = compareWithGolden(flow, result.records, bundle.golden, bundle.annotations.list?.pageUrl ?? bundle.finalUrl);
       writeJson(join(dir, "records.json"), result.records);
-      const summary: ReplaySummary = { records: result.records.length, pages, durationMs: result.durationMs, goldenOk: golden.ok, at: new Date().toISOString() };
+      const ended = {
+        "last-page": `Reached the last page (${endedWhy || "no next page"}).`,
+        "max-pages": "Stopped at the page limit; there may be more.",
+        "max-records": `Stopped at the ${opts.maxReplayRecords ?? 500}-record limit; there may be more.`,
+        complete: "Done.",
+        stopped: "Stopped.",
+      }[result.ended];
+      const summary: ReplaySummary = { records: result.records.length, pages, ended, durationMs: result.durationMs, goldenOk: golden.ok, at: new Date().toISOString() };
       writeJson(join(dir, "replay.json"), summary);
       update({
         phase: result.records.length && golden.ok ? "done" : "failed",
-        message: `${abort.signal.aborted ? "Stopped. " : ""}Replay found ${result.records.length} records on ${pages} page(s) in ${(result.durationMs / 1000).toFixed(1)} s${golden.ok ? "." : ", but they do not match the marked values."}`,
+        message: `Replay found ${result.records.length} records on ${pages} page(s) in ${(result.durationMs / 1000).toFixed(1)} s${golden.ok ? "." : ", but they do not match the marked values."} ${ended}`,
       });
     });
   }
