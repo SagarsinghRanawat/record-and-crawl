@@ -3,7 +3,7 @@
  *   WEBCRAWLER_BROWSER_CHANNEL (if set) → Playwright's bundled Chromium (Docker/CI) → installed Chrome → installed Edge.
  */
 import { chromium, type Browser, type LaunchOptions } from "playwright";
-import type { RequestIdentity } from "@webcrawler/dsl";
+import { readSettings, type RequestIdentity } from "@webcrawler/dsl";
 
 export interface LaunchBrowserOptions {
   headless?: boolean;
@@ -15,7 +15,7 @@ export interface LaunchBrowserOptions {
 }
 
 export async function launchBrowser(opts: LaunchBrowserOptions = {}): Promise<Browser> {
-  const forced = opts.channel ?? process.env.WEBCRAWLER_BROWSER_CHANNEL;
+  const forced = opts.channel ?? readSettings().browserChannel;
   const order = forced ? [forced] : ["chromium", "chrome", "msedge"];
   const errors: string[] = [];
   for (const channel of order) {
