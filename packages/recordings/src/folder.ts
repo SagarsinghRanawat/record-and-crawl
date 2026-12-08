@@ -17,8 +17,8 @@
  * list. Every file is checked against its format when read and when written: a corrupt file is reported, never
  * silently skipped, and a write that does not match its format is refused.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { FIELD_SCHEMAS, formatIssues, validateFlow, validateRequestIdentity, type Flow, type RequestIdentity } from "@webcrawler/dsl";
 import { z } from "zod";
 import { Recording } from "./recording.js";
@@ -280,39 +280,84 @@ export interface RecordingEntry {
 /** Folder names a Recording folder can have: the CLI's old `<host>-<time>` names match too. */
 const FOLDER_NAME = /^[a-z0-9][a-z0-9-]*$/i;
 
-/** Every Recording folder in `root` (a folder holding a Recording file), newest first. */
+/** A listed folder as last read, with the state of its files on disk at that time. */
+interface Listed {
+  entry: RecordingEntry;
+  createdAt: string;
+  /** Size and change time of each file the listing reads. */
+  files: string;
+}
+
+/**
+ * What `listRecordings` last read, by root and then folder name. A folder is read again only when one of the files
+ * the listing reads changed on disk, or this module wrote to it.
+ */
+const listed = new Map<string, Map<string, Listed>>();
+
+const LISTED_FILES = [FILES.recording, FILES.metadata, FILES.workflow, FILES.unattendedTest, FILES.replay].map((f) => f.name);
+
+/** The state on disk of the files the listing reads: changes when any of them is written, added or removed. */
+function fileState(dir: string): string {
+  return LISTED_FILES.map((name) => {
+    const stat = statSync(join(dir, name), { bigint: true, throwIfNoEntry: false });
+    return stat ? `${stat.size}@${stat.mtimeNs}` : "-";
+  }).join(" ");
+}
+
+/** Makes the next listing read the folder at `dir` again. */
+function forget(dir: string): void {
+  listed.get(dirname(dir))?.delete(basename(dir));
+}
+
+/**
+ * Every Recording folder in `root` (a folder holding a Recording file), newest first. A folder whose files have not
+ * changed since the last listing is not read again: its entry is the same object as before. Folders added or deleted
+ * by hand appear or disappear on the next listing.
+ */
 export function listRecordings(root: string): RecordingEntry[] {
   const dir = resolve(root);
-  if (!existsSync(dir)) return [];
-  const entries: { entry: RecordingEntry; createdAt: string }[] = [];
+  if (!existsSync(dir)) {
+    listed.delete(dir);
+    return [];
+  }
+  const before = listed.get(dir) ?? new Map<string, Listed>();
+  const now = new Map<string, Listed>();
   for (const name of readdirSync(dir)) {
     const folder = findRecording(dir, name);
     if (!folder) continue;
-    const entry: RecordingEntry = { id: name, folder, problems: [] };
-    const attempt = <T>(read: () => T): T | undefined => {
-      try {
-        return read();
-      } catch (e) {
-        entry.problems.push((e as Error).message);
-        return undefined;
-      }
-    };
-    const recording = attempt(folder.recording);
-    const metadata = attempt(folder.metadata);
-    const workflow = attempt(folder.workflow);
-    const unattendedTest = attempt(folder.unattendedTest);
-    const replay = attempt(folder.replay);
-    if (recording) entry.recording = recording;
-    if (metadata) entry.metadata = metadata;
-    if (workflow) entry.workflow = workflow;
-    if (unattendedTest) entry.unattendedTest = unattendedTest;
-    if (replay) entry.replay = replay;
-    // The rule of requestIdentity(), from what was read above: a corrupt Workflow gives none.
-    const request = existsSync(join(folder.dir, FILES.workflow.name)) ? workflow?.request : recording?.request;
-    if (request) entry.request = request;
-    entries.push({ entry, createdAt: metadata?.createdAt ?? recording?.createdAt ?? "" });
+    const files = fileState(folder.dir);
+    const known = before.get(name);
+    now.set(name, known?.files === files ? known : { ...readEntry(name, folder), files });
   }
-  return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((e) => e.entry);
+  listed.set(dir, now);
+  return [...now.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((e) => e.entry);
+}
+
+/** Reads what the listing shows of one folder; a file that cannot be read becomes a problem, never an error. */
+function readEntry(name: string, folder: RecordingFolder): Omit<Listed, "files"> {
+  const entry: RecordingEntry = { id: name, folder, problems: [] };
+  const attempt = <T>(read: () => T): T | undefined => {
+    try {
+      return read();
+    } catch (e) {
+      entry.problems.push((e as Error).message);
+      return undefined;
+    }
+  };
+  const recording = attempt(folder.recording);
+  const metadata = attempt(folder.metadata);
+  const workflow = attempt(folder.workflow);
+  const unattendedTest = attempt(folder.unattendedTest);
+  const replay = attempt(folder.replay);
+  if (recording) entry.recording = recording;
+  if (metadata) entry.metadata = metadata;
+  if (workflow) entry.workflow = workflow;
+  if (unattendedTest) entry.unattendedTest = unattendedTest;
+  if (replay) entry.replay = replay;
+  // The rule of requestIdentity(), from what was read above: a corrupt Workflow gives none.
+  const request = existsSync(join(folder.dir, FILES.workflow.name)) ? workflow?.request : recording?.request;
+  if (request) entry.request = request;
+  return { entry, createdAt: metadata?.createdAt ?? recording?.createdAt ?? "" };
 }
 
 /** The Recording folder called `id` in `root`; undefined if `id` is not a folder name or holds no Recording. */
@@ -352,6 +397,8 @@ function check<T>(spec: FileSpec<T>, value: unknown): T {
 function write<T>(dir: string, spec: FileSpec<T>, value: T): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, spec.name), JSON.stringify(value, null, 2) + "\n");
+  // Two quick writes of the same size can leave the file's change time as it was, so the listing is told directly.
+  forget(dir);
 }
 
 const notSaved = (spec: FileSpec<unknown>, problem: string) =>
