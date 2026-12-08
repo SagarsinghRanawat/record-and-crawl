@@ -2,6 +2,9 @@
 
 See [design.md](design.md) for the agreed design. Each phase has an exit criterion, and nothing moves on until it is met.
 
+**Pending rename:** [GLOSSARY.md](../GLOSSARY.md) sets the project's words (Workflow, Recording, Replay, Item). The code,
+file format and CLI still say *flow*, *bundle*, *record* and *run*. Rename them in the `/improve-codebase-architecture` pass.
+
 ## Repository layout (npm workspaces, TypeScript 6.0, Node 22+)
 
 ```
