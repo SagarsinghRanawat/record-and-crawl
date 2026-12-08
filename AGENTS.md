@@ -14,6 +14,7 @@ The code uses these terms (renamed in stages 1 and 2). Only the on-disk names st
 | Package | Holds |
 |---|---|
 | `packages/dsl` | The Workflow file format: schema, validation, request identity parsing |
+| `packages/settings` | The `WEBCRAWLER_*` environment settings, read in one place |
 | `packages/recordings` | The Recording format and the Recording folder: the only code that knows a folder's files and names |
 | `packages/recorder` | Opens the browser for a Recording; the in-page toolbar is plain browser JS in `injected/recorder.js` |
 | `packages/compiler` | Turns a Recording into a Workflow |

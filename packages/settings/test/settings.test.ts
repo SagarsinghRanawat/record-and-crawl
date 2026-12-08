@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { readSettings, SETTINGS } from "../src/index.js";
+import { readSettings, SETTING_NAMES } from "../src/index.js";
 
 const MB = 1024 * 1024;
 
@@ -31,7 +31,7 @@ describe("settings from the environment", () => {
 
   it("lists every setting in the README", () => {
     const readme = readFileSync(new URL("../../../README.md", import.meta.url), "utf8");
-    expect(SETTINGS.map((s) => s.name)).toEqual(["WEBCRAWLER_BROWSER_CHANNEL", "WEBCRAWLER_SNAPSHOT_MAX_MB", "WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB"]);
-    for (const { name } of SETTINGS) expect(readme, name).toContain(`\`${name}\``);
+    expect(SETTING_NAMES).toEqual(["WEBCRAWLER_BROWSER_CHANNEL", "WEBCRAWLER_SNAPSHOT_MAX_MB", "WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB"]);
+    for (const name of SETTING_NAMES) expect(readme, name).toContain(`\`${name}\``);
   });
 });

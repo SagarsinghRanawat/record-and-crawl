@@ -40,9 +40,9 @@ export interface ReplaySummary {
   pages: number;
   durationMs: number;
   /** Why it ended, as the executor says it; undefined when it failed before ending. */
-  end?: EndReason;
+  endReason?: EndReason;
   /** Why it ended, in plain words. */
-  ended: string;
+  endedText: string;
   /** It stopped at a limit, so there may be more. */
   capped: boolean;
   /** The comparison with the values marked while recording; undefined when there was nothing to compare. */
@@ -67,7 +67,7 @@ export async function runUnattendedTest(folder: RecordingFolder, opts: ReplayRec
   else {
     folder.saveWorkflow(compiled.workflow);
     const maxItems = opts.maxItems ?? Math.max(20, 2 * (recording.annotations.list?.count ?? 10));
-    summary = await run(compiled.workflow, recording, { ...opts, maxItems, headless: true, watch: false });
+    summary = await replayAndCompare(compiled.workflow, recording, { ...opts, maxItems, headless: true, watch: false });
     summary.warnings = [...compiled.warnings, ...summary.warnings];
     if (!summary.error && !summary.items.length) summary.error = "The Unattended test found no Items.";
     summary.ok = !summary.error;
@@ -92,14 +92,14 @@ export async function replayRecording(folder: RecordingFolder, opts: ReplayRecor
     workflow = folder.saveWorkflow(compiled.workflow);
     warnings = compiled.warnings;
   }
-  const summary = await run(workflow, recording, opts);
+  const summary = await replayAndCompare(workflow, recording, opts);
   summary.warnings = [...warnings, ...summary.warnings];
-  if (!summary.end) return summary;
+  if (!summary.endReason) return summary;
   folder.saveItems(summary.items);
   folder.saveReplay({
     records: summary.items.length,
     pages: summary.pages,
-    ended: summary.ended,
+    ended: summary.endedText,
     warnings: summary.warnings,
     durationMs: summary.durationMs,
     goldenOk: summary.comparison?.ok ?? true,
@@ -113,16 +113,16 @@ export async function replayRecording(folder: RecordingFolder, opts: ReplayRecor
  * Items are compared with that Recording's marked values. Nothing is saved.
  */
 export function replayWorkflow(workflow: Workflow, opts: ReplayRecordingOptions & { comparedWith?: Recording } = {}): Promise<ReplaySummary> {
-  return run(workflow, opts.comparedWith, opts);
+  return replayAndCompare(workflow, opts.comparedWith, opts);
 }
 
 /** Plain-English lines describing an Unattended test or a Replay, the same wording everywhere. */
 export function describeReplay(s: ReplaySummary): string[] {
   const lines: string[] = [];
-  if (s.end) {
+  if (s.endReason) {
     const n = `${s.items.length}${s.capped ? "+" : ""}`;
     lines.push(`${n} Item${n === "1" ? "" : "s"} from ${s.pages} page${s.pages === 1 ? "" : "s"} in ${(s.durationMs / 1000).toFixed(1)} s`);
-    lines.push(`Ended: ${s.ended}`);
+    lines.push(`Ended: ${s.endedText}`);
   }
   if (s.comparison) {
     if (s.comparison.ok) lines.push(`✓ your ${s.comparison.checked} marked Items match`);
@@ -151,11 +151,11 @@ function compile(folder: RecordingFolder, recording: Recording): Compiled {
 }
 
 function failed(error: string, warnings: string[] = []): ReplaySummary {
-  return { ok: false, items: [], pages: 0, durationMs: 0, ended: "It did not run.", capped: false, error, warnings };
+  return { ok: false, items: [], pages: 0, durationMs: 0, endedText: "It did not run.", capped: false, error, warnings };
 }
 
 /** Runs the Workflow and compares its Items with the marked values. */
-async function run(workflow: Workflow, recording: Recording | undefined, opts: ReplayRecordingOptions): Promise<ReplaySummary> {
+async function replayAndCompare(workflow: Workflow, recording: Recording | undefined, opts: ReplayRecordingOptions): Promise<ReplaySummary> {
   let pages = 1;
   let found = 0;
   let lastPageWhy = "";
@@ -182,7 +182,7 @@ async function run(workflow: Workflow, recording: Recording | undefined, opts: R
   } catch (e) {
     return { ...failed(`Replaying the Recording failed: ${(e as Error).message}`), workflow };
   }
-  const ended = {
+  const endedText = {
     "last-page": `Reached the last page (${lastPageWhy || "no next page"}).`,
     "max-pages": "Stopped at the page limit; there may be more.",
     "max-items": `Stopped at the ${opts.maxItems}-Item limit; there may be more.`,
@@ -194,8 +194,8 @@ async function run(workflow: Workflow, recording: Recording | undefined, opts: R
     items: result.items,
     pages,
     durationMs: result.durationMs,
-    end: result.ended,
-    ended,
+    endReason: result.ended,
+    endedText,
     capped: result.ended === "max-items" || result.ended === "max-pages",
     warnings: result.warnings,
     workflow,

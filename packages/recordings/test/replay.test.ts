@@ -54,7 +54,7 @@ describe("the Unattended test", () => {
     expect(summary.items).toHaveLength(20);
     expect(summary.pages).toBe(2);
     expect(summary.capped).toBe(true);
-    expect(summary.ended).toBe("Stopped at the 20-Item limit; there may be more.");
+    expect(summary.endedText).toBe("Stopped at the 20-Item limit; there may be more.");
     expect(summary.comparison).toMatchObject({ ok: true, checked: 2 });
 
     expect(folder.workflow()).toMatchObject({ source: { country: "GB", name: "Practice Site" } });
@@ -86,15 +86,15 @@ describe("a full Replay", () => {
     expect(summary.items.map((i) => i.filing_id)).toEqual(FILINGS.map((f) => f.id));
     expect(summary.pages).toBe(3);
     expect(summary.capped).toBe(false);
-    expect(summary.end).toBe("last-page");
-    expect(summary.ended).toMatch(/^Reached the last page \(.+\)\.$/);
+    expect(summary.endReason).toBe("last-page");
+    expect(summary.endedText).toMatch(/^Reached the last page \(.+\)\.$/);
     expect(summary.warnings).toEqual([]);
 
-    expect(folder.replay()).toMatchObject({ records: 25, pages: 3, ended: summary.ended, warnings: [], goldenOk: true });
+    expect(folder.replay()).toMatchObject({ records: 25, pages: 3, ended: summary.endedText, warnings: [], goldenOk: true });
     expect(folder.items()).toEqual(summary.items);
 
     const lines = describeReplay(summary);
-    expect(lines).toEqual([expect.stringMatching(/^25 Items from 3 pages in \d+\.\d s$/), `Ended: ${summary.ended}`, "✓ your 2 marked Items match"]);
+    expect(lines).toEqual([expect.stringMatching(/^25 Items from 3 pages in \d+\.\d s$/), `Ended: ${summary.endedText}`, "✓ your 2 marked Items match"]);
     expect(describeReplay(test)).toContain("✓ your 2 marked Items match");
   });
 
@@ -107,7 +107,7 @@ describe("a full Replay", () => {
 
     expect(summary.ok).toBe(true);
     expect(folder.workflow()).toMatchObject({ source: { country: PLACEHOLDER_MARKET, name: "127.0.0.1" } });
-    expect(summary.ended).toBe("Stopped at the 5-Item limit; there may be more.");
+    expect(summary.endedText).toBe("Stopped at the 5-Item limit; there may be more.");
   });
 
   it("finishes with the No items extracted warning when the List is empty", async () => {
@@ -122,7 +122,7 @@ describe("a full Replay", () => {
     const summary = await replayRecording(folder);
 
     expect(summary.items).toEqual([]);
-    expect(summary.end).toBe("last-page");
+    expect(summary.endReason).toBe("last-page");
     expect(summary.warnings).toEqual([NO_ITEMS_WARNING]);
     expect(summary.comparison).toBeUndefined();
     expect(describeReplay(summary)).toContain(`warning: ${NO_ITEMS_WARNING}`);

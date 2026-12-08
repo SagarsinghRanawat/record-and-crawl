@@ -3,7 +3,8 @@
  *   WEBCRAWLER_BROWSER_CHANNEL (if set) → Playwright's bundled Chromium (Docker/CI) → installed Chrome → installed Edge.
  */
 import { chromium, type Browser, type LaunchOptions } from "playwright";
-import { readSettings, type RequestIdentity } from "@webcrawler/dsl";
+import type { RequestIdentity } from "@webcrawler/dsl";
+import { readSettings } from "@webcrawler/settings";
 
 export interface LaunchBrowserOptions {
   headless?: boolean;

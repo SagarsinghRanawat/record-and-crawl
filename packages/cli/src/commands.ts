@@ -6,16 +6,17 @@
  *   webcrawler replay <recording-folder | workflow.json> [--golden RECORDING_FOLDER] [--headed] [--max-items N] [--out FILE]
  */
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { compileDraft } from "@webcrawler/compiler";
-import { formatIssues, parseRequestIdentity, validateWorkflow, type WorkflowStep } from "@webcrawler/dsl";
+import { formatIssues, parseRequestIdentity, validateWorkflow, type Workflow, type WorkflowStep } from "@webcrawler/dsl";
 import type { ReplayEvent } from "@webcrawler/executor";
 import { startRecording } from "@webcrawler/recorder";
 import {
   createRecordingFolder,
   describeReplay,
   openRecordingFolder,
+  RecordingFolderError,
   replayRecording,
   replayWorkflow,
   runUnattendedTest,
@@ -115,20 +116,27 @@ async function compile(args: string[], io: Io): Promise<number> {
   const opts: Parameters<typeof compileDraft>[1] = { country: values.country, sourceName: values["source-name"] };
   const workflowId = values["workflow-id"] ?? values["flow-id"];
   if (workflowId) opts.workflowId = workflowId;
-  const result = compileDraft(openRecordingFolder(dir).recording(), opts);
-  const out = resolve(values.out ?? join(dir, "flow.draft.json"));
-  mkdirSync(dirname(out), { recursive: true });
-  writeFileSync(out, JSON.stringify(result.workflow, null, 2) + "\n");
+  const folder = openRecordingFolder(dir);
+  const result = compileDraft(folder.recording(), opts);
 
   const strategies = (result.workflow.strategies ?? []) as { id: string; steps: WorkflowStep[] }[];
   for (const s of strategies) io.out([`strategy "${s.id}":`, ...outline(s.steps)].join("\n"));
   for (const w of result.warnings) io.out(`warning: ${w}`);
-  if (!result.valid) {
-    io.err(`\nDraft Workflow is NOT valid:\n${formatIssues(result.issues)}`);
-    io.err(`Written anyway for inspection: ${out}`);
+  // Every write goes through the Recording folder, which checks the Workflow first: an invalid draft is never saved.
+  let saved: Workflow;
+  try {
+    saved = folder.saveWorkflow(result.workflow);
+  } catch (e) {
+    if (!(e instanceof RecordingFolderError)) throw e;
+    io.err(`\nDraft Workflow is NOT valid, so it was not saved:\n${result.valid ? e.message : formatIssues(result.issues)}`);
     return 1;
   }
-  io.out(`\nValid draft Workflow written to ${out}`);
+  if (values.out) {
+    const out = resolve(values.out);
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, JSON.stringify(saved, null, 2) + "\n");
+  }
+  io.out(`\nValid draft Workflow saved in ${folder.dir}${values.out ? ` and written to ${resolve(values.out)}` : ""}`);
   return 0;
 }
 

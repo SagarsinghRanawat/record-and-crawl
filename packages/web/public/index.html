@@ -123,7 +123,7 @@
       <h2>How recording works</h2>
       <ol class="how">
         <li>Click through the site to the list you want, like a normal visitor.</li>
-        <li>In the toolbar (bottom-right of that window): for a list, mark two entries. Then mark each value you want and give it a key, like <i>headline</i> or <i>price</i>. A page that is not a list gives one record. If the toolbar covers something, drag it by its title, or use ⇆ and – to move or shrink it.</li>
+        <li>In the toolbar (bottom-right of that window): for a list, mark two entries. Then mark each value you want and give it a key, like <i>headline</i> or <i>price</i>. A page that is not a list gives one Item. If the toolbar covers something, drag it by its title, or use ⇆ and – to move or shrink it.</li>
         <li>Press <b>Finish recording</b>. The crawler makes a Workflow and replays it on its own and shows what it found below.</li>
       </ol>
       <div class="actions">
@@ -219,6 +219,12 @@
       return;
     }
     const rows = list.map((r) => {
+      if (r.broken) {
+        // The Recording file cannot be read: say why, and offer only Delete.
+        return `<tr>
+        <td colspan="5"><b>${esc(r.id)}</b> <span class="chip">broken</span>${(r.problems || []).map((p) => `<div class="warn">⚠ ${esc(p)}</div>`).join("")}</td>
+        <td style="white-space:nowrap"><button class="small danger" data-delete="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""}>Delete</button></td></tr>`;
+      }
       const marks = [
         r.listCount ? `list of ${r.listCount}` : "no list",
         `${r.fields.length} field${r.fields.length === 1 ? "" : "s"}`,

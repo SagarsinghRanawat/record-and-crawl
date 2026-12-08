@@ -2,7 +2,7 @@
  * The local demo server end to end: form validation, a recording of the practice site started from the API (driven
  * headless), the automatic check and compile, the recordings list, a full replay, and one-job-at-a-time.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -286,7 +286,7 @@ describe("local web server", () => {
     expect(JSON.stringify(flow)).toContain('"type":"download","field":"pdf"');
   });
 
-  it("custom keys: a page that is not a list gives one record", async () => {
+  it("custom keys: a page that is not a list gives one Item", async () => {
     const notices = new URL("/notices", (await state()).practiceUrl).toString();
     expect(
       (await post("/api/record", { url: notices, source: "One page" })).status,
@@ -411,5 +411,20 @@ describe("local web server", () => {
       (await fetch(new URL("/api/recordings/%E0%A4%A/records", server.url)))
         .status,
     ).toBe(400);
+  });
+
+  it("lists a folder whose Recording file is corrupt as a broken entry that says why", async () => {
+    const broken = join(dir, "broken-folder");
+    mkdirSync(broken);
+    writeFileSync(join(broken, "bundle.json"), "{ not json");
+    try {
+      const entry = (await state()).recordings.find((r) => r.id === "broken-folder");
+      expect(entry).toBeDefined();
+      expect(entry!.broken).toBe(true);
+      expect(entry!.problems?.join(" ")).toMatch(/bundle.json/);
+      expect(entry!.hasWorkflow).toBe(false);
+    } finally {
+      rmSync(broken, { recursive: true, force: true });
+    }
   });
 });
