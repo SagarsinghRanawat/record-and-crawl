@@ -131,6 +131,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   let job: Job | null = null;
   let recording: RecordingSession | undefined;
   let tutorial: TutorialHandle | undefined;
+  let replayAbort: AbortController | undefined;
 
   const busy = () => !!job && (job.phase === "running" || job.phase === "checking" || job.phase === "replaying");
   const update = (patch: Partial<Job>) => {
@@ -231,27 +232,38 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     });
   }
 
-  function startReplayJob(id: string) {
+  /** Replays a recording's flow: hidden and fast, or (watch) in a visible window, slowed down with highlights. */
+  function startReplayJob(id: string, watch: boolean) {
     const dir = folder(id);
     const parsed = validateFlow(readJson(join(dir, "flow.draft.json")));
     if (!parsed.ok) throw new HttpError(400, "This recording has no valid flow to replay.");
     const flow = parsed.flow;
-    begin({ kind: "replay", id, title: `Replaying ${flow.title}`, phase: "replaying", message: "Starting a hidden browser…" });
+    begin({
+      kind: "replay",
+      id,
+      title: `${watch ? "Watching" : "Replaying"} ${flow.title}`,
+      phase: "replaying",
+      message: watch ? "Opening a browser window: watch the crawler click through and read each entry…" : "Starting a hidden browser…",
+    });
+    const abort = (replayAbort = new AbortController());
     run(async () => {
       let pages = 1;
       let found = 0;
       const ro: Parameters<typeof replayFlow>[1] = {
-        headless: true,
+        // Watch: a visible window (unless the server itself runs headless, as in tests).
+        headless: !watch || headless,
+        watch,
+        signal: abort.signal,
         maxRecords: opts.maxReplayRecords ?? 500,
         onEvent: (e) => {
           if (e.type === "page") pages = Math.max(pages, e.page);
           else if (e.type === "record") found += 1;
           else return;
-          update({ message: `Replaying: page ${pages} · ${found} records…` });
+          update({ message: `${watch ? "Watching" : "Replaying"}: page ${pages} · ${found} records…` });
         },
       };
       if (opts.channel) ro.channel = opts.channel;
-      const result = await replayFlow(flow, ro);
+      const result = await replayFlow(flow, ro).finally(() => (replayAbort = undefined));
       const bundle = readBundle(dir);
       const golden = compareWithGolden(flow, result.records, bundle.golden, bundle.annotations.list?.pageUrl ?? bundle.finalUrl);
       writeJson(join(dir, "records.json"), result.records);
@@ -259,7 +271,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       writeJson(join(dir, "replay.json"), summary);
       update({
         phase: result.records.length && golden.ok ? "done" : "failed",
-        message: `Replay found ${result.records.length} records on ${pages} page(s) in ${(result.durationMs / 1000).toFixed(1)} s${golden.ok ? "." : ", but they do not match the marked values."}`,
+        message: `${abort.signal.aborted ? "Stopped. " : ""}Replay found ${result.records.length} records on ${pages} page(s) in ${(result.durationMs / 1000).toFixed(1)} s${golden.ok ? "." : ", but they do not match the marked values."}`,
       });
     });
   }
@@ -281,6 +293,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   async function stopJob() {
     if (recording) await recording.stop();
     else if (tutorial) await tutorial.page.close();
+    else if (replayAbort) replayAbort.abort();
     else throw new HttpError(409, "Nothing to stop.");
   }
 
@@ -361,7 +374,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       if (path === "/api/stop") return send(res, 202, (await stopJob(), job));
       if (path === "/api/focus") return send(res, 200, (await focusJob(), job));
       const replay = /^\/api\/recordings\/([^/]+)\/replay$/.exec(path);
-      if (replay) return send(res, 202, (startReplayJob(decodeURIComponent(replay[1]!)), job));
+      if (replay) return send(res, 202, (startReplayJob(decodeURIComponent(replay[1]!), body.watch === true), job));
       const del = /^\/api\/recordings\/([^/]+)\/delete$/.exec(path);
       if (del) return send(res, 200, (deleteRecording(decodeURIComponent(del[1]!)), { deleted: true }));
     }

@@ -121,4 +121,37 @@ describe("minimal replay on the fixture site", () => {
       { key: FILINGS[1]!.id, field: "title", expected: "Something else", actual: FILINGS[1]!.name },
     ]);
   });
+
+  it("says plainly when the site refuses the page (HTTP error)", async () => {
+    const flow = fixtureFlow();
+    (flow.strategies[0]!.steps[0] as { url: string }).url = `${site.url}/no-such-page`;
+    await expect(replayFlow(flow, { browser })).rejects.toThrow(/step "open": the site answered 404 .*try watching the replay in a visible browser/);
+  });
+
+  it("watch mode outlines elements as it goes and still extracts everything", async () => {
+    const outlined: string[] = [];
+    const { records } = await replayFlow(fixtureFlow({ maxPages: 1 }), {
+      browser,
+      watch: true,
+      headless: true,
+      onEvent: (e) => {
+        if (e.type === "step") outlined.push(e.stepType);
+      },
+    });
+    expect(records).toHaveLength(10);
+    expect(outlined).toContain("click");
+  });
+
+  it("stops on the abort signal and keeps the records found so far", async () => {
+    const abort = new AbortController();
+    const { records } = await replayFlow(fixtureFlow(), {
+      browser,
+      signal: abort.signal,
+      onEvent: (e) => {
+        if (e.type === "record" && !abort.signal.aborted) abort.abort();
+      },
+    });
+    expect(records.length).toBeGreaterThanOrEqual(1);
+    expect(records.length).toBeLessThan(FILINGS.length);
+  });
 });

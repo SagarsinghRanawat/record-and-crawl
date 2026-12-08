@@ -74,6 +74,13 @@ describe("local web server", () => {
     const records = (await (await fetch(new URL(`/api/recordings/${rec!.id}/records`, server.url))).json()) as unknown[];
     expect(records).toHaveLength(FILINGS.length);
     expect((await state()).recordings[0]!.replay).toMatchObject({ records: FILINGS.length, goldenOk: true });
+
+    // A watched replay (headless in tests) can be stopped part-way.
+    expect((await post(`/api/recordings/${rec!.id}/replay`, { watch: true })).status).toBe(202);
+    expect((await post("/api/stop", {})).status).toBe(202);
+    await until(() => server.job()?.phase !== "replaying", "the stopped replay");
+    expect(server.job()).toMatchObject({ kind: "replay" });
+    expect(server.job()?.phase).not.toBe("failed");
   });
 
   it("custom keys: a list with user-named keys and a file link, deduped on all values", async () => {

@@ -156,11 +156,12 @@
       : `<div class="icon ${j.phase === "done" ? "ok" : "bad"}" id="job-icon">${j.phase === "done" ? "✓" : "!"}</div>`;
     $("job-title").textContent = j.title;
     $("job-message").textContent = j.message;
-    $("stop").hidden = !(j.phase === "running" && (j.kind === "record" || j.kind === "tutorial"));
-    $("stop").textContent = j.kind === "tutorial" ? "Stop tutorial" : "Stop recording";
-    $("focus").hidden = $("stop").hidden;
+    const windowed = j.phase === "running" && (j.kind === "record" || j.kind === "tutorial");
+    $("stop").hidden = !(windowed || j.phase === "replaying");
+    $("stop").textContent = j.kind === "tutorial" ? "Stop tutorial" : j.kind === "replay" ? "Stop replay" : "Stop recording";
+    $("focus").hidden = !windowed;
     $("focus").textContent = j.kind === "tutorial" ? "Show tutorial window" : "Show recording window";
-    for (const b of document.querySelectorAll("#start, #tutorial, [data-replay]")) b.disabled = busy();
+    for (const b of document.querySelectorAll("#start, #tutorial, [data-replay], [data-watch]")) b.disabled = busy();
   }
 
   function when(iso) {
@@ -204,7 +205,8 @@
         <td>${checkCell(r)}</td>
         <td>${replayCell(r)}</td>
         <td style="white-space:nowrap">
-          ${r.hasFlow ? `<button class="small" data-replay="${esc(r.id)}"${busy() ? " disabled" : ""}>Replay all</button>` : ""}
+          ${r.hasFlow ? `<button class="small primary" data-watch="${esc(r.id)}"${busy() ? " disabled" : ""} title="Replay in a visible browser window, slowed down, highlighting each click and entry">Watch replay</button>
+          <button class="small" data-replay="${esc(r.id)}"${busy() ? " disabled" : ""} title="Replay in a hidden browser, as fast as possible">Replay all</button>` : ""}
           ${r.check || r.replay ? `<button class="small" data-records="${esc(r.id)}">${open === r.id ? "Hide" : "Records"}</button>` : ""}
           <button class="small danger" data-delete="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""}>Delete</button>
         </td></tr>`;
@@ -259,6 +261,7 @@
   $("stop").addEventListener("click", () => api("/api/stop", {}).catch((err) => alert(err.message)));
   $("recordings").addEventListener("click", async (e) => {
     const replay = e.target.closest("[data-replay]");
+    const watch = e.target.closest("[data-watch]");
     const records = e.target.closest("[data-records]");
     const del = e.target.closest("[data-delete]");
     if (del) {
@@ -270,8 +273,9 @@
         if (open === del.dataset.delete) { open = null; openRecords = []; }
         await refresh();
       } catch (err) { alert(err.message); }
-    } else if (replay) {
-      try { state.job = await api(`/api/recordings/${encodeURIComponent(replay.dataset.replay)}/replay`, {}); renderJob(); } catch (err) { alert(err.message); }
+    } else if (replay || watch) {
+      const id = (replay || watch).dataset[replay ? "replay" : "watch"];
+      try { state.job = await api(`/api/recordings/${encodeURIComponent(id)}/replay`, { watch: !!watch }); renderJob(); } catch (err) { alert(err.message); }
     } else if (records) {
       const id = records.dataset.records;
       if (open === id) { open = null; openRecords = []; } else { open = id; await loadRecords(id); }

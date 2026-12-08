@@ -9,6 +9,7 @@
 import type { Flow, FlowStep } from "@webcrawler/dsl";
 import type { Browser, Locator, Page } from "playwright";
 import { launchBrowser } from "./browser.js";
+import { bringWindowToFront } from "./window.js";
 import { resolveOnce, resolveWithin, type Root, type Selector } from "./locators.js";
 import { applyRegex, applyTransforms } from "./transforms.js";
 
@@ -34,6 +35,13 @@ export interface ReplayOptions {
   onEvent?: (e: ReplayEvent) => void;
   /** Reuse an existing browser (tests). */
   browser?: Browser;
+  /**
+   * Watch mode: a visible window in front, slowed down, scrolling to and outlining each element before it is clicked
+   * and each list entry as it is read, so a person can follow the replay.
+   */
+  watch?: boolean;
+  /** Stops the replay; the records found so far are returned. */
+  signal?: AbortSignal;
 }
 
 export interface ReplayResult {
@@ -67,6 +75,31 @@ interface Ctx {
 }
 
 const SUPPORTED_PAGINATION = new Set(["nextButton"]);
+
+/** Watch mode: scroll the element into view and outline it for a moment (clicks orange, list entries blue). */
+async function show(ctx: Ctx, el: Locator, kind: "action" | "item" = "action"): Promise<void> {
+  if (!ctx.opts.watch) return;
+  await el
+    .evaluate(
+      (e, k) => {
+        const h = e as HTMLElement;
+        h.scrollIntoView({ block: "center", behavior: "smooth" });
+        const [outline, offset] = [h.style.outline, h.style.outlineOffset];
+        h.style.outline = k === "action" ? "3px solid #f59e0b" : "2px solid #2563eb";
+        h.style.outlineOffset = "2px";
+        setTimeout(
+          () => {
+            h.style.outline = outline;
+            h.style.outlineOffset = offset;
+          },
+          k === "action" ? 900 : 450,
+        );
+      },
+      kind,
+    )
+    .catch(() => undefined);
+  await new Promise((r) => setTimeout(r, kind === "action" ? 700 : 250));
+}
 
 function timeoutFor(step: FlowStep, ctx: Ctx): number {
   return step.timeout ?? ctx.flow.timeout ?? ctx.opts.timeoutMs ?? 30_000;
@@ -116,9 +149,18 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
     case "setViewport":
       await page.setViewportSize({ width: step.width, height: step.height });
       return;
-    case "navigate":
-      await page.goto(step.url, { waitUntil: "domcontentloaded", timeout });
+    case "navigate": {
+      const res = await page.goto(step.url, { waitUntil: "domcontentloaded", timeout });
+      if (res && res.status() >= 400) {
+        const title = await page.title().catch(() => "");
+        throw new StepError(
+          step.id,
+          `the site answered ${res.status()}${title ? ` (“${title}”)` : ""} instead of the page. ` +
+            (ctx.opts.watch ? "It may be refusing automated browsers or limiting requests." : "Some sites refuse hidden (headless) browsers: try watching the replay in a visible browser."),
+        );
+      }
       return;
+    }
     case "waitForElement": {
       const op = step.operator ?? "==";
       const want = step.count ?? 1;
@@ -140,20 +182,27 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
     }
     case "click": {
       const el = await locate(ctx, step);
+      await show(ctx, el);
       await el.click({ timeout });
       const nav = step.assertedEvents?.find((e) => e.type === "navigation" && e.url);
       if (nav?.url) await page.waitForURL(nav.url, { timeout, waitUntil: "domcontentloaded" }).catch(() => undefined);
       return;
     }
-    case "doubleClick":
-      await (await locate(ctx, step)).dblclick({ timeout });
+    case "doubleClick": {
+      const el = await locate(ctx, step);
+      await show(ctx, el);
+      await el.dblclick({ timeout });
       return;
+    }
     case "hover":
       await (await locate(ctx, step)).hover({ timeout });
       return;
-    case "change":
-      await (await locate(ctx, step)).fill(step.value, { timeout });
+    case "change": {
+      const el = await locate(ctx, step);
+      await show(ctx, el);
+      await el.fill(step.value, { timeout });
       return;
+    }
     case "keyDown":
       await page.keyboard.down(step.key);
       return;
@@ -171,6 +220,7 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
       const n = Math.min(r.count, step.maxItems ?? Infinity);
       for (let i = 0; i < n; i++) {
         ctx.vars.set(step.as, r.locator.nth(i));
+        await show(ctx, r.locator.nth(i), "item");
         const outer = ctx.record;
         ctx.record = {};
         await runSteps(step.steps, ctx);
@@ -229,6 +279,7 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
         );
         if (disabled || !(await el.isVisible())) return;
         const before = await pageSignature(page);
+        await show(ctx, el);
         await el.click({ timeout });
         const deadline = Date.now() + timeout;
         while ((await pageSignature(page)) === before) {
@@ -258,11 +309,15 @@ export async function replayFlow(flow: Flow, opts: ReplayOptions = {}): Promise<
 
   const started = Date.now();
   const events: ReplayEvent[] = [];
-  const launch: { headless: boolean; channel?: string } = { headless: opts.headless ?? true };
+  const launch: { headless: boolean; channel?: string; slowMo?: number } = { headless: opts.headless ?? !opts.watch };
+  if (opts.watch) launch.slowMo = 120;
   if (opts.channel !== undefined) launch.channel = opts.channel;
   const browser = opts.browser ?? (await launchBrowser(launch));
   const context = await browser.newContext();
   const page = await context.newPage();
+  if (opts.watch && !launch.headless) await bringWindowToFront(page, "normal");
+  const stop = () => void context.close().catch(() => undefined);
+  opts.signal?.addEventListener("abort", stop, { once: true });
   const ctx: Ctx = {
     page,
     flow,
@@ -278,10 +333,14 @@ export async function replayFlow(flow: Flow, opts: ReplayOptions = {}): Promise<
   };
   try {
     await runSteps(strategy.steps, ctx);
+    if (opts.watch) await new Promise((r) => setTimeout(r, 1500)); // let the watcher see the end
   } catch (e) {
-    if (!(e instanceof StopReplay)) throw e;
+    // Stopped on purpose (record limit, or the signal) or the watcher closed the window: keep what was found.
+    const closed = opts.watch && page.isClosed();
+    if (!(e instanceof StopReplay) && !opts.signal?.aborted && !closed) throw e;
   } finally {
-    await context.close();
+    opts.signal?.removeEventListener("abort", stop);
+    await context.close().catch(() => undefined);
     if (!opts.browser) await browser.close();
   }
   return { records: ctx.records, events, durationMs: Date.now() - started };
