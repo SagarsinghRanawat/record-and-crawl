@@ -75,8 +75,40 @@ describe("local web server", () => {
     expect((await state()).recordings[0]!.replay).toMatchObject({ records: FILINGS.length, goldenOk: true });
   });
 
+  it("stops a recording from the toolbar (two clicks) and deletes it", async () => {
+    const { practiceUrl } = await state();
+    expect((await post("/api/record", { url: practiceUrl, country: "GB", source: "Stop me" })).status).toBe(202);
+    await until(() => !!server.activePage(), "the recording browser");
+    const page = server.activePage()!;
+    const stop = page.locator("#stop-rec");
+    await stop.click();
+    await expect.poll(() => stop.textContent()).toBe("Click again to stop");
+    await stop.click();
+    await until(() => server.job()?.phase === "failed", "the stop");
+    expect(server.job()?.message).toMatch(/Stopped before/);
+
+    const stopped = (await state()).recordings.find((r) => r.source === "Stop me")!;
+    expect(stopped.status).toBe("aborted");
+    const del = await post(`/api/recordings/${stopped.id}/delete`, {});
+    expect(del.status).toBe(200);
+    expect((await state()).recordings.some((r) => r.id === stopped.id)).toBe(false);
+    expect(existsSync(join(dir, stopped.id))).toBe(false);
+  });
+
+  it("stops the tutorial from the toolbar", async () => {
+    expect((await post("/api/tutorial", {})).status).toBe(202);
+    await until(() => !!server.activePage(), "the tutorial browser");
+    const stop = server.activePage()!.locator("#stop-rec");
+    await expect.poll(() => stop.textContent()).toBe("Stop tutorial");
+    await stop.click();
+    await stop.click();
+    await until(() => server.job()?.phase === "failed", "the tutorial to stop");
+    expect(server.job()?.message).toMatch(/0 of 3 lessons/);
+  });
+
   it("refuses unknown recordings", async () => {
     expect((await post("/api/recordings/..%2F..%2Fetc/replay", {})).status).toBe(404);
     expect((await fetch(new URL("/api/recordings/nope/records", server.url))).status).toBe(404);
+    expect((await post("/api/recordings/nope/delete", {})).status).toBe(404);
   });
 });

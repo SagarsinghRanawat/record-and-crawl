@@ -7,7 +7,7 @@
  * - Once a list is marked, every entry it matches gets a dashed outline; saved fields show their row 1 and row 2 values.
  * - Optional coach panel (guided tutorial), rendered from views Node pushes. It sits beside what to click next, with an
  *   arrow and a pulsing ring (view.point), or above the toolbar when there is nothing to point at.
- * Node side bindings: __wcAction, __wcMark (may refuse a mark), __wcState, __wcFinish, __wcCoach (see src/session.ts).
+ * Node side bindings: __wcAction, __wcMark (may refuse a mark), __wcState, __wcFinish, __wcCoach, __wcStop (see src/session.ts).
  * Recording state (marks, mode) lives in Node so it survives page navigations.
  */
 (() => {
@@ -459,6 +459,7 @@
         button { background: #374151; color: #f9fafb; border: 0; border-radius: 6px; padding: 5px 8px; cursor: pointer; }
         button.active { background: #2563eb; }
         button.primary { background: #16a34a; }
+        button.danger { background: #b91c1c; }
         select, input { width: 100%; margin-top: 4px; padding: 4px; border-radius: 4px; border: 0; color: #111; }
         .status { margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: #1f2937; color: #d1d5db; min-height: 1.4em; white-space: pre-line; }
         .status.ok { background: #14532d; color: #dcfce7; }
@@ -527,7 +528,7 @@
         </div>
         <div class="marks" id="marks"></div>
         <label>Dedupe key<select id="dedupe"></select></label>
-        <div class="row"><button id="finish" class="primary">Finish recording</button></div>
+        <div class="row"><button id="finish" class="primary">Finish recording</button><button id="stop-rec" class="danger" title="Stop now and close this window">Stop recording</button></div>
         <div class="status" id="status">Click through the site. Then mark the list, fields and next page.</div>
       </div>
       <div id="highlight" style="position:fixed;pointer-events:none;border:2px solid #2563eb;background:rgba(37,99,235,.12);display:none;"></div>
@@ -571,6 +572,22 @@
       } else renderMarks();
     });
     root.getElementById("finish").addEventListener("click", finish);
+    // Stop asks for a second click (browser confirm dialogs are dismissed in automated browsers).
+    let stopArmed = 0;
+    root.getElementById("stop-rec").addEventListener("click", (e) => {
+      const b = e.currentTarget;
+      if (Date.now() - stopArmed > 3000) {
+        stopArmed = Date.now();
+        b.textContent = "Click again to stop";
+        setTimeout(() => {
+          if (Date.now() - stopArmed >= 3000) b.textContent = stopLabel();
+        }, 3100);
+        return;
+      }
+      b.disabled = true;
+      b.textContent = "Stopping…";
+      send("__wcStop", {});
+    });
     root.getElementById("coach-buttons").addEventListener("click", (e) => {
       const b = e.target.closest && e.target.closest("[data-coach]");
       if (b) send("__wcCoach", { button: b.dataset.coach });
@@ -656,6 +673,8 @@
   function renderCoach(view) {
     if (!ui) return;
     state.coach = view;
+    const stopBtn = ui.getElementById("stop-rec");
+    if (!stopBtn.disabled) stopBtn.textContent = stopLabel();
     const c = ui.getElementById("coach");
     if (!view) {
       c.style.display = "none";
@@ -821,6 +840,8 @@
     }
   }
   window.__wcCoachRender = renderCoach;
+
+  const stopLabel = () => (state.coach ? "Stop tutorial" : "Stop recording");
 
   function setMode(m) {
     mode = m;

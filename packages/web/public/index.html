@@ -27,6 +27,8 @@
   button.primary { background: var(--blue); color: #fff; }
   button.go { background: var(--green); color: #fff; }
   button.small { padding: 5px 10px; font-size: 13px; }
+  button.danger { background: #fee2e2; color: #991b1b; }
+  #stop { background: var(--red); color: #fff; }
   button:disabled { opacity: .5; cursor: not-allowed; }
   .link { background: none; padding: 0; color: var(--blue); font-weight: 500; text-decoration: underline; }
   .actions { display: flex; gap: 10px; align-items: center; margin-top: 16px; flex-wrap: wrap; }
@@ -141,6 +143,7 @@
     $("job-title").textContent = j.title;
     $("job-message").textContent = j.message;
     $("stop").hidden = !(j.phase === "running" && (j.kind === "record" || j.kind === "tutorial"));
+    $("stop").textContent = j.kind === "tutorial" ? "Stop tutorial" : "Stop recording";
     for (const b of document.querySelectorAll("#start, #tutorial, [data-replay]")) b.disabled = busy();
   }
 
@@ -186,6 +189,7 @@
         <td style="white-space:nowrap">
           ${r.hasFlow ? `<button class="small" data-replay="${esc(r.id)}"${busy() ? " disabled" : ""}>Replay all</button>` : ""}
           ${r.check || r.replay ? `<button class="small" data-records="${esc(r.id)}">${open === r.id ? "Hide" : "Records"}</button>` : ""}
+          <button class="small danger" data-delete="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""}>Delete</button>
         </td></tr>`;
       if (open === r.id) html += `<tr class="records"><td colspan="6">${recordsTable(openRecords)}</td></tr>`;
       return html;
@@ -240,7 +244,17 @@
   $("recordings").addEventListener("click", async (e) => {
     const replay = e.target.closest("[data-replay]");
     const records = e.target.closest("[data-records]");
-    if (replay) {
+    const del = e.target.closest("[data-delete]");
+    if (del) {
+      const r = state.recordings.find((x) => x.id === del.dataset.delete);
+      const name = r && r.source ? r.source : del.dataset.delete;
+      if (!confirm(`Delete the recording “${name}” and all its files? This cannot be undone.`)) return;
+      try {
+        await api(`/api/recordings/${encodeURIComponent(del.dataset.delete)}/delete`, {});
+        if (open === del.dataset.delete) { open = null; openRecords = []; }
+        await refresh();
+      } catch (err) { alert(err.message); }
+    } else if (replay) {
       try { state.job = await api(`/api/recordings/${encodeURIComponent(replay.dataset.replay)}/replay`, {}); renderJob(); } catch (err) { alert(err.message); }
     } else if (records) {
       const id = records.dataset.records;

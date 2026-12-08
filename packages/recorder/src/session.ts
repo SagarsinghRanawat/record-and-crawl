@@ -204,6 +204,10 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     void finalize("finished");
     return { saved: true };
   });
+  // "Stop recording" in the toolbar: keep what was captured (status aborted) and close the browser.
+  await context.exposeBinding("__wcStop", () => {
+    void finalize("aborted");
+  });
   await context.exposeBinding("__wcCoach", (_src, payload: { button: string }) => {
     coach?.onButton?.(payload.button);
   });

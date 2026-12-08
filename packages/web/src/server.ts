@@ -1,6 +1,6 @@
 /**
  * Local demo web server (`npm start`): a home page to start a recording for a URL, or the guided tutorial, and a list
- * of saved recordings with their check result and a full replay.
+ * of saved recordings with their check result, a full replay and delete.
  *
  * Everything runs on this computer: the recording browser opens as a normal window next to the home page. One job at a
  * time. It listens on 127.0.0.1 only and accepts only JSON POSTs (a page on another site cannot send those without a
@@ -12,7 +12,7 @@
  *   flow.draft.json  the compiled draft flow
  *   records.json / replay.json   the last full replay and its summary
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -184,7 +184,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       });
       const { bundle } = await recording.finished.finally(() => (recording = undefined));
       if (bundle.status !== "finished") {
-        update({ phase: "failed", message: "The browser was closed before “Finish recording”. What was recorded so far is kept." });
+        update({ phase: "failed", message: "Stopped before “Finish recording”. What was recorded so far is kept: delete it below if you do not need it." });
         return;
       }
       update({ phase: "checking", message: "Checking: the crawler is replaying your recording on its own…" });
@@ -250,6 +250,14 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
         message: `Replay found ${result.records.length} records on ${pages} page(s) in ${(result.durationMs / 1000).toFixed(1)} s${golden.ok ? "." : ", but they do not match the marked values."}`,
       });
     });
+  }
+
+  /** Deletes a recording folder from disk (not while a job is using it). */
+  function deleteRecording(id: string) {
+    const dir = folder(id);
+    if (busy() && job?.id === id) throw new HttpError(409, "This recording is in use. Stop it or wait for it to finish first.");
+    rmSync(dir, { recursive: true, force: true });
+    if (job?.id === id) job = null;
   }
 
   async function stopJob() {
@@ -334,6 +342,8 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       if (path === "/api/stop") return send(res, 202, (await stopJob(), job));
       const replay = /^\/api\/recordings\/([^/]+)\/replay$/.exec(path);
       if (replay) return send(res, 202, (startReplayJob(decodeURIComponent(replay[1]!)), job));
+      const del = /^\/api\/recordings\/([^/]+)\/delete$/.exec(path);
+      if (del) return send(res, 200, (deleteRecording(decodeURIComponent(del[1]!)), { deleted: true }));
     }
     throw new HttpError(404, "Not found.");
   }
