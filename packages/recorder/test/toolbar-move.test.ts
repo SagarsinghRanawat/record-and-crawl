@@ -47,6 +47,6 @@ it("the toolbar can be dragged, sent to another corner and collapsed, and stays 
   await page.goto(`${site.url}/markets`);
   await page.locator(".panel").waitFor();
   expect((await box()).x).toBe(16);
-  const { bundle } = await session.stop();
-  expect(bundle.actions.filter((a) => a.step.type === "click")).toHaveLength(0);
+  const { recording } = await session.stop();
+  expect(recording.actions.filter((a) => a.step.type === "click")).toHaveLength(0);
 });

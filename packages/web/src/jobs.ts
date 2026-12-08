@@ -116,7 +116,7 @@ export function createJobRunner(): JobRunner {
 
     async focus() {
       if (!control?.focus)
-        throw new JobRefused("no-window", "No recording window is open.");
+        throw new JobRefused("no-window", "No Recording window is open.");
       await control.focus();
     },
 

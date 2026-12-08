@@ -51,7 +51,7 @@ export interface Lesson {
   /** How to recognise the right next-page control, or null when the list has only one page. */
   next: { text: string; matches: (fp: Fingerprint) => boolean; target: string } | null;
   noNextText?: string;
-  expected: { records: number; pages: number };
+  expected: { items: number; pages: number };
   noun: string;
   recap: string[];
 }
@@ -84,7 +84,7 @@ export function lessons(): Lesson[] {
       startPath: "/markets",
       listPath: "/filings",
       walk: {
-        text: "Step 1 is the route. Click the “Company filings” tile (it appears after a moment). Each click you make now becomes a step the crawler repeats on every run.",
+        text: "Step 1 is the route. Click the “Company filings” tile (it appears after a moment). Each click you make now becomes a step the crawler repeats on every Replay.",
         done: "You reached the list. That tile click is now step 1 of the route.",
         target: `[data-testid="filings-tile"]`,
       },
@@ -124,7 +124,7 @@ export function lessons(): Lesson[] {
       next: { text: "Press “Mark next page”, then click “Next ›” below the list.", matches: (fp) => fp.tag === "a" && /(^|\s)next(\s|$)/.test(fp.attributes?.class ?? ""),
         target: "a.next",
       },
-      expected: { records: FILINGS.length, pages: Math.ceil(FILINGS.length / PAGE_SIZE) },
+      expected: { items: FILINGS.length, pages: Math.ceil(FILINGS.length / PAGE_SIZE) },
       noun: "filings",
       recap: [
         "Clicks before marking are the route the crawler repeats.",
@@ -171,7 +171,7 @@ export function lessons(): Lesson[] {
         matches: (fp) => fp.attributes?.id === "next-page",
         target: "#next-page",
       },
-      expected: { records: REGISTRY_FILINGS.length, pages: Math.ceil(REGISTRY_FILINGS.length / REGISTRY_PAGE_SIZE) },
+      expected: { items: REGISTRY_FILINGS.length, pages: Math.ceil(REGISTRY_FILINGS.length / REGISTRY_PAGE_SIZE) },
       noun: "filings",
       recap: [
         "Mark the same cell in two different rows: the header row is skipped automatically.",
@@ -207,7 +207,7 @@ export function lessons(): Lesson[] {
       ],
       next: null,
       noNextText: "Look below the list: there is no “Next” or page numbers. Press “There is no next page” in this panel.",
-      expected: { records: NOTICES.length, pages: 1 },
+      expected: { items: NOTICES.length, pages: 1 },
       noun: "notices",
       recap: [
         "When a list has no Next control, mark nothing: the crawler reads the single page.",

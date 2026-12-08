@@ -1,8 +1,8 @@
 /**
- * Local demo web server (`npm start`): a home page to start a recording for a URL, or the guided tutorial, and a list
- * of saved recordings with their check result, a full replay and delete.
+ * Local demo web server (`npm start`): a home page to start a Recording for a URL, or the guided tutorial, and a list
+ * of saved Recordings with their Unattended test result, a full Replay and delete.
  *
- * Everything runs on this computer: the recording browser opens as a normal window next to the home page. One job at a
+ * Everything runs on this computer: the Recording browser opens as a normal window next to the home page. One job at a
  * time, kept by the job runner (`jobs.ts`); the routes here only call it. It listens on 127.0.0.1 only and accepts only JSON POSTs (a page on another site cannot send those without a
  * CORS preflight, which this server never answers). It is a demo, not a service to expose on a network.
  *
@@ -21,7 +21,7 @@ import { join, resolve } from "node:path";
 import { startTutorial } from "@webcrawler/tutorial";
 import {
   parseRequestIdentity,
-  type Flow,
+  type Workflow,
   type RequestIdentity,
 } from "@webcrawler/dsl";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
@@ -50,12 +50,12 @@ export interface WebServerOptions {
   port?: number;
   /** Where recordings are saved. Default: ./recordings */
   recordingsDir?: string;
-  /** Run the recording browser without a window (tests). */
+  /** Run the Recording browser without a window (tests). */
   headless?: boolean;
   channel?: string;
   /** Items kept by a full Replay. Default 500. */
   maxReplayItems?: number;
-  /** Tests only: keeps the recorder toolbar reachable by automated tests (see RecordOptions.openToolbarForTests). */
+  /** Tests only: keeps the recorder toolbar reachable by automated tests (see RecordingOptions.openToolbarForTests). */
   openToolbarForTests?: boolean;
 }
 
@@ -73,8 +73,10 @@ export interface RecordingSummary {
   nextPage: boolean;
   check?: UnattendedTestResult;
   replay?: ReplayResult;
+  hasWorkflow: boolean;
+  /** The same as `hasWorkflow`, kept so scripts that read the old field keep working. */
   hasFlow: boolean;
-  /** User-Agent and extra headers every run sends. */
+  /** User-Agent and extra headers every Replay sends. */
   request?: RequestIdentity;
   /** Files in the Recording folder that could not be read, in plain words. */
   problems?: string[];
@@ -192,8 +194,8 @@ export async function startWebServer(
               ? "A browser window opened. Click through to the list, then use the toolbar: mark two list items, each field and the next page, then press “Finish recording”."
               : "A browser window opened. Click through to the page you want. For a list, “Mark list items” first; then “Mark field” on each value and give it a key. Press “Finish recording” when done.",
         });
-        const { bundle } = await attach(recording, recording.finished);
-        if (bundle.status !== "finished") {
+        const { recording: made } = await attach(recording, recording.finished);
+        if (made.status !== "finished") {
           update({
             phase: "failed",
             message:
@@ -275,18 +277,18 @@ export async function startWebServer(
     );
   }
 
-  /** Replays a recording's flow: hidden and fast, or (watch) in a visible window, slowed down with highlights. */
+  /** Replays a Recording folder's Workflow: hidden and fast, or (watch) in a visible window, slowed down with highlights. */
   function startReplayJob(id: string, watch: boolean) {
     const recordingFolder = folder(id);
-    let flow: Flow | undefined;
+    let workflow: Workflow | undefined;
     try {
-      flow = recordingFolder.workflow();
+      workflow = recordingFolder.workflow();
     } catch {
       /* corrupt: reported in the list */
     }
-    if (!flow)
-      throw new HttpError(400, "This recording has no valid flow to replay.");
-    const title = `${watch ? "Watching" : "Replaying"} ${flow.title}`;
+    if (!workflow)
+      throw new HttpError(400, "This Recording has no valid Workflow to replay.");
+    const title = `${watch ? "Watching" : "Replaying"} ${workflow.title}`;
     const message = watch
       ? "Opening a browser window: watch the crawler click through and read each entry…"
       : "Starting a hidden browser…";
@@ -331,7 +333,7 @@ export async function startWebServer(
     return parsed.identity;
   }
 
-  /** Changes what an existing recording's runs send: its Request identity, in its Workflow and its Recording. */
+  /** Changes what an existing Recording's Replays send: its Request identity, in its Workflow and its Recording. */
   function setIdentity(id: string, body: Record<string, unknown>) {
     const recordingFolder = folder(id);
     if (jobs.inUse(id))
@@ -344,7 +346,7 @@ export async function startWebServer(
       recordingFolder.setRequestIdentity(request);
     } catch (e) {
       if (e instanceof RecordingFolderError)
-        throw new HttpError(400, "These headers would make the flow invalid.");
+        throw new HttpError(400, "These headers would make the Workflow invalid.");
       throw e;
     }
     return list().find((r) => r.id === id);
@@ -367,21 +369,22 @@ export async function startWebServer(
   function list(): RecordingSummary[] {
     const out: RecordingSummary[] = [];
     for (const entry of listRecordings(recordingsDir)) {
-      const { id, recording: bundle, metadata: meta, workflow } = entry;
-      if (!bundle) continue; // without a readable Recording there is nothing to show or replay
+      const { id, recording: saved, metadata: meta, workflow } = entry;
+      if (!saved) continue; // without a readable Recording there is nothing to show or replay
       const s: RecordingSummary = {
         id,
-        url: meta?.url ?? bundle.startUrl,
-        createdAt: meta?.createdAt ?? bundle.createdAt,
-        schema: bundle.annotations.schema,
-        status: bundle.status,
-        fields: bundle.annotations.fields.map((f) => f.field),
-        nextPage: !!bundle.annotations.nextPage,
+        url: meta?.url ?? saved.startUrl,
+        createdAt: meta?.createdAt ?? saved.createdAt,
+        schema: saved.annotations.schema,
+        status: saved.status,
+        fields: saved.annotations.fields.map((f) => f.field),
+        nextPage: !!saved.annotations.nextPage,
+        hasWorkflow: !!workflow,
         hasFlow: !!workflow,
       };
       if (meta) s.country = meta.country;
       if (meta) s.source = meta.source;
-      if (bundle.annotations.list) s.listCount = bundle.annotations.list.count;
+      if (saved.annotations.list) s.listCount = saved.annotations.list.count;
       if (entry.request) s.request = entry.request;
       if (entry.unattendedTest) s.check = entry.unattendedTest;
       if (entry.replay) s.replay = entry.replay;
@@ -441,9 +444,9 @@ export async function startWebServer(
         recordings: list(),
         practiceUrl: new URL("/markets", practice.url).toString(),
       });
-    const records = /^\/api\/recordings\/([^/]+)\/(?:items|records)$/.exec(path);
-    if (method === "GET" && records) {
-      return send(res, 200, folder(idFrom(records[1]!)).items());
+    const items = /^\/api\/recordings\/([^/]+)\/(?:items|records)$/.exec(path);
+    if (method === "GET" && items) {
+      return send(res, 200, folder(idFrom(items[1]!)).items());
     }
     if (method === "POST") {
       const body = await readBody(req);

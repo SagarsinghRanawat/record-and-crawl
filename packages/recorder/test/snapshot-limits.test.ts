@@ -22,24 +22,24 @@ afterAll(async () => {
 });
 
 /** Records the start page plus three clicks on the heading, under the given settings. */
-async function recordWith(env: Record<string, string>): Promise<{ dir: string; bundle: Recording }> {
+async function recordWith(env: Record<string, string>): Promise<{ dir: string; recording: Recording }> {
   Object.assign(process.env, env);
   const dir = mkdtempSync(join(tmpdir(), "wc-limits-"));
   dirs.push(dir);
   const session = await startRecording({ url: `${site.url}/markets`, outDir: dir, headless: true });
   for (let i = 0; i < 3; i++) await session.page.locator("h1").click();
   await expect.poll(async () => (await session.current()).actions.length).toBe(4);
-  const { bundle } = await session.stop();
-  return { dir, bundle };
+  const { recording } = await session.stop();
+  return { dir, recording };
 }
 
 const snapshotFiles = (dir: string) => readdirSync(join(dir, "snapshots"));
 
 describe("snapshot limits", () => {
   it("skips a snapshot over WEBCRAWLER_SNAPSHOT_MAX_MB, keeps the action and notes why", async () => {
-    const { dir, bundle } = await recordWith({ WEBCRAWLER_SNAPSHOT_MAX_MB: "0.0001" });
-    expect(bundle.actions.map((a) => a.step.type)).toEqual(["navigate", "click", "click", "click"]);
-    for (const a of bundle.actions) {
+    const { dir, recording } = await recordWith({ WEBCRAWLER_SNAPSHOT_MAX_MB: "0.0001" });
+    expect(recording.actions.map((a) => a.step.type)).toEqual(["navigate", "click", "click", "click"]);
+    for (const a of recording.actions) {
       expect(a.snapshot).toBeUndefined();
       expect(a.note).toMatch(/^Page snapshot skipped: [\d.]+ MB is over WEBCRAWLER_SNAPSHOT_MAX_MB \(0\.0001 MB\)$/);
     }
@@ -48,13 +48,13 @@ describe("snapshot limits", () => {
 
   it("skips snapshots once the Recording's total would pass WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB", async () => {
     const limitMb = 0.004;
-    const { dir, bundle } = await recordWith({ WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB: String(limitMb) });
-    expect(bundle.actions).toHaveLength(4);
-    const kept = bundle.actions.filter((a) => a.snapshot);
-    const skipped = bundle.actions.filter((a) => !a.snapshot);
+    const { dir, recording } = await recordWith({ WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB: String(limitMb) });
+    expect(recording.actions).toHaveLength(4);
+    const kept = recording.actions.filter((a) => a.snapshot);
+    const skipped = recording.actions.filter((a) => !a.snapshot);
     expect(kept.length).toBeGreaterThan(0);
     expect(skipped.length).toBeGreaterThan(0);
-    expect(bundle.actions.indexOf(kept[0]!)).toBe(0); // the first fits; later ones push the total over
+    expect(recording.actions.indexOf(kept[0]!)).toBe(0); // the first fits; later ones push the total over
     for (const a of kept) expect(a.note).toBeUndefined();
     for (const a of skipped) expect(a.note).toBe("Page snapshot skipped: this Recording's snapshots reached WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB (0.004 MB)");
     const total = snapshotFiles(dir).reduce((n, f) => n + statSync(join(dir, "snapshots", f)).size, 0);
@@ -62,8 +62,8 @@ describe("snapshot limits", () => {
   });
 
   it("keeps every snapshot under the defaults", async () => {
-    const { bundle } = await recordWith({});
-    expect(bundle.actions.every((a) => a.snapshot && !a.note)).toBe(true);
+    const { recording } = await recordWith({});
+    expect(recording.actions.every((a) => a.snapshot && !a.note)).toBe(true);
   });
 
   it("refuses to start with an invalid limit, naming it", async () => {

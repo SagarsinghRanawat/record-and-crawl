@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compileDraft } from "@webcrawler/compiler";
-import { EXTRACTABLE_ROOT_FIELDS, RESERVED_FIELD_NAMES, type FieldSchema, type Flow } from "@webcrawler/dsl";
+import { EXTRACTABLE_ROOT_FIELDS, RESERVED_FIELD_NAMES, type FieldSchema, type Workflow } from "@webcrawler/dsl";
 import { startRecording, type RecordingSession } from "@webcrawler/recorder";
 
 const PAGE = `<!doctype html><html><body style="font:16px sans-serif;padding:40px">
@@ -46,7 +46,7 @@ async function record(schema: FieldSchema): Promise<RecordingSession> {
 
 const compile = async (session: RecordingSession) => {
   const r = compileDraft(await session.current(), { country: "GB", sourceName: "Practice site" });
-  return { issues: r.issues, flow: r.flow as unknown as Flow };
+  return { issues: r.issues, flow: r.flow as unknown as Workflow };
 };
 
 describe("custom keys", () => {
@@ -58,7 +58,7 @@ describe("custom keys", () => {
       for (const name of RESERVED_FIELD_NAMES) {
         await page.locator("#field-key").fill(name);
         await page.locator("#save-field").click();
-        await expect.poll(() => page.locator("#field-msg").textContent()).toContain(`“${name}” is added to every record`);
+        await expect.poll(() => page.locator("#field-msg").textContent()).toContain(`“${name}” is added to every Item`);
       }
       expect((await session.current()).annotations.fields).toEqual([]);
 

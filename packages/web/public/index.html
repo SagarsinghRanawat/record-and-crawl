@@ -58,9 +58,9 @@
   td .url { color: var(--muted); font-size: 12px; word-break: break-all; }
   .chip { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: #e0e7ff; color: #3730a3; margin-right: 6px; }
   .ok { color: var(--green); } .bad { color: var(--red); } .warn { color: #b45309; } .muted { color: var(--muted); }
-  tr.records td { background: #fafafa; padding: 0; }
-  .records-wrap { max-height: 360px; overflow: auto; padding: 8px 12px 12px; }
-  .records-wrap table td, .records-wrap table th { font-size: 12px; padding: 5px 6px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  tr.items td { background: #fafafa; padding: 0; }
+  .items-wrap { max-height: 360px; overflow: auto; padding: 8px 12px 12px; }
+  .items-wrap table td, .items-wrap table th { font-size: 12px; padding: 5px 6px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .empty { color: var(--muted); padding: 20px 0; }
   textarea { font: 13px/1.4 ui-monospace, Consolas, monospace; resize: vertical; }
   dialog { border: 1px solid var(--line); border-radius: 12px; padding: 20px; width: min(560px, 92vw); }
@@ -87,7 +87,7 @@
       <h2>Record a website</h2>
       <label for="url">Start page <small>where the crawler begins, e.g. a company's filing history</small></label>
       <input id="url" name="url" type="url" placeholder="https://…" required>
-      <div class="hint">No site in mind? <button type="button" class="link" id="use-practice">Use the practice site</button> (it runs on this computer).</div>
+      <div class="hint">No site in mind? <button type="button" class="link" id="use-practice">Use the Practice site</button> (it runs on this computer).</div>
       <details class="optional">
         <summary>Optional details <small>market, source name, field names, request headers</small></summary>
         <div class="row2">
@@ -110,7 +110,7 @@
         <input id="ua" maxlength="300" placeholder="e.g. Example Research research@example.com">
         <label for="headers">Extra headers <small>one per line, Name: value</small></label>
         <textarea id="headers" rows="3" placeholder="From: research@example.com&#10;Accept-Language: en-GB"></textarea>
-        <div class="hint">Sent on every request of every run: the recording, the check, replays and scheduled runs. Some sites ask automated tools to name themselves with a contact address. No passwords, tokens or cookies: recordings are shared.</div>
+        <div class="hint">Sent on every request of every Replay: the Recording, the Unattended test, Replays and scheduled Replays. Some sites ask automated tools to name themselves with a contact address. No passwords, tokens or cookies: recordings are shared.</div>
       </details>
       <div class="actions">
         <button class="primary" id="start" type="submit">Start recording</button>
@@ -124,7 +124,7 @@
       <ol class="how">
         <li>Click through the site to the list you want, like a normal visitor.</li>
         <li>In the toolbar (bottom-right of that window): for a list, mark two entries. Then mark each value you want and give it a key, like <i>headline</i> or <i>price</i>. A page that is not a list gives one record. If the toolbar covers something, drag it by its title, or use ⇆ and – to move or shrink it.</li>
-        <li>Press <b>Finish recording</b>. The crawler replays it on its own and shows what it found below.</li>
+        <li>Press <b>Finish recording</b>. The crawler makes a Workflow and replays it on its own and shows what it found below.</li>
       </ol>
       <div class="actions">
         <button class="go" id="tutorial" type="button">Start the tutorial</button>
@@ -147,7 +147,7 @@
         <input id="d-ua" maxlength="300" placeholder="e.g. Example Research research@example.com">
         <label for="d-headers">Extra headers <small>one per line, Name: value</small></label>
         <textarea id="d-headers" rows="3" placeholder="From: research@example.com&#10;Accept-Language: en-GB"></textarea>
-        <div class="hint">Sent on every request of every run: the recording, the check, replays and scheduled runs. Some sites ask automated tools to name themselves with a contact address. No passwords, tokens or cookies: recordings are shared.</div>
+        <div class="hint">Sent on every request of every Replay: the Recording, the Unattended test, Replays and scheduled Replays. Some sites ask automated tools to name themselves with a contact address. No passwords, tokens or cookies: recordings are shared.</div>
     <div class="error" id="identity-error"></div>
     <div class="actions">
       <button class="primary" id="identity-save" value="save">Save</button>
@@ -160,8 +160,8 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   let state = { job: null, recordings: [], practiceUrl: "" };
-  let open = null; // recording id whose records are shown
-  let openRecords = [];
+  let open = null; // recording id whose Items are shown
+  let openItems = [];
   let lastListKey = "";
 
   async function api(path, body) {
@@ -197,7 +197,7 @@
 
   function checkCell(r) {
     if (r.status !== "finished") return '<span class="muted">not finished</span>';
-    if (!r.check) return '<span class="muted">not checked</span>';
+    if (!r.check) return '<span class="muted">no Unattended test</span>';
     if (r.check.ok) return `<span class="ok">✓ replays</span><div class="hint">${r.check.records}${r.check.capped ? "+" : ""} Items, ${r.check.pages} page(s)</div>`;
     return `<span class="bad">✗ Unattended test failed</span><div class="hint">${esc(r.check.error || "")}</div>`;
   }
@@ -210,7 +210,7 @@
   }
 
   function renderRecordings() {
-    const key = JSON.stringify([state.recordings, open, openRecords.length, busy()]);
+    const key = JSON.stringify([state.recordings, open, openItems.length, busy()]);
     if (key === lastListKey) return;
     lastListKey = key;
     const list = state.recordings;
@@ -233,23 +233,23 @@
         <td>${checkCell(r)}</td>
         <td>${replayCell(r)}</td>
         <td style="white-space:nowrap">
-          ${r.hasFlow ? `<button class="small primary" data-watch="${esc(r.id)}"${busy() ? " disabled" : ""} title="Replay in a visible browser window, slowed down, highlighting each click and entry">Watch replay</button>
+          ${r.hasWorkflow ? `<button class="small primary" data-watch="${esc(r.id)}"${busy() ? " disabled" : ""} title="Replay in a visible browser window, slowed down, highlighting each click and entry">Watch replay</button>
           <button class="small" data-replay="${esc(r.id)}"${busy() ? " disabled" : ""} title="Replay in a hidden browser, as fast as possible">Replay all</button>` : ""}
-          ${r.check || r.replay ? `<button class="small" data-records="${esc(r.id)}">${open === r.id ? "Hide" : "Items"}</button>` : ""}
-          <button class="small" data-identity="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""} title="User-Agent and extra headers every run sends">Headers</button>
+          ${r.check || r.replay ? `<button class="small" data-items="${esc(r.id)}">${open === r.id ? "Hide" : "Items"}</button>` : ""}
+          <button class="small" data-identity="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""} title="User-Agent and extra headers every Replay sends">Headers</button>
           <button class="small danger" data-delete="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""}>Delete</button>
         </td></tr>`;
-      if (open === r.id) html += `<tr class="records"><td colspan="6">${recordsTable(openRecords)}</td></tr>`;
+      if (open === r.id) html += `<tr class="items"><td colspan="6">${itemsTable(openItems)}</td></tr>`;
       return html;
     });
-    $("recordings").innerHTML = `<table><tr><th>Source</th><th>Recorded</th><th>Marked</th><th>Unattended test</th><th>Last replay</th><th></th></tr>${rows.join("")}</table>`;
+    $("recordings").innerHTML = `<table><tr><th>Source</th><th>Recording</th><th>Marked</th><th>Unattended test</th><th>Last Replay</th><th></th></tr>${rows.join("")}</table>`;
   }
 
-  function recordsTable(records) {
-    if (!records.length) return '<div class="records-wrap muted">No Items.</div>';
-    const cols = [...new Set(records.flatMap((r) => Object.keys(r)))];
-    const shown = records.slice(0, 100);
-    return `<div class="records-wrap"><div class="hint">${records.length} Items${records.length > shown.length ? `, first ${shown.length} shown` : ""}</div>
+  function itemsTable(items) {
+    if (!items.length) return '<div class="items-wrap muted">No Items.</div>';
+    const cols = [...new Set(items.flatMap((r) => Object.keys(r)))];
+    const shown = items.slice(0, 100);
+    return `<div class="items-wrap"><div class="hint">${items.length} Items${items.length > shown.length ? `, first ${shown.length} shown` : ""}</div>
       <table><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>${shown
         .map((r) => `<tr>${cols.map((c) => `<td title="${esc(r[c])}">${esc(r[c])}</td>`).join("")}</tr>`)
         .join("")}</table></div>`;
@@ -259,15 +259,15 @@
     try {
       const prev = state.job;
       state = await api("/api/state");
-      // A job on the open recording just finished: reload its records.
-      if (open && prev && state.job && prev.phase !== state.job.phase && state.job.id === open) await loadRecords(open);
+      // A job on the open recording just finished: reload its Items.
+      if (open && prev && state.job && prev.phase !== state.job.phase && state.job.id === open) await loadItems(open);
     } catch { /* server restarting */ }
     renderJob();
     renderRecordings();
   }
 
-  async function loadRecords(id) {
-    openRecords = await api(`/api/recordings/${encodeURIComponent(id)}/records`).catch(() => []);
+  async function loadItems(id) {
+    openItems = await api(`/api/recordings/${encodeURIComponent(id)}/items`).catch(() => []);
   }
 
   $("record-form").addEventListener("submit", async (e) => {
@@ -291,7 +291,7 @@
   $("recordings").addEventListener("click", async (e) => {
     const replay = e.target.closest("[data-replay]");
     const watch = e.target.closest("[data-watch]");
-    const records = e.target.closest("[data-records]");
+    const items = e.target.closest("[data-items]");
     const del = e.target.closest("[data-delete]");
     const identity = e.target.closest("[data-identity]");
     if (identity) {
@@ -302,15 +302,15 @@
       if (!confirm(`Delete the recording “${name}” and all its files? This cannot be undone.`)) return;
       try {
         await api(`/api/recordings/${encodeURIComponent(del.dataset.delete)}/delete`, {});
-        if (open === del.dataset.delete) { open = null; openRecords = []; }
+        if (open === del.dataset.delete) { open = null; openItems = []; }
         await refresh();
       } catch (err) { alert(err.message); }
     } else if (replay || watch) {
       const id = (replay || watch).dataset[replay ? "replay" : "watch"];
       try { state.job = await api(`/api/recordings/${encodeURIComponent(id)}/replay`, { watch: !!watch }); renderJob(); } catch (err) { alert(err.message); }
-    } else if (records) {
-      const id = records.dataset.records;
-      if (open === id) { open = null; openRecords = []; } else { open = id; await loadRecords(id); }
+    } else if (items) {
+      const id = items.dataset.items;
+      if (open === id) { open = null; openItems = []; } else { open = id; await loadItems(id); }
       renderRecordings();
     }
   });

@@ -1266,7 +1266,7 @@
         return;
       }
       if (FIELDS.reserved.includes(field)) {
-        setStatus(`“${field}” is added to every record by the crawler. Choose another key.`, "error");
+        setStatus(`“${field}” is added to every Item by the crawler. Choose another key.`, "error");
         return;
       }
       file = ui.getElementById("field-file").checked;
@@ -1305,7 +1305,7 @@
           "This rule may not work for the other rows: try “Parent ↑” or click a different element.", "warn");
       } else setStatus(`Saved ${field}. Row 1: ${short(r1)} · Row 2: ${short(r2)}`, "ok");
     } else if (state.marks.list) {
-      setStatus(`Saved ${field} = ${short(mark.rawValue)} as a page value (outside the marked rows): every ${SCHEMA === "filings" ? "filing" : "record"} gets this same value.`, "ok");
+      setStatus(`Saved ${field} = ${short(mark.rawValue)} as a page value (outside the marked rows): every ${SCHEMA === "filings" ? "filing" : "Item"} gets this same value.`, "ok");
     } else setStatus(`Saved ${field} = ${short(mark.rawValue)}.`, "ok");
   }
 
@@ -1332,7 +1332,7 @@
     const fields = m.fields.map((f) => f.field);
     const dd = ui.getElementById("dedupe");
     if (SCHEMA === "custom") {
-      // Custom keys: records are told apart by all their values unless the user picks one key.
+      // Custom keys: Items are told apart by all their values unless the user picks one key.
       const chosen = state.dedupeExplicit && fields.includes(state.dedupeKey) ? state.dedupeKey : "";
       dd.innerHTML = [`<option value="">All values (default)</option>`]
         .concat(fields.map((f) => `<option value="${escapeHtml(f)}" ${f === chosen ? "selected" : ""}>${escapeHtml(f)}</option>`))
