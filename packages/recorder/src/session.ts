@@ -6,7 +6,8 @@
  * and show its own panel above the toolbar (`setCoach`). Without a coach the recorder behaves as before.
  */
 import { readFileSync } from "node:fs";
-import { fieldRules, readSettings, type FieldSchema, type RequestIdentity } from "@webcrawler/dsl";
+import { fieldRules, type FieldSchema, type RequestIdentity } from "@webcrawler/dsl";
+import { readSettings } from "@webcrawler/settings";
 import { identityContextOptions, launchBrowser } from "@webcrawler/executor";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { bringWindowToFront } from "./window.js";

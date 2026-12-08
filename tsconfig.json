@@ -11,6 +11,9 @@
       "path": "spikes/recorder-format"
     },
     {
+      "path": "packages/settings"
+    },
+    {
       "path": "packages/executor"
     },
     {

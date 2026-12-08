@@ -11,17 +11,15 @@ export interface Settings {
   recordingSnapshotsMaxBytes: number;
 }
 
-export interface SettingInfo {
-  name: string;
-  default: string;
-  description: string;
-}
+/** Each setting's variable name, and its default in megabytes where it is a size. The one place these are written. */
+const DEFINITIONS = {
+  browserChannel: { name: "WEBCRAWLER_BROWSER_CHANNEL" },
+  snapshotMaxMb: { name: "WEBCRAWLER_SNAPSHOT_MAX_MB", defaultMb: 2 },
+  recordingSnapshotsMaxMb: { name: "WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB", defaultMb: 50 },
+} as const;
 
-export const SETTINGS: readonly SettingInfo[] = [
-  { name: "WEBCRAWLER_BROWSER_CHANNEL", default: "unset", description: "Browser to use: chromium, chrome or msedge" },
-  { name: "WEBCRAWLER_SNAPSHOT_MAX_MB", default: "2", description: "Largest page snapshot kept for one action" },
-  { name: "WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB", default: "50", description: "Total page snapshots kept for one Recording" },
-];
+/** The name of every setting. */
+export const SETTING_NAMES: readonly string[] = Object.values(DEFINITIONS).map((d) => d.name);
 
 const MB = 1024 * 1024;
 
@@ -32,9 +30,9 @@ const text = (env: Env, name: string): string | undefined => {
   return v ? v : undefined;
 };
 
-function megabytes(env: Env, name: string, fallback: number): number {
+function megabytes(env: Env, { name, defaultMb }: { name: string; defaultMb: number }): number {
   const raw = text(env, name);
-  if (raw === undefined) return fallback * MB;
+  if (raw === undefined) return defaultMb * MB;
   const n = /^\d*\.?\d+$/.test(raw) ? Number(raw) : NaN;
   if (!(n > 0)) throw new Error(`${name} must be a number of megabytes above 0, such as 2; got "${env[name]}"`);
   return n * MB;
@@ -43,8 +41,8 @@ function megabytes(env: Env, name: string, fallback: number): number {
 /** Reads the settings; an invalid value throws an error that names the setting and the value. */
 export function readSettings(env: Env = process.env): Settings {
   return {
-    browserChannel: text(env, "WEBCRAWLER_BROWSER_CHANNEL"),
-    snapshotMaxBytes: megabytes(env, "WEBCRAWLER_SNAPSHOT_MAX_MB", 2),
-    recordingSnapshotsMaxBytes: megabytes(env, "WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB", 50),
+    browserChannel: text(env, DEFINITIONS.browserChannel.name),
+    snapshotMaxBytes: megabytes(env, DEFINITIONS.snapshotMaxMb),
+    recordingSnapshotsMaxBytes: megabytes(env, DEFINITIONS.recordingSnapshotsMaxMb),
   };
 }

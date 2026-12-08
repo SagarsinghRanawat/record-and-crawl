@@ -95,6 +95,7 @@ For a few sites, setting a browser-like User-Agent on that one Workflow can get 
 | Package | Role |
 |---|---|
 | `packages/dsl` | Flow schema, validation, JSON Patch helpers, Chrome DevTools Recorder converter |
+| `packages/settings` | The `WEBCRAWLER_*` environment settings, read in one place |
 | `packages/recordings` | The Recording format and the Recording folder: create, open and list folders, checked reads and writes |
 | `packages/recorder` | Recording session, injected recorder + annotation toolbar |
 | `packages/compiler` | Recording → draft flow (rule-based; LLM steps in Phase 7) |
