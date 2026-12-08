@@ -187,6 +187,53 @@ describe("Recording folder", () => {
     });
   });
 
+  describe("listing again", () => {
+    it("does not re-read a folder whose files have not changed", () => {
+      withCopy((copy) => {
+        const root = dirname(copy.dir);
+        const [first] = listRecordings(root);
+        const [second] = listRecordings(root);
+        expect(second).toBe(first);
+      });
+    });
+
+    it("reads a folder again when one of its files was changed by hand", () => {
+      withCopy((copy) => {
+        const root = dirname(copy.dir);
+        expect(listRecordings(root)[0]!.problems).toEqual([]);
+        writeFileSync(join(copy.dir, "check.json"), "{ not json");
+        expect(listRecordings(root)[0]!.problems).toEqual([expect.stringMatching(/check\.json .*cannot be read/)]);
+        rmSync(join(copy.dir, "check.json"));
+        expect(listRecordings(root)[0]!.problems).toEqual([]);
+      });
+    });
+
+    it("shows what this package just wrote", () => {
+      withCopy((copy) => {
+        const root = dirname(copy.dir);
+        expect(listRecordings(root)[0]!.replay).toBeUndefined();
+        const replay = { records: 2, pages: 1, durationMs: 1200, goldenOk: true, at: "2026-12-08T10:00:00.000Z" };
+        copy.saveReplay(replay);
+        expect(listRecordings(root)[0]!.replay).toEqual(replay);
+        copy.saveReplay({ ...replay, records: 3 });
+        expect(listRecordings(root)[0]!.replay).toEqual({ ...replay, records: 3 });
+      });
+    });
+
+    it("picks up folders copied in or deleted by hand", () => {
+      withCopy((mine) => {
+        const root = dirname(mine.dir);
+        expect(listRecordings(root).map((e) => e.id)).toEqual([folder.id]);
+        const added = copy(folder, root, "copied-in-by-hand");
+        expect(listRecordings(root).map((e) => e.id).sort()).toEqual(["copied-in-by-hand", folder.id].sort());
+        rmSync(mine.dir, { recursive: true, force: true });
+        expect(listRecordings(root).map((e) => e.id)).toEqual(["copied-in-by-hand"]);
+        rmSync(added, { recursive: true, force: true });
+        expect(listRecordings(root)).toEqual([]);
+      });
+    });
+  });
+
   it("finds a folder by name, and nothing for names that are not Recording folders", () => {
     expect(findRecording(root, folder.id)?.dir).toBe(folder.dir);
     expect(findRecording(root, "../outside")).toBeUndefined();
