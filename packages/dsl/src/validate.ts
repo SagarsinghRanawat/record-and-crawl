@@ -25,7 +25,7 @@ export interface Issue {
 }
 
 export type ValidationResult =
-  | { ok: true; workflow: Workflow; /** Old name of `workflow`, kept until the contract step. */ flow: Workflow }
+  | { ok: true; workflow: Workflow }
   | { ok: false; issues: Issue[] };
 
 function pointer(path: readonly PropertyKey[]): string {
@@ -35,7 +35,7 @@ function pointer(path: readonly PropertyKey[]): string {
 /** Structural parse only (defaults applied). */
 export function parseWorkflow(input: unknown): ValidationResult {
   const result = Workflow.safeParse(input);
-  if (result.success) return { ok: true, workflow: result.data, flow: result.data };
+  if (result.success) return { ok: true, workflow: result.data };
   return {
     ok: false,
     issues: result.error.issues.map((i) => ({ path: pointer(i.path), message: i.message, kind: "schema" as const })),

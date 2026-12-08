@@ -5,8 +5,9 @@ A person records a **Workflow** once in a browser; the crawler then repeats it b
 ## Words
 
 [GLOSSARY.md](GLOSSARY.md) is the project's vocabulary. Use its terms in new code, UI text, docs and commit messages.
-The existing code still says *flow*, *bundle*, *record* and *run* for Workflow, Recording, Item and Replay; a rename is
-pending (see the top of [docs/implementation-plan.md](docs/implementation-plan.md)).
+The code uses these terms (renamed in stages 1 and 2). Only the on-disk names still say *flow*, *bundle*, *record* and
+*run*: file names, format tags, JSON keys and Item columns; renaming them is stage 3 (see the top of
+[docs/implementation-plan.md](docs/implementation-plan.md)).
 
 ## Where things live
 

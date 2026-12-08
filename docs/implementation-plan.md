@@ -2,8 +2,10 @@
 
 See [design.md](design.md) for the agreed design. Each phase has an exit criterion, and nothing moves on until it is met.
 
-**Pending rename:** [GLOSSARY.md](../GLOSSARY.md) sets the project's words (Workflow, Recording, Replay, Item). The code,
-file format and CLI still say *flow*, *bundle*, *record* and *run*. Rename them in the `/improve-codebase-architecture` pass.
+**Rename status:** [GLOSSARY.md](../GLOSSARY.md) sets the project's words (Workflow, Recording, Replay, Item). Stages 1 and 2
+have landed: the code uses the glossary names and the old exported names are gone. Only the on-disk names (stage 3) remain:
+the `webcrawler.flow/v1` and `webcrawler.bundle/v1` tags, the `flowFormat`/`flowId` keys, file names, and the Item columns
+`flow_id`, `flow_version`, `run_id`, `record_key`.
 
 ## Repository layout (npm workspaces, TypeScript 6.0, Node 22+)
 

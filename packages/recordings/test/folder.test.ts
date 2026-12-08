@@ -102,7 +102,7 @@ describe("Recording folder", () => {
   it("keeps the Workflow, and refuses to save one that does not match its format", () => {
     withCopy((copy) => {
       expect(copy.workflow()).toBeUndefined();
-      const { flow } = compileDraft(recording, { country: "GB", sourceName: "Practice Site" });
+      const { workflow: flow } = compileDraft(recording, { country: "GB", sourceName: "Practice Site" });
       copy.saveWorkflow(flow);
       const saved = copy.workflow();
       expect(saved).toMatchObject({ flowId: flow.flowId, source: { country: "GB", name: "Practice Site" } });
@@ -131,7 +131,7 @@ describe("Recording folder", () => {
 
   it("keeps a Request identity through set, read and recompile", () => {
     withCopy((copy) => {
-      copy.saveWorkflow(compileDraft(recording, { country: "GB", sourceName: "Practice Site" }).flow);
+      copy.saveWorkflow(compileDraft(recording, { country: "GB", sourceName: "Practice Site" }).workflow);
       const identity = { userAgent: "ExampleResearch/1.0 (ops@example.org)", headers: { From: "ops@example.org" } };
       copy.setRequestIdentity(identity);
 
@@ -139,7 +139,7 @@ describe("Recording folder", () => {
       expect(reopened.requestIdentity()).toEqual(identity);
       expect(reopened.workflow()!.request).toEqual(identity);
       expect(listRecordings(dirname(copy.dir))[0]!.request).toEqual(identity);
-      expect(compileDraft(reopened.recording(), { country: "GB", sourceName: "Practice Site" }).flow.request).toEqual(identity);
+      expect(compileDraft(reopened.recording(), { country: "GB", sourceName: "Practice Site" }).workflow.request).toEqual(identity);
     });
   });
 
@@ -150,7 +150,7 @@ describe("Recording folder", () => {
     ["a header value on two lines", { headers: { From: "a\r\nCookie: x" } }],
   ])("refuses %s, leaving the Workflow and the Recording untouched", (_, identity) => {
     withCopy((copy) => {
-      copy.saveWorkflow(compileDraft(recording, { country: "GB", sourceName: "Practice Site" }).flow);
+      copy.saveWorkflow(compileDraft(recording, { country: "GB", sourceName: "Practice Site" }).workflow);
       copy.setRequestIdentity({ userAgent: "ExampleResearch/1.0 (ops@example.org)" });
       const before = files(copy);
       expect(() => copy.setRequestIdentity(identity)).toThrow(RecordingFolderError);
@@ -171,13 +171,13 @@ describe("Recording folder", () => {
       copy.setRequestIdentity({ userAgent: "ExampleResearch/1.0 (ops@example.org)" });
       expect(copy.workflow()).toBeUndefined();
       expect(copy.requestIdentity()).toEqual({ userAgent: "ExampleResearch/1.0 (ops@example.org)" });
-      expect(compileDraft(copy.recording(), { country: "GB", sourceName: "Practice Site" }).flow.request).toEqual({ userAgent: "ExampleResearch/1.0 (ops@example.org)" });
+      expect(compileDraft(copy.recording(), { country: "GB", sourceName: "Practice Site" }).workflow.request).toEqual({ userAgent: "ExampleResearch/1.0 (ops@example.org)" });
     });
   });
 
   it("removes the identity from both copies", () => {
     withCopy((copy) => {
-      copy.saveWorkflow(compileDraft(recording, { country: "GB", sourceName: "Practice Site" }).flow);
+      copy.saveWorkflow(compileDraft(recording, { country: "GB", sourceName: "Practice Site" }).workflow);
       copy.setRequestIdentity({ headers: { From: "ops@example.org" } });
       copy.setRequestIdentity(undefined);
       expect(copy.requestIdentity()).toBeUndefined();

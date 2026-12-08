@@ -27,8 +27,6 @@ export interface DraftOptions {
   sourceName: string;
   /** The Workflow's id. Default: made from the start address. */
   workflowId?: string;
-  /** Old name of `workflowId`, kept until the contract step. */
-  flowId?: string;
   /** User-Agent and extra headers for every Replay. Default: those used during the Recording. */
   request?: RequestIdentity;
   /** Upper bound for pagination. Default 100. */
@@ -38,8 +36,6 @@ export interface DraftOptions {
 export interface DraftResult {
   /** The draft Workflow (present even when invalid, so it can be inspected). */
   workflow: Record<string, unknown>;
-  /** Old name of `workflow`, kept until the contract step. */
-  flow: Record<string, unknown>;
   valid: boolean;
   issues: Issue[];
   /** Things the compiler dropped or guessed, for the person reviewing the draft. */
@@ -224,7 +220,7 @@ export function compileDraft(recording: RecordingInput, opts: DraftOptions): Dra
   if (dedupeKey) target.dedupeKey = dedupeKey;
 
   // `flowId` is the key a saved Workflow file uses, so the value keeps that name.
-  const flowId = opts.workflowId ?? opts.flowId ?? defaultWorkflowId(recording.startUrl);
+  const flowId = opts.workflowId ?? defaultWorkflowId(recording.startUrl);
   // The identity given in the options wins over the one used while recording.
   const request = opts.request ?? recording.request;
   const workflow: Record<string, unknown> = {
@@ -241,5 +237,5 @@ export function compileDraft(recording: RecordingInput, opts: DraftOptions): Dra
 
   const result = validateWorkflow(workflow);
   const draft = result.ok ? (result.workflow as unknown as Record<string, unknown>) : workflow;
-  return { workflow: draft, flow: draft, valid: result.ok, issues: result.ok ? [] : result.issues, warnings };
+  return { workflow: draft, valid: result.ok, issues: result.ok ? [] : result.issues, warnings };
 }
