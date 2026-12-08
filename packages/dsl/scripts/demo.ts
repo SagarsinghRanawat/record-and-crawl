@@ -25,7 +25,7 @@ heading("1. Import a plain Chrome DevTools recording");
 const imported = importFromRecorder(fixture("devtools-recording.json"), {
   flowId: "recorded-demo",
   source: { country: "GB", name: "Example Exchange", url: "https://example.test/markets" },
-  target: { fields: [{ name: "document_url", type: "url", required: true }], dedupeKey: "document_url", newestFirst: false },
+  target: { schema: "filings", fields: [{ name: "document_url", type: "url", required: true }], dedupeKey: "document_url", newestFirst: false },
 });
 if (!imported.ok) throw new Error(formatIssues(imported.issues));
 for (const s of imported.flow.strategies[0]!.steps) console.log(`   ${s.id.padEnd(18)} ${s.type}`);

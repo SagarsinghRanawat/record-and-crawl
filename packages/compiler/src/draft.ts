@@ -4,7 +4,7 @@
  *   recorded actions (before the first annotation)  → standard steps, each click/change preceded by a waitForElement
  *   2 marked list items                             → waitForElement on the list + forEach over its items
  *   marked fields                                   → extract (item-relative selectors inside the loop)
- *   document_url                                    → download
+ *   document_url (filings) / fields marked "file"   → download
  *   next-page control                               → paginate(nextButton) around the loop
  *   annotations                                     → target fields, dedupe key
  * Phase 7 adds LLM help on top (fallbacks, cleanup, API strategy from the HAR).
@@ -12,6 +12,7 @@
 import {
   FLOW_FORMAT,
   validateFlow,
+  type FieldSchema,
   type FieldExtraction,
   type FlowStep,
   type Issue,
@@ -38,8 +39,11 @@ export interface DraftResult {
 
 type FieldType = "string" | "date" | "number" | "url";
 
-const fieldType = (field: string): FieldType =>
-  field === "document_url" ? "url" : field === "filing_date" || field === "period_end" ? "date" : "string";
+/** Filings: by name. Custom keys: a link address (href/src) or a file is a url, anything else a string. */
+const fieldType = (f: FieldAnnotation, schema: FieldSchema): FieldType => {
+  if (schema === "filings") return f.field === "document_url" ? "url" : f.field === "filing_date" || f.field === "period_end" ? "date" : "string";
+  return f.file || f.attribute === "href" || f.attribute === "src" ? "url" : "string";
+};
 
 const transformsFor = (type: FieldType): FieldExtraction["transforms"] =>
   type === "url" ? ["trim", "absoluteUrl"] : type === "date" ? ["trim", "date"] : ["trim"];
@@ -81,6 +85,8 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
   };
 
   const a = bundle.annotations;
+
+  const schema: FieldSchema = a.schema ?? "filings";
   const annotationTimes = [a.list?.at, a.nextPage?.at, ...a.fields.map((f) => f.at)].filter((t): t is number => t !== undefined);
   const cutoff = annotationTimes.length ? Math.min(...annotationTimes) : Infinity;
 
@@ -144,7 +150,7 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
 
   // ── Extraction ────────────────────────────────────────────────────────────
   const extraction = (f: FieldAnnotation, relative: boolean): FieldExtraction => {
-    const e: FieldExtraction = { field: f.field, transforms: transformsFor(fieldType(f.field)) };
+    const e: FieldExtraction = { field: f.field, transforms: transformsFor(fieldType(f, schema)) };
     const selectors = relative ? f.relativeSelectors : f.selectors;
     if (selectors && selectors.length) e.selectors = selectors;
     if (f.attribute) e.attribute = f.attribute;
@@ -152,12 +158,15 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
   };
   const itemFields = a.fields.filter((f) => f.inItem && a.list);
   const pageFields = a.fields.filter((f) => !(f.inItem && a.list));
-  const hasDocument = a.fields.some((f) => f.field === "document_url");
+  // Files to download: filings' document_url, or the custom fields marked "file" (the first one is the primary file).
+  const files = [...new Set(a.fields.filter((f) => (schema === "filings" ? f.field === "document_url" : f.file)).map((f) => f.field))];
 
   const recordSteps: FlowStep[] = [];
   if (pageFields.length) recordSteps.push({ id: id("extract-page-fields"), type: "extract", fields: pageFields.map((f) => extraction(f, false)) });
   if (itemFields.length) recordSteps.push({ id: id("extract-item-fields"), type: "extract", scope: "item", fields: itemFields.map((f) => extraction(f, true)) });
-  if (hasDocument) recordSteps.push({ id: id("download-document"), type: "download", field: "document_url", role: "primary" });
+  files.forEach((field, i) =>
+    recordSteps.push({ id: id(schema === "filings" ? "download-document" : `download-${field}`), type: "download", field, role: i === 0 ? "primary" : "attachment" }),
+  );
 
   if (!a.fields.length) warnings.push("no fields were marked; the flow extracts nothing");
 
@@ -185,17 +194,21 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
   }
 
   // ── Flow document ─────────────────────────────────────────────────────────
-  const fieldNames = [...new Set(a.fields.map((f) => f.field))];
-  if (!fieldNames.includes("document_url")) warnings.push("document_url was not marked; mark the document link and re-record");
-  const target = {
+  const byName = new Map(a.fields.map((f) => [f.field, f]));
+  const fieldNames = [...byName.keys()];
+  if (schema === "filings" && !fieldNames.includes("document_url")) warnings.push("document_url was not marked; mark the document link and re-record");
+  const target: Record<string, unknown> = {
+    schema,
     fields: fieldNames.map((name) => ({
       name,
-      type: fieldType(name),
-      required: !name.startsWith("extra_info."),
+      type: fieldType(byName.get(name)!, schema),
+      // Filings: root fields are required. Custom keys are all optional (a missing value is not an error).
+      required: schema === "filings" && !name.startsWith("extra_info."),
     })),
-    dedupeKey: a.dedupeKey ?? (fieldNames.includes("filing_id") ? "filing_id" : "document_url"),
     newestFirst: false,
   };
+  if (schema === "filings") target.dedupeKey = a.dedupeKey ?? (fieldNames.includes("filing_id") ? "filing_id" : "document_url");
+  else if (a.dedupeKey) target.dedupeKey = a.dedupeKey;
 
   const flowId = opts.flowId ?? defaultFlowId(bundle.startUrl);
   const flow: Record<string, unknown> = {

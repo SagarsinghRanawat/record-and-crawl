@@ -20,7 +20,7 @@
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
   label { display: block; font-weight: 600; font-size: 13px; margin: 12px 0 4px; }
   label small { font-weight: 400; color: var(--muted); }
-  input { width: 100%; padding: 9px 11px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; }
+  input, select { width: 100%; padding: 9px 11px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; }
   input:focus { outline: 2px solid #bfdbfe; border-color: var(--blue); }
   details.optional { margin-top: 14px; }
   details.optional summary { cursor: pointer; font-weight: 600; font-size: 13px; color: #374151; }
@@ -97,6 +97,11 @@
           </div>
         </div>
         <div class="hint" style="margin-top:6px">Left empty: market “ZZ” (not set) and the site’s address as the source name.</div>
+        <label for="schema">Field names</label>
+        <select id="schema" name="schema">
+          <option value="custom">My own keys: name each value as you mark it</option>
+          <option value="filings">Filings preset: title, filing_date, document_url, …</option>
+        </select>
       </details>
       <div class="actions">
         <button class="primary" id="start" type="submit">Start recording</button>
@@ -109,7 +114,7 @@
       <h2>How recording works</h2>
       <ol class="how">
         <li>Click through the site to the list you want, like a normal visitor.</li>
-        <li>In the toolbar (bottom-right of that window), mark two list entries, then each value you want, then the “Next” control.</li>
+        <li>In the toolbar (bottom-right of that window): for a list, mark two entries. Then mark each value you want and give it a key, like <i>headline</i> or <i>price</i>. A page that is not a list gives one record.</li>
         <li>Press <b>Finish recording</b>. The crawler replays it on its own and shows what it found below.</li>
       </ol>
       <div class="actions">
@@ -190,9 +195,10 @@
         `${r.fields.length} field${r.fields.length === 1 ? "" : "s"}`,
         r.nextPage ? "next page" : "one page",
       ].join(" · ");
+      const preset = r.schema === "filings" ? ' <span class="chip">filings</span>' : "";
       const name = r.source ? `${r.country ? `<span class="chip">${esc(r.country)}</span>` : ""}${esc(r.source)}` : esc(r.id);
       let html = `<tr>
-        <td><b>${name}</b><div class="url">${esc(r.url)}</div></td>
+        <td><b>${name}</b>${preset}<div class="url">${esc(r.url)}</div></td>
         <td>${esc(when(r.createdAt))}</td>
         <td>${esc(marks)}<div class="hint">${esc(r.fields.join(", "))}</div></td>
         <td>${checkCell(r)}</td>
@@ -237,7 +243,7 @@
     e.preventDefault();
     $("form-error").textContent = "";
     try {
-      state.job = await api("/api/record", { url: $("url").value, country: $("country").value, source: $("source").value });
+      state.job = await api("/api/record", { url: $("url").value, country: $("country").value, source: $("source").value, schema: $("schema").value });
       renderJob();
     } catch (err) {
       $("form-error").textContent = err.message;

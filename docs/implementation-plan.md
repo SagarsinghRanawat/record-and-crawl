@@ -95,6 +95,10 @@ Tooling: npm workspaces (pnpm/corepack not available on Node 26), TypeScript 6.0
     - stray clicks on non-interactive elements are flagged and dropped by the compiler.
     
     A registry-style fixture page (`/registry/...`) and two regression tests reproduce that session. 78 tests pass. Re-recording the real site is still open.
+  - **Custom field keys, 2026-12-08** ([ADR 0002](adr/0002-custom-field-keys.md)): users name each value while marking
+    (a key is suggested); the filings fields are an optional preset (tutorial, Companies House). File links and the
+    dedupe key are optional; without a dedupe key a record is identified by a hash of its values. The local web app
+    (`npm start`, `packages/web`) starts recordings, the tutorial and replays from a home page.
   - **Recorder tutorial and recording feedback, 2026-12-08** (added before the re-recording, because the first session showed
     the toolbar alone doesn't explain what to mark):
     - `webcrawler tutorial` starts the fixture site and runs the real recorder with a coach panel: 3 lessons

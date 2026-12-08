@@ -52,6 +52,8 @@ export interface RecordingSummary {
   url: string;
   country?: string;
   source?: string;
+  /** Field schema: custom keys or the filings preset (ADR 0002). */
+  schema: "custom" | "filings";
   createdAt: string;
   status: "finished" | "aborted";
   fields: string[];
@@ -166,6 +168,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
         .trim()
         .toUpperCase() || DEFAULT_MARKET;
     const source = String(body.source ?? "").trim() || host.slice(0, 60);
+    const schema = body.schema === "filings" ? "filings" : "custom";
     if (!/^[A-Z]{2}$/.test(country)) throw new HttpError(400, "Market must be a two-letter country code, like GB, or left empty.");
     if (source.length > 60) throw new HttpError(400, "Keep the source name under 60 characters.");
 
@@ -179,15 +182,17 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       message: "Opening the browser…",
     });
     mkdirSync(dir, { recursive: true });
-    writeJson(join(dir, "meta.json"), { url, country, source, createdAt: new Date().toISOString() });
+    writeJson(join(dir, "meta.json"), { url, country, source, schema, createdAt: new Date().toISOString() });
 
     run(async () => {
-      const start: Parameters<typeof startRecording>[0] = { url, outDir: dir, headless };
+      const start: Parameters<typeof startRecording>[0] = { url, outDir: dir, headless, schema };
       if (opts.channel) start.channel = opts.channel;
       recording = await startRecording(start);
       update({
         message:
-          "A browser window opened. Click through to the list, then use the toolbar: mark two list items, each field and the next page, then press “Finish recording”.",
+          schema === "filings"
+            ? "A browser window opened. Click through to the list, then use the toolbar: mark two list items, each field and the next page, then press “Finish recording”."
+            : "A browser window opened. Click through to the page you want. For a list, “Mark list items” first; then “Mark field” on each value and give it a key. Press “Finish recording” when done.",
       });
       const { bundle } = await recording.finished.finally(() => (recording = undefined));
       if (bundle.status !== "finished") {
@@ -297,6 +302,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
         id,
         url: meta.url ?? bundle.startUrl,
         createdAt: meta.createdAt ?? bundle.createdAt,
+        schema: bundle.annotations.schema,
         status: bundle.status,
         fields: bundle.annotations.fields.map((f) => f.field),
         nextPage: !!bundle.annotations.nextPage,

@@ -16,8 +16,9 @@ npm start
 `npm start` opens <http://127.0.0.1:4310/> in your browser. From there:
 
 1. **Start the tutorial** to learn recording on a practice site that runs on this computer (about 10 minutes).
-2. **Record a website**: enter its start page and press *Start recording*. Under *Optional details* you can give a
-   market (country code) and a source name; they are added to every record (defaults: `ZZ` and the site's address).
+2. **Record a website**: enter its start page and press *Start recording*. Mark each value you want and give it your
+   own key (a name is suggested), or pick the *Filings preset* under *Optional details*. A page that is not a list
+   gives one record. Market (country code) and source name are optional too (defaults: `ZZ` and the site's address).
    A browser window opens: click through to the list, mark it with the toolbar and press *Finish recording*.
    No site in mind? *Use the practice site* fills the form in for you.
 3. The crawler replays your recording on its own and lists it under **Recordings**: whether it replays, the records it

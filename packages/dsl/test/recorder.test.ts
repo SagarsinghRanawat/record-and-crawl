@@ -6,7 +6,7 @@ import { devtoolsRecording, sampleFlow } from "./helpers.js";
 const defaults: ImportDefaults = {
   flowId: "recorded",
   source: { country: "GB", name: "Example Exchange", url: "https://example.test/markets" },
-  target: { fields: [{ name: "document_url", type: "url", required: true }], dedupeKey: "document_url", newestFirst: false },
+  target: { schema: "filings", fields: [{ name: "document_url", type: "url", required: true }], dedupeKey: "document_url", newestFirst: false },
 };
 
 const roundTrip = (flow: Flow, strategyId?: string) => {

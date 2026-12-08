@@ -1,6 +1,6 @@
 /**
  * CLI commands (Phase 3): record → compile → replay.
- *   webcrawler record <url> [--out DIR] [--headless] [--selector-attribute ATTR] [--channel NAME] [--skip-check]
+ *   webcrawler record <url> [--schema custom|filings] [--out DIR] [--headless] [--selector-attribute ATTR] [--channel NAME] [--skip-check]
  *   webcrawler tutorial [--channel NAME] [--out DIR]
  *   webcrawler compile <bundle-dir> --country CC --source-name NAME [--flow-id ID] [--out FILE]
  *   webcrawler replay <flow.json> [--golden BUNDLE_DIR] [--headed] [--max-records N] [--out FILE]
@@ -23,7 +23,7 @@ export interface Io {
 const defaultIo: Io = { out: (l) => console.log(l), err: (l) => console.error(l) };
 
 const USAGE = `Usage:
-  webcrawler record <url> [--out DIR] [--headless] [--selector-attribute ATTR] [--channel chrome|msedge|chromium] [--skip-check]
+  webcrawler record <url> [--schema custom|filings] [--out DIR] [--headless] [--selector-attribute ATTR] [--channel chrome|msedge|chromium] [--skip-check]
   webcrawler tutorial [--channel chrome|msedge|chromium] [--out DIR]
   webcrawler compile <bundle-dir> --country CC --source-name NAME [--flow-id ID] [--out FILE]
   webcrawler replay <flow.json> [--golden BUNDLE_DIR] [--headed] [--max-records N] [--out FILE] [--channel NAME]`;
@@ -42,16 +42,21 @@ async function record(args: string[], io: Io): Promise<number> {
       "selector-attribute": { type: "string" },
       channel: { type: "string" },
       "skip-check": { type: "boolean", default: false },
+      schema: { type: "string", default: "custom" },
     },
   });
   const url = positionals[0];
+  if (values.schema !== "custom" && values.schema !== "filings") {
+    io.err("--schema must be custom (name your own keys) or filings (the filings fields).");
+    return 2;
+  }
   if (!url) {
     io.err(USAGE);
     return 2;
   }
   const host = new URL(url).hostname.replace(/[^a-z0-9]+/gi, "-");
   const outDir = resolve(values.out ?? join("recordings", `${host}-${new Date().toISOString().replace(/[:.]/g, "-")}`));
-  const opts: Parameters<typeof startRecording>[0] = { url, outDir, headless: values.headless ?? false };
+  const opts: Parameters<typeof startRecording>[0] = { url, outDir, headless: values.headless ?? false, schema: values.schema };
   if (values["selector-attribute"]) opts.selectorAttribute = values["selector-attribute"];
   if (values.channel) opts.channel = values.channel;
 

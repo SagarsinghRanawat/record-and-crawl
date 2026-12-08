@@ -2,7 +2,7 @@
  * The local demo server end to end: form validation, a recording of the practice site started from the API (driven
  * headless), the automatic check and compile, the recordings list, a full replay, and one-job-at-a-time.
  */
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -53,7 +53,7 @@ describe("local web server", () => {
 
   it("records the practice site, checks and compiles it, then replays it in full", async () => {
     const { practiceUrl } = await state();
-    const start = await post("/api/record", { url: practiceUrl, country: "gb", source: "Practice site" });
+    const start = await post("/api/record", { url: practiceUrl, country: "gb", source: "Practice site", schema: "filings" });
     expect(start.status).toBe(202);
     // One job at a time.
     expect((await post("/api/tutorial", {})).status).toBe(409);
@@ -74,6 +74,63 @@ describe("local web server", () => {
     const records = (await (await fetch(new URL(`/api/recordings/${rec!.id}/records`, server.url))).json()) as unknown[];
     expect(records).toHaveLength(FILINGS.length);
     expect((await state()).recordings[0]!.replay).toMatchObject({ records: FILINGS.length, goldenOk: true });
+  });
+
+  it("custom keys: a list with user-named keys and a file link, deduped on all values", async () => {
+    const notices = new URL("/notices", (await state()).practiceUrl).toString();
+    expect((await post("/api/record", { url: notices, source: "Notices" })).status).toBe(202);
+    await until(() => !!server.activePage(), "the recording browser");
+    const page = server.activePage()!;
+    const cards = page.locator("article.notice");
+    await page.locator('button[data-mode="list"]').click();
+    await cards.nth(0).locator("h3").click();
+    await cards.nth(1).locator("h3").click();
+    const mark = async (target: ReturnType<typeof page.locator>, key: string | null, attribute?: string, file = false) => {
+      await target.click();
+      if (attribute !== undefined) await page.locator("#field-attr").selectOption(attribute);
+      if (key !== null) await page.locator("#field-key").fill(key);
+      if (file) await page.locator("#field-file").check();
+      await page.locator("#save-field").click();
+    };
+    // The key box suggests a name from the element (class "notice-title" → notice_title).
+    await cards.nth(0).locator("h3").click();
+    await expect.poll(() => page.locator("#field-key").inputValue()).toBe("notice_title");
+    await page.locator("#cancel-field").click();
+    await mark(cards.nth(0).locator("h3"), "headline", "");
+    await mark(cards.nth(0).locator("time"), "published", "datetime");
+    await mark(cards.nth(0).locator("a.download"), "pdf", "href", true);
+    await mark(cards.nth(0).locator("a.download"), "run_id", ""); // reserved: refused
+    await expect.poll(() => page.locator("#status").textContent()).toMatch(/added to every record/);
+    await page.locator("#cancel-field").click();
+    await page.locator("#finish").click();
+    await until(() => server.job()?.phase === "done" || server.job()?.phase === "failed", "the check");
+    expect(server.job()?.phase).toBe("done");
+
+    const rec = (await state()).recordings.find((r) => r.source === "Notices")!;
+    expect(rec).toMatchObject({ schema: "custom", fields: ["headline", "published", "pdf"], check: { ok: true, records: 6 } });
+    const flow = JSON.parse(readFileSync(join(dir, rec.id, "flow.draft.json"), "utf8")) as { target: Record<string, unknown> };
+    expect(flow.target.schema).toBe("custom");
+    expect(flow.target.dedupeKey).toBeUndefined();
+    expect(JSON.stringify(flow)).toContain('"type":"download","field":"pdf"');
+  });
+
+  it("custom keys: a page that is not a list gives one record", async () => {
+    const notices = new URL("/notices", (await state()).practiceUrl).toString();
+    expect((await post("/api/record", { url: notices, source: "One page" })).status).toBe(202);
+    await until(() => !!server.activePage(), "the recording browser");
+    const page = server.activePage()!;
+    await page.locator('button[data-mode="field"]').click();
+    for (const [sel, key] of [["h1", "page_title"], ["footer p", "summary"]] as const) {
+      await page.locator(sel).click();
+      await page.locator("#field-key").fill(key);
+      await page.locator("#save-field").click();
+    }
+    await page.locator("#finish").click();
+    await until(() => server.job()?.phase === "done" || server.job()?.phase === "failed", "the check");
+    expect(server.job()?.phase).toBe("done");
+    const rec = (await state()).recordings.find((r) => r.source === "One page")!;
+    const records = (await (await fetch(new URL(`/api/recordings/${rec.id}/records`, server.url))).json()) as Record<string, string>[];
+    expect(records).toEqual([{ page_title: "Notices", summary: "6 notices" }]);
   });
 
   it("stops a recording from the toolbar (two clicks) and deletes it", async () => {

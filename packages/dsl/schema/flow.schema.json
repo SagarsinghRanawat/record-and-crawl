@@ -45,6 +45,14 @@
     "target": {
       "type": "object",
       "properties": {
+        "schema": {
+          "default": "filings",
+          "type": "string",
+          "enum": [
+            "custom",
+            "filings"
+          ]
+        },
         "fields": {
           "minItems": 1,
           "type": "array",
@@ -52,27 +60,8 @@
             "type": "object",
             "properties": {
               "name": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "enum": [
-                      "company_name",
-                      "company_identifier",
-                      "identifier_type",
-                      "filing_id",
-                      "filing_type",
-                      "title",
-                      "filing_date",
-                      "period_end",
-                      "language",
-                      "document_url"
-                    ]
-                  },
-                  {
-                    "type": "string",
-                    "pattern": "^extra_info\\.[a-z][a-z0-9_]*$"
-                  }
-                ]
+                "type": "string",
+                "pattern": "^(extra_info\\.)?[a-z][a-z0-9_]{0,63}$"
               },
               "type": {
                 "type": "string",
@@ -99,27 +88,8 @@
           }
         },
         "dedupeKey": {
-          "anyOf": [
-            {
-              "type": "string",
-              "enum": [
-                "company_name",
-                "company_identifier",
-                "identifier_type",
-                "filing_id",
-                "filing_type",
-                "title",
-                "filing_date",
-                "period_end",
-                "language",
-                "document_url"
-              ]
-            },
-            {
-              "type": "string",
-              "pattern": "^extra_info\\.[a-z][a-z0-9_]*$"
-            }
-          ]
+          "type": "string",
+          "pattern": "^(extra_info\\.)?[a-z][a-z0-9_]{0,63}$"
         },
         "newestFirst": {
           "default": false,
@@ -127,8 +97,7 @@
         }
       },
       "required": [
-        "fields",
-        "dedupeKey"
+        "fields"
       ],
       "additionalProperties": false
     },
@@ -1617,27 +1586,8 @@
                 "type": "object",
                 "properties": {
                   "field": {
-                    "anyOf": [
-                      {
-                        "type": "string",
-                        "enum": [
-                          "company_name",
-                          "company_identifier",
-                          "identifier_type",
-                          "filing_id",
-                          "filing_type",
-                          "title",
-                          "filing_date",
-                          "period_end",
-                          "language",
-                          "document_url"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "pattern": "^extra_info\\.[a-z][a-z0-9_]*$"
-                      }
-                    ]
+                    "type": "string",
+                    "pattern": "^(extra_info\\.)?[a-z][a-z0-9_]{0,63}$"
                   },
                   "selectors": {
                     "minItems": 1,
@@ -1793,27 +1743,8 @@
               "const": "download"
             },
             "field": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "enum": [
-                    "company_name",
-                    "company_identifier",
-                    "identifier_type",
-                    "filing_id",
-                    "filing_type",
-                    "title",
-                    "filing_date",
-                    "period_end",
-                    "language",
-                    "document_url"
-                  ]
-                },
-                {
-                  "type": "string",
-                  "pattern": "^extra_info\\.[a-z][a-z0-9_]*$"
-                }
-              ]
+              "type": "string",
+              "pattern": "^(extra_info\\.)?[a-z][a-z0-9_]{0,63}$"
             },
             "role": {
               "type": "string",

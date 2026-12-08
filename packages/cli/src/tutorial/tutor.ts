@@ -325,7 +325,7 @@ ${text}` });
     return { view: v, passed };
   }
 
-  const startOpts: Parameters<typeof startRecording>[0] = { url: url(all[li]!.startPath), outDir: opts.outDir, headless: opts.headless ?? false, coach };
+  const startOpts: Parameters<typeof startRecording>[0] = { url: url(all[li]!.startPath), outDir: opts.outDir, headless: opts.headless ?? false, coach, schema: "filings" };
   if (opts.channel) startOpts.channel = opts.channel;
   const session: RecordingSession = await startRecording(startOpts);
 

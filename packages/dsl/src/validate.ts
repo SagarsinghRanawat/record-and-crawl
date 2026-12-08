@@ -7,7 +7,11 @@ import {
   API_STRATEGY_STEP_TYPES,
   BROWSER_ONLY_PAGINATION,
   BROWSER_ONLY_STEP_TYPES,
+  CUSTOM_KEY_PATTERN,
+  EXTRA_INFO_PREFIX,
+  EXTRACTABLE_ROOT_FIELDS,
   REQUIRED_TARGET_FIELDS,
+  RESERVED_FIELD_NAMES,
 } from "./constants.js";
 import { Flow, type FlowStep } from "./schema.js";
 
@@ -59,12 +63,30 @@ export function checkFlow(flow: Flow): Issue[] {
       }
     }
   });
-  for (const req of REQUIRED_TARGET_FIELDS) {
-    const f = declared.get(req);
-    if (!f) add("/target/fields", `required root field "${req}" must be declared`);
-    else if (!f.required) add(`/target/fields/${flow.target.fields.indexOf(f)}/required`, `"${req}" must be required`);
+  if (flow.target.schema === "filings") {
+    flow.target.fields.forEach((f, i) => {
+      const root = (EXTRACTABLE_ROOT_FIELDS as readonly string[]).includes(f.name);
+      if (!root && !f.name.startsWith(EXTRA_INFO_PREFIX)) {
+        add(`/target/fields/${i}/name`, `"${f.name}" is not a filings field: use a root field or ${EXTRA_INFO_PREFIX}<key>, or schema "custom"`);
+      }
+    });
+    for (const req of REQUIRED_TARGET_FIELDS) {
+      const f = declared.get(req);
+      if (!f) add("/target/fields", `required root field "${req}" must be declared`);
+      else if (!f.required) add(`/target/fields/${flow.target.fields.indexOf(f)}/required`, `"${req}" must be required`);
+    }
+    if (flow.target.dedupeKey === undefined) add("/target/dedupeKey", "filings flows need a dedupeKey");
+  } else {
+    flow.target.fields.forEach((f, i) => {
+      if (!CUSTOM_KEY_PATTERN.test(f.name)) add(`/target/fields/${i}/name`, `"${f.name}" must be a snake_case key in a custom flow`);
+      else if ((RESERVED_FIELD_NAMES as readonly string[]).includes(f.name)) {
+        add(`/target/fields/${i}/name`, `"${f.name}" is added to every record by the crawler; choose another key`);
+      }
+    });
   }
-  if (!declared.has(flow.target.dedupeKey)) add("/target/dedupeKey", `dedupeKey "${flow.target.dedupeKey}" is not a declared field`);
+  if (flow.target.dedupeKey !== undefined && !declared.has(flow.target.dedupeKey)) {
+    add("/target/dedupeKey", `dedupeKey "${flow.target.dedupeKey}" is not a declared field`);
+  }
   for (const key of constants) {
     if (!declared.has(key)) add(`/constants/${key}`, `constant "${key}" is not a declared field`);
   }

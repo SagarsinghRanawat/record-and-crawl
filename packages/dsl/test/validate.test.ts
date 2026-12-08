@@ -34,6 +34,35 @@ describe("semantic validation", () => {
     expect(issuesOf(f)).toContain('/strategies/1: strategy "ui" never produces required field "filing_date"');
   });
 
+  it("defaults to the filings schema, which refuses keys outside its vocabulary", () => {
+    const f = sampleFlow();
+    expect(f.target.schema).toBe("filings");
+    f.target.fields.push({ name: "headline", type: "string", required: false });
+    expect(issuesOf(f)).toEqual([
+      `/target/fields/${f.target.fields.length - 1}/name: "headline" is not a filings field: use a root field or extra_info.<key>, or schema "custom"`,
+    ]);
+  });
+
+  it("custom schema: any snake_case key, no document_url, optional dedupe key, reserved names refused", () => {
+    const f = sampleFlow();
+    f.target.schema = "custom";
+    delete f.target.dedupeKey;
+    f.target.fields = f.target.fields.filter((x) => !x.name.startsWith("extra_info.")).map((x) => ({ ...x, required: false }));
+    // Drop the extra_info extraction and the api strategy's mapping of it.
+    forEachSteps(f)[0]!.fields = forEachSteps(f)[0]!.fields.filter((x) => !String(x.field).startsWith("extra_info."));
+    f.strategies = [f.strategies[1]!];
+    expect(issuesOf(f)).toEqual([]);
+
+    f.target.fields.push({ name: "run_id", type: "string", required: false });
+    expect(issuesOf(f).some((i) => i.includes('"run_id" is added to every record by the crawler'))).toBe(true);
+  });
+
+  it("filings flows need a dedupe key", () => {
+    const f = sampleFlow();
+    delete f.target.dedupeKey;
+    expect(issuesOf(f)).toContain("/target/dedupeKey: filings flows need a dedupeKey");
+  });
+
   it("requires document_url to be declared and required", () => {
     const f = sampleFlow();
     f.target.fields[5]!.required = false;
@@ -91,6 +120,6 @@ describe("JSON Schema export", () => {
   });
 
   it("keeps the field-name rule in the exported schema", () => {
-    expect(JSON.stringify(flowJsonSchema())).toContain("^extra_info\\\\.[a-z][a-z0-9_]*$");
+    expect(JSON.stringify(flowJsonSchema())).toContain("^(extra_info\\\\.)?[a-z][a-z0-9_]{0,63}$");
   });
 });

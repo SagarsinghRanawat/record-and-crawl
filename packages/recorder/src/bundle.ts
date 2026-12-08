@@ -8,7 +8,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { FieldName, Fingerprint, Selectors } from "@webcrawler/dsl";
+import { FieldName, Fingerprint, Selectors, FIELD_SCHEMAS } from "@webcrawler/dsl";
 import { z } from "zod";
 
 export const BUNDLE_FORMAT = "webcrawler.bundle/v1" as const;
@@ -71,6 +71,8 @@ export const FieldAnnotation = z.object({
   /** Selectors relative to the list item. Empty = the item element itself. */
   relativeSelectors: z.array(z.array(z.string())).optional(),
   otherItemRawValue: z.string().nullable().optional(),
+  /** Custom schema: download this link as a file. */
+  file: z.boolean().optional(),
   at: z.number(),
 });
 export type FieldAnnotation = z.infer<typeof FieldAnnotation>;
@@ -78,6 +80,8 @@ export type FieldAnnotation = z.infer<typeof FieldAnnotation>;
 export const NextPageAnnotation = z.object({ selectors: Selectors, fingerprint: Fingerprint, text: z.string().optional(), at: z.number() });
 
 export const Annotations = z.object({
+  /** Field schema of the recording (ADR 0002). Bundles from before it are filings. */
+  schema: z.enum(FIELD_SCHEMAS).default("filings"),
   list: ListAnnotation.nullable(),
   fields: z.array(FieldAnnotation),
   nextPage: NextPageAnnotation.nullable(),

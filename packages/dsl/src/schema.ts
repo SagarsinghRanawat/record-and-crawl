@@ -10,7 +10,7 @@
  * plus each enclosing forEach's `as` variable and `record` (the record being built).
  */
 import { z } from "zod";
-import { EXTRA_INFO_PREFIX, EXTRACTABLE_ROOT_FIELDS, FLOW_FORMAT, MAX_TIMEOUT_MS } from "./constants.js";
+import { EXTRA_INFO_PREFIX, FIELD_SCHEMAS, FLOW_FORMAT, MAX_TIMEOUT_MS } from "./constants.js";
 
 // ── Shared pieces ────────────────────────────────────────────────────────────
 
@@ -107,12 +107,14 @@ export const WaitForExpressionStep = z.strictObject({ ...base, ...frame, type: z
 
 // ── Extension steps ──────────────────────────────────────────────────────────
 
-/** A root column (see EXTRACTABLE_ROOT_FIELDS) or `extra_info.<snake_case_key>`. Expressed without refinements so it
- * survives JSON Schema export. */
-export const FieldName = z.union([
-  z.enum(EXTRACTABLE_ROOT_FIELDS),
-  z.string().regex(/^extra_info\.[a-z][a-z0-9_]*$/,`must be a root field or ${EXTRA_INFO_PREFIX}<snake_case_key>`),
-]);
+/**
+ * A field key: snake_case (`custom` flows, and the filings root columns), or `extra_info.<snake_case_key>` (filings).
+ * Which keys a flow may use depends on `target.schema` (checked in validate.ts). Expressed without refinements so it
+ * survives JSON Schema export.
+ */
+export const FieldName = z
+  .string()
+  .regex(/^(extra_info\.)?[a-z][a-z0-9_]{0,63}$/, `must be a snake_case key (or ${EXTRA_INFO_PREFIX}<snake_case_key>)`);
 
 export const Transform = z.enum(["trim", "number", "date", "absoluteUrl", "lowercase", "uppercase"]);
 
@@ -278,9 +280,14 @@ export const Flow = z.strictObject({
     url: z.url(),
   }),
   target: z.strictObject({
+    /** `custom`: user-named keys. `filings`: the filings vocabulary, document_url required (ADR 0002). */
+    schema: z.enum(FIELD_SCHEMAS).default("filings"),
     fields: z.array(TargetField).min(1),
-    /** Field whose value identifies a filing across runs (becomes filing_id when filing_id is not extracted). */
-    dedupeKey: FieldName,
+    /**
+     * Field whose value identifies a record across runs (filings: becomes filing_id when filing_id is not extracted).
+     * Required for `filings`; in `custom` flows, omit it to identify a record by a hash of all its values.
+     */
+    dedupeKey: FieldName.optional(),
     /** Lists are newest-first, so incremental runs may stop at the first already-seen item. */
     newestFirst: z.boolean().default(false),
   }),

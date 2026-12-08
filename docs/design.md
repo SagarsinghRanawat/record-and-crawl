@@ -32,10 +32,11 @@ record ──► Recording bundle ──► compile (LLM) ──► Flow JSON (U
 ### 1. Recorder (`record <url>`)
 - Launches a Playwright-controlled Chrome with trace and `recordHar` enabled and an injected annotation overlay.
 - User clicks through the flow, then annotates:
-  - target fields (mapped to root columns or `extra_info`), which become the schema plus golden values
-  - two repeating list items (to generalize the loop)
+  - target fields, which become the schema plus golden values: user-named keys (`custom` schema), or the filings
+    root columns and `extra_info` (`filings` preset); see [ADR 0002](adr/0002-custom-field-keys.md)
+  - two repeating list items (to generalize the loop); without them the page gives one record
   - the next-page control, if present (next button / page numbers / infinite scroll / load more)
-  - the dedupe key (default: document URL)
+  - the dedupe key (filings default: document URL; custom default: a hash of all values)
 - Output: **recording bundle** = actions (Recorder-format steps), per-step trimmed DOM snapshot, screenshots, HAR,
   annotations, golden values.
 - Users are business users; developers step in only when self-healing can't fix a flow.
@@ -92,6 +93,8 @@ record ──► Recording bundle ──► compile (LLM) ──► Flow JSON (U
   and token use logged per run.
 
 ### 8. Storage
+- `custom` flows (ADR 0002): records are stored as JSON per flow, with the lineage and source columns below and a
+  `record_key` (dedupe key value, or a hash of all values). The `filings` table is for `filings` flows.
 - SQLite `filings` table, with root columns:
   - Source: `country`, `source_name`, `source_url`
   - Company: `company_name`, `company_identifier`, `identifier_type`

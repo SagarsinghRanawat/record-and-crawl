@@ -23,7 +23,7 @@ const capture = () => {
 beforeAll(async () => {
   site = await startFixtureSite();
   dir = mkdtempSync(join(tmpdir(), "wc-e2e-"));
-  const session = await startRecording({ url: `${site.url}/markets`, outDir: join(dir, "recording"), headless: true });
+  const session = await startRecording({ url: `${site.url}/markets`, outDir: join(dir, "recording"), headless: true, schema: "filings" });
   await driveFixtureRecording(session.page);
   await session.finished;
 });

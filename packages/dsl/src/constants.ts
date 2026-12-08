@@ -27,7 +27,29 @@ export type ExtractableRootField = (typeof EXTRACTABLE_ROOT_FIELDS)[number];
 
 export const EXTRA_INFO_PREFIX = "extra_info.";
 
-/** Root fields every flow must produce, beyond those taken from `flow.source`. */
+/** Field schemas a flow can use (ADR 0002): user-named keys, or the filings vocabulary above. */
+export const FIELD_SCHEMAS = ["custom", "filings"] as const;
+export type FieldSchema = (typeof FIELD_SCHEMAS)[number];
+
+/** A user-named key in a `custom` flow. */
+export const CUSTOM_KEY_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** Columns the runtime adds to every record, so a `custom` flow may not use them as keys. */
+export const RESERVED_FIELD_NAMES = [
+  "country",
+  "source_name",
+  "source_url",
+  "flow_id",
+  "flow_version",
+  "run_id",
+  "fetched_at",
+  "file_hash",
+  "file_path",
+  "mime_type",
+  "record_key",
+] as const;
+
+/** Root fields every `filings` flow must produce, beyond those taken from `flow.source`. */
 export const REQUIRED_TARGET_FIELDS = ["document_url"] as const;
 
 /**

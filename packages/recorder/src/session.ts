@@ -7,6 +7,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { FieldSchema } from "@webcrawler/dsl";
 import { launchBrowser } from "@webcrawler/executor";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { bringWindowToFront } from "./window.js";
@@ -23,6 +24,8 @@ export interface RecordOptions {
   /** Page size. Default: headless 1280×800; headed, the browser opens maximized and the page fills the window. */
   viewport?: { width: number; height: number };
   coach?: Coach;
+  /** Field schema (ADR 0002): `custom` (default) lets the user type keys; `filings` offers the filings fields. */
+  schema?: FieldSchema;
 }
 
 export interface RecordResult {
@@ -125,7 +128,8 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   await context.tracing.start({ screenshots: true, snapshots: true });
 
   const actions: RecordedAction[] = [];
-  const annotations: Annotations = { list: null, fields: [], nextPage: null, dedupeKey: null };
+  const schema: FieldSchema = opts.schema ?? "custom";
+  const annotations: Annotations = { schema, list: null, fields: [], nextPage: null, dedupeKey: null };
   const pendingWork: Promise<unknown>[] = [];
   let dedupeExplicit = false;
   let seq = 0;
@@ -163,7 +167,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     return action;
   };
 
-  await context.addInitScript({ content: `window.__wcConfig = ${JSON.stringify({ selectorAttribute })};` });
+  await context.addInitScript({ content: `window.__wcConfig = ${JSON.stringify({ selectorAttribute, schema })};` });
   await context.addInitScript({ content: readFileSync(INJECTED, "utf8") });
 
   await context.exposeBinding("__wcAction", ({ page }, payload: { step: RecordedStep; url: string; label?: string; dom?: string }) => {
@@ -185,7 +189,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     if (mark.kind === "list") annotations.list = mark.value;
     else if (mark.kind === "nextPage") annotations.nextPage = mark.value;
     else if (mark.kind === "dedupeKey") {
-      annotations.dedupeKey = mark.value;
+      annotations.dedupeKey = mark.value || null; // "" = all values (custom schema)
       if (mark.meta.explicit) dedupeExplicit = true;
     } else if (mark.kind === "field") {
       const f = mark.value;
