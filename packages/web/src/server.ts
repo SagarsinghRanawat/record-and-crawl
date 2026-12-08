@@ -31,7 +31,6 @@ import {
   describeReplay,
   findRecording,
   listRecordings,
-  PLACEHOLDER_MARKET,
   RecordingFolderError,
   type RecordingFolder,
   replayRecording,
@@ -61,16 +60,18 @@ export interface WebServerOptions {
 
 export interface RecordingSummary {
   id: string;
-  url: string;
+  /** The folder's Recording file cannot be read: only `id` and `problems` are given, and nothing can be done with it but delete it. */
+  broken?: boolean;
+  url?: string;
   country?: string;
   source?: string;
   /** Field schema: custom keys or the filings preset (ADR 0002). */
-  schema: "custom" | "filings";
-  createdAt: string;
-  status: "finished" | "aborted";
-  fields: string[];
+  schema?: "custom" | "filings";
+  createdAt?: string;
+  status?: "finished" | "aborted";
+  fields?: string[];
   listCount?: number;
-  nextPage: boolean;
+  nextPage?: boolean;
   check?: UnattendedTestResult;
   replay?: ReplayResult;
   hasWorkflow: boolean;
@@ -146,14 +147,13 @@ export async function startWebServer(
         "Enter a full web address, starting with http:// or https://.",
       );
     }
-    // Optional: market defaults to ZZ (ISO "user-assigned", never a real country), source to the site's host.
-    const country =
-      String(body.country ?? "")
-        .trim()
-        .toUpperCase() || PLACEHOLDER_MARKET;
+    // Optional: the market is passed on as given (the Recording folder defaults an empty one), source to the site's host.
+    const country = String(body.country ?? "")
+      .trim()
+      .toUpperCase();
     const source = String(body.source ?? "").trim() || host.slice(0, 60);
     const schema = body.schema === "filings" ? "filings" : "custom";
-    if (!/^[A-Z]{2}$/.test(country))
+    if (country && !/^[A-Z]{2}$/.test(country))
       throw new HttpError(
         400,
         "Market must be a two-letter country code, like GB, or left empty.",
@@ -165,7 +165,7 @@ export async function startWebServer(
     jobs.start(
       {
         kind: "record",
-        title: `Recording ${source} (${country})`,
+        title: country ? `Recording ${source} (${country})` : `Recording ${source}`,
         phase: "running",
         message: "Opening the browser…",
       },
@@ -370,7 +370,11 @@ export async function startWebServer(
     const out: RecordingSummary[] = [];
     for (const entry of listRecordings(recordingsDir)) {
       const { id, recording: saved, metadata: meta, workflow } = entry;
-      if (!saved) continue; // without a readable Recording there is nothing to show or replay
+      if (!saved) {
+        // Without a readable Recording there is nothing to replay: show the folder, with what is wrong with it.
+        out.push({ id, broken: true, hasWorkflow: false, hasFlow: false, problems: entry.problems });
+        continue;
+      }
       const s: RecordingSummary = {
         id,
         url: meta?.url ?? saved.startUrl,
