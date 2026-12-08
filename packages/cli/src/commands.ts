@@ -6,7 +6,7 @@
  *   webcrawler replay <recording-folder | workflow.json> [--golden RECORDING_FOLDER] [--headed] [--max-items N] [--out FILE]
  */
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { compileDraft } from "@webcrawler/compiler";
 import { formatIssues, parseRequestIdentity, validateWorkflow, type Workflow, type WorkflowStep } from "@webcrawler/dsl";
