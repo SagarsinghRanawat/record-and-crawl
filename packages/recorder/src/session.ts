@@ -6,7 +6,7 @@
  * and show its own panel above the toolbar (`setCoach`). Without a coach the recorder behaves as before.
  */
 import { readFileSync } from "node:fs";
-import { readSettings, type FieldSchema, type RequestIdentity } from "@webcrawler/dsl";
+import { fieldRules, readSettings, type FieldSchema, type RequestIdentity } from "@webcrawler/dsl";
 import { identityContextOptions, launchBrowser } from "@webcrawler/executor";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { bringWindowToFront } from "./window.js";
@@ -241,7 +241,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
         return undefined;
     }
   });
-  const config = { selectorAttribute, schema, token, channel: CHANNEL_BINDING, openToolbar: opts.openToolbarForTests === true };
+  const config = { selectorAttribute, schema, fields: fieldRules(), token, channel: CHANNEL_BINDING, openToolbar: opts.openToolbarForTests === true };
   // One script, so nothing runs between setting the configuration and the toolbar taking it off the page.
   await context.addInitScript({ content: `window.__wcConfig = ${JSON.stringify(config)};\n${readFileSync(INJECTED, "utf8")}` });
 

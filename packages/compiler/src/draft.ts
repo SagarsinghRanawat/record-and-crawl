@@ -10,6 +10,7 @@
  * Phase 7 adds LLM help on top (fallbacks, cleanup, API strategy from the HAR).
  */
 import {
+  defaultDedupeKey,
   FLOW_FORMAT,
   validateFlow,
   type FieldSchema,
@@ -214,8 +215,8 @@ export function compileDraft(recording: RecordingInput, opts: DraftOptions): Dra
     })),
     newestFirst: false,
   };
-  if (schema === "filings") target.dedupeKey = a.dedupeKey ?? (fieldNames.includes("filing_id") ? "filing_id" : "document_url");
-  else if (a.dedupeKey) target.dedupeKey = a.dedupeKey;
+  const dedupeKey = a.dedupeKey ?? defaultDedupeKey(schema, fieldNames);
+  if (dedupeKey) target.dedupeKey = dedupeKey;
 
   const flowId = opts.flowId ?? defaultFlowId(recording.startUrl);
   // The identity given in the options wins over the one used while recording.

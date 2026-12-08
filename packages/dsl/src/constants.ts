@@ -10,18 +10,19 @@ export const RECORDER_MAX_TIMEOUT_MS = 30_000;
  * Root columns of the `filings` table (design §8) that a flow can fill from page or API data.
  * country/source_name/source_url come from `flow.source`; file_hash/file_path/mime_type from `download`;
  * flow_id/flow_version/run_id/fetched_at from the runtime. Anything else goes to `extra_info.<key>`.
+ * In the order the recorder's toolbar offers them.
  */
 export const EXTRACTABLE_ROOT_FIELDS = [
+  "filing_id",
+  "title",
+  "document_url",
+  "filing_date",
+  "filing_type",
   "company_name",
   "company_identifier",
   "identifier_type",
-  "filing_id",
-  "filing_type",
-  "title",
-  "filing_date",
   "period_end",
   "language",
-  "document_url",
 ] as const;
 export type ExtractableRootField = (typeof EXTRACTABLE_ROOT_FIELDS)[number];
 
@@ -51,6 +52,9 @@ export const RESERVED_FIELD_NAMES = [
 
 /** Root fields every `filings` flow must produce, beyond those taken from `flow.source`. */
 export const REQUIRED_TARGET_FIELDS = ["document_url"] as const;
+
+/** The dedupe key a `filings` flow gets when the person picks none: the first of these it has. */
+export const DEFAULT_DEDUPE_KEYS = ["filing_id", "document_url"] as const;
 
 /**
  * Step types that need a real browser (Playwright). They may not use `mode: "http"`.
