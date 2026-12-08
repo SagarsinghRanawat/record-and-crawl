@@ -31,12 +31,10 @@
 
   /** "custom": the user types each key; "filings": the filings field list (ADR 0002). */
   const SCHEMA = CFG.schema === "filings" ? "filings" : "custom";
-  const CUSTOM_KEY = /^[a-z][a-z0-9_]{0,63}$/;
-  const RESERVED = ["country", "source_name", "source_url", "flow_id", "flow_version", "run_id", "fetched_at", "file_hash", "file_path", "mime_type", "record_key"];
-  const ROOT_FIELDS = [
-    "filing_id", "title", "document_url", "filing_date", "filing_type", "company_name",
-    "company_identifier", "identifier_type", "period_end", "language",
-  ];
+  // The Field rules come from the format package (dsl `fieldRules()`), so a key accepted here is accepted in the
+  // Workflow. Without them (no recorder session) every key is refused.
+  const FIELDS = CFG.fields || { customKeyPattern: "(?!)", reserved: [], filingsFields: [], requiredFilingsFields: [], extraInfoPrefix: "", defaultDedupeKeys: [] };
+  const CUSTOM_KEY = new RegExp(FIELDS.customKeyPattern);
   const HOST_ID = "__wc-overlay-host";
   const MAX_TEXT = 80;
 
@@ -589,7 +587,7 @@
       return tag === "p" ? "text" : "value";
     };
     let key = pick() || "value";
-    if (RESERVED.includes(key)) key += "_value";
+    if (FIELDS.reserved.includes(key)) key += "_value";
     // Another element already saved under this key: number it.
     const taken = new Set(state.marks.fields.map((f) => f.field));
     if (taken.has(key)) for (let i = 2; ; i++) if (!taken.has(`${key}_${i}`)) return `${key}_${i}`;
@@ -730,7 +728,7 @@
         <div id="field-el"></div>
         <button id="parent" title="Select the parent element">Parent ↑</button>
         ${SCHEMA === "filings"
-          ? `<label>Field<select id="field-name">${ROOT_FIELDS.map((f) => `<option value="${f}">${f}</option>`).join("")}<option value="__extra">extra_info…</option></select></label>
+          ? `<label>Field<select id="field-name">${FIELDS.filingsFields.map((f) => `<option value="${f}">${f}</option>`).join("")}<option value="__extra">extra_info…</option></select></label>
         <input id="extra-name" placeholder="extra_info key (snake_case)" style="display:none">`
           : `<label>Key <span class="hint">your name for this value</span><input id="field-key" list="key-list" autocomplete="off" spellcheck="false"></label>
         <datalist id="key-list"></datalist>`}
@@ -1265,7 +1263,7 @@
         setStatus("Give this value a key: letters, digits and _, starting with a letter (e.g. headline).", "error");
         return;
       }
-      if (RESERVED.includes(field)) {
+      if (FIELDS.reserved.includes(field)) {
         setStatus(`“${field}” is added to every record by the crawler. Choose another key.`, "error");
         return;
       }
@@ -1273,11 +1271,11 @@
     } else field = ui.getElementById("field-name").value;
     if (field === "__extra") {
       const key = ui.getElementById("extra-name").value.trim();
-      if (!/^[a-z][a-z0-9_]*$/.test(key)) {
-        setStatus("extra_info key must be snake_case, e.g. category.", "error");
+      if (!CUSTOM_KEY.test(key)) {
+        setStatus("extra_info key must be a short snake_case name, e.g. category.", "error");
         return;
       }
-      field = `extra_info.${key}`;
+      field = `${FIELDS.extraInfoPrefix}${key}`;
     }
     let attribute = ui.getElementById("field-attr").value || undefined;
     let el = pending;
@@ -1343,8 +1341,8 @@
       }
       return;
     }
-    // Until the user picks one, keep choosing the best key marked so far (an id, then the document URL).
-    const preferred = fields.includes("filing_id") ? "filing_id" : fields.includes("document_url") ? "document_url" : fields[0];
+    // Until the user picks one, keep choosing the default key the Workflow would get, or the first field meanwhile.
+    const preferred = FIELDS.defaultDedupeKeys.find((k) => fields.includes(k)) || fields[0];
     const chosen = state.dedupeExplicit && fields.includes(state.dedupeKey) ? state.dedupeKey : preferred;
     dd.innerHTML = fields.map((f) => `<option value="${f}" ${f === chosen ? "selected" : ""}>${f}</option>`).join("");
     if (chosen && chosen !== state.dedupeKey) {
@@ -1354,8 +1352,9 @@
   }
 
   async function finish() {
-    if (SCHEMA === "filings" && !state.marks.fields.some((f) => f.field === "document_url")) {
-      setStatus("Mark the document link (document_url) before finishing.", "error");
+    const missing = SCHEMA === "filings" ? FIELDS.requiredFilingsFields.filter((r) => !state.marks.fields.some((f) => f.field === r)) : [];
+    if (missing.length) {
+      setStatus(`Mark ${missing.join(", ")} before finishing.`, "error");
       return;
     }
     if (!state.marks.fields.length) {
