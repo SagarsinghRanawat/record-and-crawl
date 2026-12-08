@@ -27,7 +27,7 @@ async function until(cond: () => boolean | Promise<boolean>, what: string, timeo
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "wc-web-"));
-  server = await startWebServer({ port: 0, recordingsDir: dir, headless: true });
+  server = await startWebServer({ port: 0, recordingsDir: dir, headless: true, openToolbarForTests: true });
 });
 afterAll(async () => {
   await server.close();
