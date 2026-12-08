@@ -35,6 +35,8 @@ export interface TutorialOptions {
   channel?: string;
   /** Lesson to start at (0-based). */
   startLesson?: number;
+  /** Tests only: keeps the toolbar reachable by automated tests (see RecordOptions.openToolbarForTests). */
+  openToolbarForTests?: boolean;
 }
 
 export interface TutorialSummary {
@@ -345,6 +347,7 @@ ${text}` });
 
   const startOpts: Parameters<typeof startRecording>[0] = { url: url(all[li]!.startPath), outDir: opts.outDir, headless: opts.headless ?? false, coach, schema: "filings" };
   if (opts.channel) startOpts.channel = opts.channel;
+  if (opts.openToolbarForTests) startOpts.openToolbarForTests = true;
   const session: RecordingSession = await startRecording(startOpts);
 
   // Reaching the list ends the walk; leaving the lesson's pages (e.g. opening a PDF) restarts the lesson.

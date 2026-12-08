@@ -36,6 +36,11 @@ export interface RecordOptions {
   schema?: FieldSchema;
   /** User-Agent and extra headers sent to the site (kept in the bundle, so replays send them too). */
   request?: RequestIdentity;
+  /**
+   * Tests only: leaves the toolbar's shadow root open so automated tests can find and click its controls. In a real
+   * Recording the root is closed, so the website's own scripts cannot reach the toolbar.
+   */
+  openToolbarForTests?: boolean;
 }
 
 export interface RecordResult {
@@ -218,7 +223,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
         return undefined;
     }
   });
-  const config = { selectorAttribute, schema, token, channel: CHANNEL_BINDING };
+  const config = { selectorAttribute, schema, token, channel: CHANNEL_BINDING, openToolbar: opts.openToolbarForTests === true };
   // One script, so nothing runs between setting the configuration and the toolbar taking it off the page.
   await context.addInitScript({ content: `window.__wcConfig = ${JSON.stringify(config)};\n${readFileSync(INJECTED, "utf8")}` });
 

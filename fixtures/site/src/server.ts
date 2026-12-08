@@ -6,6 +6,7 @@
  *   /docs/<id>.pdf → tiny valid PDFs
  *   /registry/company/00000001/filing-history?page=N → registry-style table pattern (see registry.ts)
  *   /notices → a single-page list of notice cards, no pagination (see notices.ts); linked from a hover menu on /markets
+ *   /markup → text and attribute values that look like HTML; the recorder toolbar must show them as plain text
  * No dependencies; every automated test of the recorder/executor runs against this, never a real website.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -64,6 +65,15 @@ function markets(tileDelayMs: number): string {
        b.className = "tile"; b.href = "#"; b.setAttribute("data-testid", "bonds-tile"); b.textContent = "Bonds";
        tiles.appendChild(b);
      }, ${tileDelayMs});`,
+  );
+}
+
+/** Page text and attribute values that contain markup and entities, as text the toolbar shows back to the person. */
+function markup(): string {
+  return page(
+    "Markup",
+    `<h1>Markup</h1>
+     <p id="note" data-note="&lt;b&gt;x&lt;/b&gt; &amp;amp; &quot;q&quot;">Price &lt;img src=x&gt; &amp;amp; more</p>`,
   );
 }
 
@@ -165,6 +175,7 @@ export async function startFixtureSite(opts: FixtureSiteOptions = {}): Promise<F
       if (FILINGS.some((f) => f.id === id)) send(res, 200, "application/pdf", pdf(id));
       else send(res, 404, "text/plain", "not found");
     } else if (path === "/notices") send(res, 200, "text/html; charset=utf-8", noticesPage());
+    else if (path === "/markup") send(res, 200, "text/html; charset=utf-8", markup());
     else if (/^\/docs\/notices\/N-\d{4}\.pdf$/.test(path)) {
       const id = path.slice("/docs/notices/".length, -".pdf".length);
       if (NOTICES.some((n) => n.id === id)) send(res, 200, "application/pdf", pdf(id));
