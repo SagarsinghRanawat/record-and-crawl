@@ -174,14 +174,16 @@ async function findNextControl(page: Page, step: { selectors?: Selector[]; finge
   const want = step.fingerprint?.text?.replace(/\s+/g, " ").trim().toLowerCase();
   if (!want) return (await resolveOnce(page, selectors))?.locator.first();
   const tag = step.fingerprint!.tag.toLowerCase();
+  // Runs in the page: it declares no function of its own, because `npm start` (tsx) would wrap one in an `__name`
+  // helper the page does not have (see packages/cli/test/app-runtime.test.ts).
   const isMatch = (loc: Locator) =>
     loc.evaluate(
       (e, [wanted, tagName]) => {
         if (e.tagName.toLowerCase() !== tagName) return false;
         const type = (e.getAttribute("type") ?? "").toLowerCase();
         const own = e instanceof HTMLInputElement && ["button", "submit", "reset"].includes(type) ? e.value : ((e as HTMLElement).innerText ?? e.textContent ?? "");
-        const clean = (x: string) => x.replace(/\s+/g, " ").trim().toLowerCase();
-        return clean(own).slice(0, 200) === wanted || clean(e.getAttribute("aria-label") ?? "") === wanted;
+        const label = e.getAttribute("aria-label") ?? "";
+        return own.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 200) === wanted || label.replace(/\s+/g, " ").trim().toLowerCase() === wanted;
       },
       [want, tag] as [string, string],
     );
