@@ -21,7 +21,7 @@ One execution of a **Workflow** without the person, by hand or on a schedule, th
 _Avoid_: run, execution
 
 **Unattended test**:
-A one-time test made straight after a **Recording**, in a hidden browser, to confirm the **Workflow** can run without the person.
+A one-time test made straight after a **Recording**, in a visible browser window, to confirm the **Workflow** can run without the person. It passing does not guarantee a hidden **Replay** works: some sites refuse hidden browsers.
 _Avoid_: check, trial replay, validation, test run
 
 **Item**:

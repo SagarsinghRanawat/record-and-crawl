@@ -71,8 +71,10 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
   let restarting = false;
   const completed = new Set<string>();
   let replayBrowser: Promise<Browser> | undefined;
-  const headlessBrowser = () =>
-    (replayBrowser ??= launchBrowser(opts.channel ? { headless: true, channel: opts.channel } : { headless: true }));
+  // The Unattended test runs in a visible window, like the real one; tests run it hidden.
+  const hidden = opts.headless ?? false;
+  const replayBrowserOnce = () =>
+    (replayBrowser ??= launchBrowser(opts.channel ? { headless: hidden, channel: opts.channel } : { headless: hidden }));
 
   const lesson = () => all[li]!;
   const step = () => steps[si]!;
@@ -278,7 +280,7 @@ ${text}` });
       const folder = openRecordingFolder(join(opts.outDir, "lessons", lesson().id));
       folder.saveRecording(recording);
       const check = await runUnattendedTest(folder, {
-        browser: await headlessBrowser(),
+        browser: await replayBrowserOnce(),
         maxItems: 1_000,
         onProgress: ({ page, items }) => {
           const text = `Page ${page} · ${items} ${items === 1 ? singular(lesson().noun) : lesson().noun} found`;
@@ -353,8 +355,8 @@ ${text}` });
   });
 
   show();
-  // Start the hidden replay browser now, so “Finish recording” does not wait for it.
-  headlessBrowser().catch(() => undefined);
+  // Start a hidden replay browser now, so “Finish recording” does not wait for it. A visible one opens at the test.
+  if (hidden) replayBrowserOnce().catch(() => undefined);
 
   const done = session.finished.then(async ({ dir }) => {
     await replayBrowser?.then((b) => b.close()).catch(() => undefined);

@@ -4,7 +4,7 @@
  * all call it, so they describe a Replay the same way.
  *
  * - The Unattended test, straight after a Recording: compiles the Workflow with the Recording's real market and source,
- *   keeps it, and replays the first two pages' worth of Items.
+ *   keeps it, and replays the first two pages' worth of Items in a visible browser window (tests ask for a hidden one).
  * - A full Replay: runs the folder's Workflow (compiling it only if there is none yet) to the end of the List.
  */
 import { compileDraft } from "@webcrawler/compiler";
@@ -25,7 +25,7 @@ export interface ReplayRecordingOptions {
   onEvent?: (e: ReplayEvent) => void;
   /** Replay only: a visible, slowed-down window a person can follow (the Watch replay). */
   watch?: boolean;
-  /** Replay only: false shows the browser window. Default true. */
+  /** False shows the browser window. Default: hidden for a Replay, visible for the Unattended test (a hidden one is for tests). */
   headless?: boolean;
   /** Stops it; the Items found so far are kept. */
   signal?: AbortSignal;
@@ -49,6 +49,8 @@ export interface ReplaySummary {
   comparison?: GoldenReport;
   /** Why it failed, in plain words. */
   error?: string;
+  /** Unattended test only: true when it ran in a visible window, false when hidden. `describeReplay` adds a note about it. */
+  visibleWindow?: boolean;
   /** Things to look at that did not stop it: from compiling, and from the Replay (such as no Items extracted). */
   warnings: string[];
   /** The Workflow it ran. */
@@ -57,7 +59,8 @@ export interface ReplaySummary {
 
 /**
  * The Unattended test: compiles the folder's Recording with its real market and source, keeps the Workflow, replays it
- * hidden and keeps the result and its Items in the folder.
+ * in a visible window (`headless: true` hides it, as tests do) and keeps the result and its Items in the folder. The
+ * window is closed afterwards; `signal` stops it.
  */
 export async function runUnattendedTest(folder: RecordingFolder, opts: ReplayRecordingOptions = {}): Promise<ReplaySummary> {
   const recording = folder.recording();
@@ -67,7 +70,8 @@ export async function runUnattendedTest(folder: RecordingFolder, opts: ReplayRec
   else {
     folder.saveWorkflow(compiled.workflow);
     const maxItems = opts.maxItems ?? Math.max(20, 2 * (recording.annotations.list?.count ?? 10));
-    summary = await replayAndCompare(compiled.workflow, recording, { ...opts, maxItems, headless: true, watch: false });
+    summary = await replayAndCompare(compiled.workflow, recording, { ...opts, maxItems, headless: opts.headless ?? false, watch: false });
+    summary.visibleWindow = !(opts.headless ?? false);
     summary.warnings = [...compiled.warnings, ...summary.warnings];
     if (!summary.error && !summary.items.length) summary.error = "The Unattended test found no Items.";
     summary.ok = !summary.error;
@@ -116,6 +120,10 @@ export function replayWorkflow(workflow: Workflow, opts: ReplayRecordingOptions 
   return replayAndCompare(workflow, opts.comparedWith, opts);
 }
 
+/** After an Unattended test: a hidden Replay is not guaranteed to work, whatever the test did. */
+const HIDDEN_REPLAY_NOTE =
+  "A hidden Replay (Replay all, scheduled Replays) may still be refused by sites that block hidden browsers: try Replay all once, and use Watch replay if it fails.";
+
 /** Plain-English lines describing an Unattended test or a Replay, the same wording everywhere. */
 export function describeReplay(s: ReplaySummary): string[] {
   const lines: string[] = [];
@@ -131,6 +139,7 @@ export function describeReplay(s: ReplaySummary): string[] {
   }
   if (s.error) lines.push(`✗ ${s.error}`);
   for (const w of s.warnings) lines.push(`warning: ${w}`);
+  if (s.visibleWindow !== undefined) lines.push(`${s.visibleWindow ? "Ran in a visible browser window." : "Ran in a hidden browser."} ${HIDDEN_REPLAY_NOTE}`);
   return lines;
 }
 

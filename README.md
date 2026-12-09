@@ -72,16 +72,19 @@ npm run wc -- replay recordings/fixture/flow.draft.json --golden recordings/fixt
 npm run wc -- replay recordings/fixture
 ```
 
-`record` ends with the Unattended test: it compiles the Workflow and replays about two pages headless, then says whether
-the values you marked come out again (`--skip-check` turns this off). `replay` says how many Items it found, why it
+`record` ends with the Unattended test: it compiles the Workflow and replays about two pages in a visible browser window (add `--headless`
+to hide it), then says whether the values you marked come out again (`--skip-check` turns this off). The window is
+visible so that sites which refuse hidden browsers can still be tested; a passing test does not promise that a hidden
+Replay (Replay all, scheduled Replays) works, and the crawler says so after every test. `replay` says how many Items it found, why it
 ended (last page, a limit reached, done, stopped) and any warnings, such as "No items extracted". Add `--headed` to
 `replay` to watch it run. Each recording folder holds `bundle.json`, per-step DOM snapshots and
 screenshots, `network.har` and a Playwright `trace.zip` (`npx playwright show-trace recordings/fixture/trace.zip`).
 
 ### Sites that refuse hidden browsers
 
-Some sites answer `403` to a hidden (headless) browser. Use **Watch replay** (or `--headed`) for those. Replays send
-the browser's own User-Agent by default.
+Some sites answer `403` to a hidden (headless) browser. The Unattended test runs in a visible window, so it can pass
+where a hidden Replay is refused: try **Replay all** once after recording, and use **Watch replay** (or `--headed`)
+if it fails. Replays send the browser's own User-Agent by default.
 
 For a few sites, setting a browser-like User-Agent on that one Workflow can get a hidden Replay through. Do it under
 *Headers* in the web app or with `record --user-agent "..."`, for example

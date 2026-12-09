@@ -43,7 +43,7 @@ describe("compiling", () => {
     const folder = openRecordingFolder(dir);
     vi.mocked(compileDraft).mockClear();
 
-    const test = await runUnattendedTest(folder);
+    const test = await runUnattendedTest(folder, { headless: true });
     expect(test.ok).toBe(true);
     expect(compileDraft).toHaveBeenCalledTimes(1);
     expect(folder.workflow()).toEqual(test.workflow);

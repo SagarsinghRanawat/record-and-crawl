@@ -165,7 +165,9 @@ export async function startWebServer(
     jobs.start(
       {
         kind: "record",
-        title: country ? `Recording ${source} (${country})` : `Recording ${source}`,
+        title: country
+          ? `Recording ${source} (${country})`
+          : `Recording ${source}`,
         phase: "running",
         message: "Opening the browser…",
       },
@@ -206,16 +208,24 @@ export async function startWebServer(
         update({
           phase: "checking",
           message:
-            "Unattended test: the crawler is replaying your Recording on its own…",
+            "Unattended test: the crawler is replaying your Recording on its own, in a browser window…",
         });
         // Compiles the Workflow once, with this market and source, and keeps it with the result.
-        const check = await runUnattendedTest(folder, {
-          ...(opts.channel ? { channel: opts.channel } : {}),
-          onProgress: ({ page, items }) =>
-            update({
-              message: `Unattended test: page ${page} · ${items} Items found…`,
-            }),
-        });
+        // A visible window, so sites that refuse hidden browsers can still be tested (tests run the server headless).
+        // Stop ends it and closes its window.
+        const stopTest = new AbortController();
+        const check = await attach(
+          { stop: () => stopTest.abort() },
+          runUnattendedTest(folder, {
+            headless,
+            signal: stopTest.signal,
+            ...(opts.channel ? { channel: opts.channel } : {}),
+            onProgress: ({ page, items }) =>
+              update({
+                message: `Unattended test: page ${page} · ${items} Items found…`,
+              }),
+          }),
+        );
         update(
           check.ok
             ? {
@@ -287,7 +297,10 @@ export async function startWebServer(
       /* corrupt: reported in the list */
     }
     if (!workflow)
-      throw new HttpError(400, "This Recording has no valid Workflow to replay.");
+      throw new HttpError(
+        400,
+        "This Recording has no valid Workflow to replay.",
+      );
     const title = `${watch ? "Watching" : "Replaying"} ${workflow.title}`;
     const message = watch
       ? "Opening a browser window: watch the crawler click through and read each entry…"
@@ -346,7 +359,10 @@ export async function startWebServer(
       recordingFolder.setRequestIdentity(request);
     } catch (e) {
       if (e instanceof RecordingFolderError)
-        throw new HttpError(400, "These headers would make the Workflow invalid.");
+        throw new HttpError(
+          400,
+          "These headers would make the Workflow invalid.",
+        );
       throw e;
     }
     return list().find((r) => r.id === id);
@@ -372,7 +388,13 @@ export async function startWebServer(
       const { id, recording: saved, metadata: meta, workflow } = entry;
       if (!saved) {
         // Without a readable Recording there is nothing to replay: show the folder, with what is wrong with it.
-        out.push({ id, broken: true, hasWorkflow: false, hasFlow: false, problems: entry.problems });
+        out.push({
+          id,
+          broken: true,
+          hasWorkflow: false,
+          hasFlow: false,
+          problems: entry.problems,
+        });
         continue;
       }
       const s: RecordingSummary = {

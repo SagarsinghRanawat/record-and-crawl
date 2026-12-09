@@ -197,8 +197,8 @@
     $("job-title").textContent = j.title;
     $("job-message").textContent = j.message;
     const windowed = j.phase === "running" && (j.kind === "record" || j.kind === "tutorial");
-    $("stop").hidden = !(windowed || j.phase === "replaying");
-    $("stop").textContent = j.kind === "tutorial" ? "Stop tutorial" : j.kind === "replay" ? "Stop replay" : "Stop recording";
+    $("stop").hidden = !(windowed || j.phase === "replaying" || j.phase === "checking");
+    $("stop").textContent = j.kind === "tutorial" ? "Stop tutorial" : j.kind === "replay" ? "Stop replay" : j.phase === "checking" ? "Stop test" : "Stop recording";
     $("focus").hidden = !windowed;
     $("focus").textContent = j.kind === "tutorial" ? "Show tutorial window" : "Show recording window";
     for (const b of document.querySelectorAll("#start, #tutorial, [data-replay], [data-watch]")) b.disabled = busy();
