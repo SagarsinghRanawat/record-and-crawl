@@ -131,7 +131,9 @@ export function compileDraft(recording: RecordingInput, opts: DraftOptions): Dra
         steps.push({ id: id(act.seq === 1 ? `open-${new URL(s.url).pathname.split("/").filter(Boolean).pop() ?? "page"}` : `go-${s.url}`), type: "navigate", url: s.url });
         break;
       case "click":
-        steps.push({ id: id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors });
+        // A click in a dialog closes or answers a pop-up, which a site may show on one visit and not the next: the
+        // Replay clicks it when it appears and goes on without it otherwise. Other clicks wait for their element.
+        if (!s.inDialog) steps.push({ id: id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors });
         steps.push({
           id: id(`click-${label(act)}`),
           type: "click",
@@ -140,6 +142,7 @@ export function compileDraft(recording: RecordingInput, opts: DraftOptions): Dra
           offsetX: s.offsetX,
           offsetY: s.offsetY,
           ...(s.assertedEvents ? { assertedEvents: s.assertedEvents } : {}),
+          ...(s.inDialog ? { optional: true } : {}),
         });
         break;
       case "hover":

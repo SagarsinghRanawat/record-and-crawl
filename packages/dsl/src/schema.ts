@@ -56,7 +56,17 @@ const clickAttributes = {
 
 // ── Chrome Recorder steps ────────────────────────────────────────────────────
 
-export const ClickStep = z.strictObject({ ...base, ...withSelectors, ...clickAttributes, type: z.literal("click") });
+export const ClickStep = z.strictObject({
+  ...base,
+  ...withSelectors,
+  ...clickAttributes,
+  type: z.literal("click"),
+  /**
+   * A click inside a pop-up the site shows only some of the time (a survey or notice): clicked if it appears within a
+   * few seconds, skipped if not.
+   */
+  optional: z.boolean().optional(),
+});
 export const DoubleClickStep = z.strictObject({ ...base, ...withSelectors, ...clickAttributes, type: z.literal("doubleClick") });
 export const HoverStep = z.strictObject({ ...base, ...withSelectors, type: z.literal("hover") });
 export const ChangeStep = z.strictObject({ ...base, ...withSelectors, type: z.literal("change"), value: z.string() });

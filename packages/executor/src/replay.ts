@@ -89,6 +89,8 @@ interface Ctx {
   emit: (e: ReplayEvent) => void;
   /** Step ids already reported as skipped (report once, not per item). */
   skipped: Set<string>;
+  /** Optional pop-up clicks skipped because the pop-up did not appear, named if a later step fails. */
+  absentPopups: string[];
   ended?: EndReason;
 }
 
@@ -99,6 +101,8 @@ const SETTLE_QUIET_MS = 500;
 const SETTLE_MAX_MS = 5_000;
 
 const SUPPORTED_PAGINATION = new Set(["nextButton"]);
+/** How long an optional click waits for its pop-up to appear before going on without it. */
+export const POPUP_WAIT_MS = 5_000;
 /** Pause after a hover so a menu that opens on hover has time to appear. */
 const HOVER_SETTLE_MS = 300;
 
@@ -136,6 +140,18 @@ async function locate(ctx: Ctx, step: WorkflowStep & { selectors: Selector[] }, 
   if (!r) throw new StepError(step.id, `no selector candidate matched within ${timeoutFor(step, ctx)} ms`);
   if (r.candidate > 0) ctx.emit({ type: "fallback-selector", id: step.id, candidate: r.candidate, selector: step.selectors[r.candidate]! });
   return r.locator.first();
+}
+
+/** The pop-up's element once it shows, or nothing if it did not show within POPUP_WAIT_MS (or the step's shorter timeout). */
+async function findPopup(ctx: Ctx, step: WorkflowStep & { selectors: Selector[] }): Promise<Locator | undefined> {
+  const deadline = Date.now() + Math.min(POPUP_WAIT_MS, timeoutFor(step, ctx));
+  for (;;) {
+    const r = await resolveOnce(ctx.page, step.selectors, 0);
+    const el = r?.locator.first();
+    if (el && (await el.isVisible().catch(() => false))) return el;
+    if (Date.now() >= deadline) return undefined;
+    await new Promise((res) => setTimeout(res, 100));
+  }
 }
 
 /** Text signature of the page, used to see that a "next page" click changed the content. */
@@ -265,6 +281,18 @@ async function runStep(step: WorkflowStep, ctx: Ctx): Promise<void> {
       }
     }
     case "click": {
+      if (step.optional) {
+        const popup = await findPopup(ctx, step);
+        if (!popup) {
+          ctx.absentPopups.push(step.id);
+          ctx.emit({ type: "skipped", id: step.id, stepType: step.type, reason: "the pop-up did not appear" });
+          return;
+        }
+        await show(ctx, popup);
+        await popup.click({ timeout });
+        await settle(page);
+        return;
+      }
       const el = await locate(ctx, step);
       await show(ctx, el);
       await el.click({ timeout });
@@ -432,6 +460,7 @@ export async function replayWorkflow(workflow: Workflow, opts: ReplayOptions = {
     items: [],
     opts,
     skipped: new Set(),
+    absentPopups: [],
     emit: (e) => {
       events.push(e);
       opts.onEvent?.(e);
@@ -443,7 +472,11 @@ export async function replayWorkflow(workflow: Workflow, opts: ReplayOptions = {
   } catch (e) {
     // Stopped on purpose (Item limit, or the signal) or the watcher closed the window: keep what was found.
     const closed = opts.watch && page.isClosed();
-    if (!(e instanceof StopReplay) && !opts.signal?.aborted && !closed) throw e;
+    if (!(e instanceof StopReplay) && !opts.signal?.aborted && !closed) {
+      if (e instanceof StepError && ctx.absentPopups.length)
+        e.message += `. A pop-up did not appear this time and was skipped (${ctx.absentPopups.join(", ")}); if the site needs it, record the Workflow again`;
+      throw e;
+    }
     if (!(e instanceof StopReplay)) ctx.ended = "stopped";
   } finally {
     opts.signal?.removeEventListener("abort", stop);

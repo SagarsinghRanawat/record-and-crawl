@@ -16,6 +16,7 @@ export type RecordedStepInput =
       offsetX: number;
       offsetY: number;
       interactive?: boolean | undefined;
+      inDialog?: boolean | undefined;
       assertedEvents?: Navigation | undefined;
     }
   | { type: "hover"; selectors: Selectors; fingerprint: Fingerprint }

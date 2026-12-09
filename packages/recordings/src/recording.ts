@@ -23,6 +23,8 @@ export const RecordedStep = z.discriminatedUnion("type", [
     offsetY: z.number(),
     /** False when the clicked element is not a link, button, form control or other clickable thing (a stray click). */
     interactive: z.boolean().optional(),
+    /** True when the clicked element sat inside a dialog (`<dialog>`, role dialog or alertdialog, or aria-modal). */
+    inDialog: z.boolean().optional(),
     assertedEvents: z.array(z.object({ type: z.literal("navigation"), url: z.string().optional(), title: z.string().optional() })).optional(),
   }),
   /** The pointer rested here and that showed what the next click needed (a menu that opens on hover). */

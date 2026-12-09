@@ -279,6 +279,8 @@
     "[role=button]", "[role=link]", "[role=tab]", "[role=menuitem]", "[role=checkbox]", "[role=option]", "[role=switch]",
     "[tabindex]:not([tabindex='-1'])",
   ].join(", ");
+  /** A pop-up, in standard markup. A click inside one may not be needed next time (see the compiler). */
+  const DIALOG = "dialog, [role=dialog], [role=alertdialog], [aria-modal=true]";
 
   let mode = "record";
   let lastLabel = null; // { el, at }: the label just clicked, whose control the browser clicks next
@@ -428,6 +430,8 @@
           offsetX: clickOffset(e.clientX, r.left, r.width),
           offsetY: clickOffset(e.clientY, r.top, r.height),
           interactive: !!clickable || getComputedStyle(el).cursor === "pointer",
+          // Standard dialog markup only: the Replay treats such a click as a pop-up that may not appear next time.
+          ...(target.closest(DIALOG) ? { inDialog: true } : {}),
         },
         target,
       );
