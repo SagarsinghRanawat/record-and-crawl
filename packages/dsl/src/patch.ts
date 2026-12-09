@@ -6,15 +6,15 @@
  */
 import jsonPatch from "fast-json-patch";
 import type { Operation } from "fast-json-patch";
-import type { Flow } from "./schema.js";
-import { validateFlow, type Issue } from "./validate.js";
+import type { Workflow } from "./schema.js";
+import { validateWorkflow, type ValidationResult } from "./validate.js";
 
 const { applyPatch, compare, validate: validatePatchOps } = jsonPatch;
 
 export type PatchOperation = Operation;
 export type PatchClass = "locator" | "structural";
 
-export type PatchResult = { ok: true; flow: Flow } | { ok: false; issues: Issue[] };
+export type PatchResult = ValidationResult;
 
 /** Keys whose subtree a locator-only patch may touch. */
 const LOCATOR_KEYS = new Set(["selectors", "itemSelectors", "fingerprint", "timeout"]);
@@ -49,16 +49,16 @@ export function classifyPatch(ops: PatchOperation[]): PatchClass {
 }
 
 /**
- * Applies a patch to a copy of `flow` and validates the result. Never mutates the input.
- * Fails on malformed operations, failed `test` ops, protected paths, or an invalid resulting flow.
+ * Applies a patch to a copy of `workflow` and validates the result. Never mutates the input.
+ * Fails on malformed operations, failed `test` ops, protected paths, or an invalid resulting Workflow.
  */
-export function applyFlowPatch(flow: Flow, ops: PatchOperation[]): PatchResult {
+export function applyWorkflowPatch(workflow: Workflow, ops: PatchOperation[]): PatchResult {
   for (const [i, op] of ops.entries()) {
     if (PROTECTED_PATHS.some((re) => re.test(op.path))) {
       return { ok: false, issues: [{ path: `/${i}`, message: `patch may not modify ${op.path}`, kind: "semantic" }] };
     }
   }
-  const doc = structuredClone(flow);
+  const doc = structuredClone(workflow);
   const opError = validatePatchOps(ops, doc);
   if (opError) {
     return { ok: false, issues: [{ path: `/${opError.index ?? 0}`, message: `${opError.name}: ${opError.message.split("\n")[0]}`, kind: "schema" }] };
@@ -69,10 +69,10 @@ export function applyFlowPatch(flow: Flow, ops: PatchOperation[]): PatchResult {
   } catch (e) {
     return { ok: false, issues: [{ path: "", message: (e as Error).message.split("\n")[0] ?? "patch failed", kind: "schema" }] };
   }
-  return validateFlow(patched);
+  return validateWorkflow(patched);
 }
 
 /** Patch that turns `from` into `to` (for review diffs and storing heal history). */
-export function diffFlows(from: Flow, to: Flow): PatchOperation[] {
+export function diffWorkflows(from: Workflow, to: Workflow): PatchOperation[] {
   return compare(from, to);
 }

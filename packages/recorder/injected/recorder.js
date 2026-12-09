@@ -7,22 +7,34 @@
  * - Once a list is marked, every entry it matches gets a dashed outline; saved fields show their row 1 and row 2 values.
  * - Optional coach panel (guided tutorial), rendered from views Node pushes. It sits beside what to click next, with an
  *   arrow and a pulsing ring (view.point), or above the toolbar when there is nothing to point at.
- * Node side bindings: __wcAction, __wcMark (may refuse a mark), __wcState, __wcFinish, __wcCoach, __wcStop (see src/session.ts).
- * Recording state (marks, mode) lives in Node so it survives page navigations.
+ * Node side: one channel taking { token, kind, payload }; kinds action, mark (may be refused), state, finish, stop,
+ * coach (see src/channel.ts and src/session.ts). Recording state (marks, mode) lives in Node so it survives navigations.
  */
 (() => {
+  // This script runs before any page script, in every frame. It takes the configuration (with the Recording's token)
+  // and the channel into its closure and removes both from the page first, so the website can neither sign messages
+  // nor call the recorder.
+  const CFG = window.__wcConfig || { selectorAttribute: "data-testid" };
+  delete window.__wcConfig;
+  const TOKEN = CFG.token;
+  const CHANNEL = CFG.channel && typeof window[CFG.channel] === "function" ? window[CFG.channel] : null;
+  if (CFG.channel) {
+    try {
+      delete window[CFG.channel];
+    } catch {
+      /* not removable: without the token it is useless anyway */
+    }
+  }
+
   if (window.top !== window || window.__wcRecorderLoaded) return;
   window.__wcRecorderLoaded = true;
 
-  const CFG = window.__wcConfig || { selectorAttribute: "data-testid" };
   /** "custom": the user types each key; "filings": the filings field list (ADR 0002). */
   const SCHEMA = CFG.schema === "filings" ? "filings" : "custom";
-  const CUSTOM_KEY = /^[a-z][a-z0-9_]{0,63}$/;
-  const RESERVED = ["country", "source_name", "source_url", "flow_id", "flow_version", "run_id", "fetched_at", "file_hash", "file_path", "mime_type", "record_key"];
-  const ROOT_FIELDS = [
-    "filing_id", "title", "document_url", "filing_date", "filing_type", "company_name",
-    "company_identifier", "identifier_type", "period_end", "language",
-  ];
+  // The Field rules come from the format package (dsl `fieldRules()`), so a key accepted here is accepted in the
+  // Workflow. Without them (no recorder session) every key is refused.
+  const FIELDS = CFG.fields || { customKeyPattern: "(?!)", reserved: [], filingsFields: [], requiredFilingsFields: [], extraInfoPrefix: "", defaultDedupeKeys: [] };
+  const CUSTOM_KEY = new RegExp(FIELDS.customKeyPattern);
   const HOST_ID = "__wc-overlay-host";
   const MAX_TEXT = 80;
 
@@ -36,6 +48,12 @@
   };
   const cleanText = (s) => (s || "").replace(/\s+/g, " ").trim();
   const visibleText = (el) => cleanText(el.innerText !== undefined ? el.innerText : el.textContent);
+  /** What a control says: the `value` of an input button, else its text, else its aria-label. */
+  const isInputButton = (el) => el.tagName === "INPUT" && ["button", "submit", "reset"].includes((el.getAttribute("type") || "").toLowerCase());
+  const controlText = (el) => (isInputButton(el) ? cleanText(el.value) : "") || visibleText(el) || cleanText(el.getAttribute("aria-label"));
+  /** Page or user text put into the toolbar's own HTML: always through this, so it shows as text. */
+  const escapeHtml = (s) =>
+    String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   const cssEscape = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/[^a-zA-Z0-9_-]/g, "\\$&"));
   const attrValue = (s) => String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
@@ -114,6 +132,15 @@
     return matches.length === 1 && matches[0] === el ? `text/${t}` : null;
   }
 
+  /** An input button pinned by what it says, e.g. `input[type="button"][value="Next 40"]`, when that is unique on the page. */
+  function valueSelector(el) {
+    if (!isInputButton(el)) return null;
+    const v = el.getAttribute("value");
+    if (!v || v.length > MAX_TEXT) return null;
+    const sel = `input[type="${attrValue((el.getAttribute("type") || "").toLowerCase())}"][value="${attrValue(v)}"]`;
+    return unique(document, sel) ? sel : null;
+  }
+
   /** One step of a CSS path: tag + stable id/classes/attributes, plus :nth-of-type if needed among siblings. */
   function cssStep(el, preferUniqueIn) {
     const tag = el.tagName.toLowerCase();
@@ -179,6 +206,7 @@
     push(attrSelector(el, document));
     push(ariaSelector(el));
     push(textSelector(el));
+    push(valueSelector(el));
     push(cssPath(el, document));
     push(xpath(el));
     return out;
@@ -230,7 +258,7 @@
     });
     const r = el.getBoundingClientRect();
     const fp = { tag: el.tagName.toLowerCase(), attributes, bbox: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } };
-    const text = visibleText(el).slice(0, 200);
+    const text = controlText(el).slice(0, 200);
     if (text) fp.text = text;
     const label = nearLabel(el);
     if (label) fp.nearLabel = label;
@@ -251,10 +279,13 @@
     "[role=button]", "[role=link]", "[role=tab]", "[role=menuitem]", "[role=checkbox]", "[role=option]", "[role=switch]",
     "[tabindex]:not([tabindex='-1'])",
   ].join(", ");
+  /** A pop-up, in standard markup. A click inside one may not be needed next time (see the compiler). */
+  const DIALOG = "dialog, [role=dialog], [role=alertdialog], [aria-modal=true]";
 
   let mode = "record";
   let lastLabel = null; // { el, at }: the label just clicked, whose control the browser clicks next
-  const send = (name, payload) => (window[name] ? window[name](payload) : Promise.resolve());
+  /** Every message to Node goes through the one channel, signed with the token only this closure holds. */
+  const send = (kind, payload) => (CHANNEL ? CHANNEL({ token: TOKEN, kind, payload: payload || {} }) : Promise.resolve());
 
   function clickOffset(client, start, size) {
     const v = Number.isFinite(client) ? client - start : size / 2;
@@ -262,7 +293,7 @@
   }
 
   function reportAction(step, el) {
-    send("__wcAction", { step, url: location.href, label: visibleText(el).slice(0, MAX_TEXT), dom: trimmedDom() });
+    send("action", { step, url: location.href, label: visibleText(el).slice(0, MAX_TEXT), dom: trimmedDom() });
     if (step.type !== "hover") resetHoverTrail();
   }
 
@@ -399,6 +430,8 @@
           offsetX: clickOffset(e.clientX, r.left, r.width),
           offsetY: clickOffset(e.clientY, r.top, r.height),
           interactive: !!clickable || getComputedStyle(el).cursor === "pointer",
+          // Standard dialog markup only: the Replay treats such a click as a pop-up that may not appear next time.
+          ...(target.closest(DIALOG) ? { inDialog: true } : {}),
         },
         target,
       );
@@ -474,6 +507,61 @@
     return sib;
   }
 
+  /** Direct-children tag sequence: "TD,TD,TD". Rows of the same kind have the same one. */
+  const childShape = (el) => Array.from(el.children).map((c) => c.tagName).join(",");
+  /** Descendant signatures (tag + stable classes, classes only) that an element holds. */
+  const descendantSigs = (el) => new Set(Array.from(el.querySelectorAll("*")).filter((d) => d.classList.length).map(signature));
+
+  /**
+   * A generalised selector can also match siblings built differently from the two marked entries (sec.gov puts a
+   * one-cell company row between its six-cell filing rows). When it does, narrow it with a `:has()` refinement that
+   * keeps both marked entries and drops every differently-shaped match; of those, the one keeping the most rows wins.
+   * "Shape" is the direct-children layout only: a class the two marked entries happen to share (a "new" badge) must
+   * not shrink the list to the rows that carry it. If nothing differs, or nothing separates them, the selector stays.
+   */
+  function refineToSampleShape(sel, itemA, itemB) {
+    const shape = childShape(itemA);
+    if (childShape(itemB) !== shape) return sel;
+    const sharedSigs = Array.from(descendantSigs(itemA)).filter((s) => descendantSigs(itemB).has(s));
+    const sameShape = (el) => childShape(el) === shape;
+    let found;
+    try {
+      found = Array.from(document.querySelectorAll(sel));
+    } catch {
+      return sel;
+    }
+    if (found.every(sameShape)) return sel;
+    const parts = [];
+    const tagCounts = {};
+    Array.from(itemA.children).forEach((c) => {
+      const t = c.tagName.toLowerCase();
+      tagCounts[t] = (tagCounts[t] || 0) + 1;
+    });
+    Object.entries(tagCounts).forEach(([t, n]) => parts.push(`:has(> ${t}:nth-of-type(${n}))`));
+    Array.from(itemA.children).forEach((c) => {
+      const classes = Array.from(c.classList).filter(stableToken);
+      if (classes.length) parts.push(`:has(> ${c.tagName.toLowerCase()}.${classes.map(cssEscape).join(".")})`);
+    });
+    sharedSigs.forEach((s) => {
+      const [tag, cls] = s.split("|");
+      if (cls) parts.push(`:has(${tag.toLowerCase()}.${cls.split(".").map(cssEscape).join(".")})`);
+    });
+    let best = null;
+    let bestCount = 0;
+    for (const part of parts) {
+      try {
+        const next = Array.from(document.querySelectorAll(sel + part));
+        if (next.includes(itemA) && next.includes(itemB) && next.every(sameShape) && next.length > bestCount) {
+          best = sel + part;
+          bestCount = next.length;
+        }
+      } catch {
+        /* invalid selector */
+      }
+    }
+    return best || sel;
+  }
+
   /**
    * Given two marked elements, find the repeated items (rows, list items, cards) they belong to, and selectors that
    * match all items of that list. Cells are lifted to rows; two marks inside the same item use that item and its next
@@ -529,6 +617,9 @@
     if (shared.length) add(`${tag}.${shared.map(cssEscape).join(".")}`);
     sharedAttrs.forEach((n) => add(`${tag}[${n}]`));
     if (!candidates.length) return { error: "Could not find a selector that matches only the list items." };
+    const refined = candidates.map(([sel]) => [refineToSampleShape(sel, itemA, itemB)]);
+    candidates.length = 0;
+    refined.forEach((c) => { if (!candidates.some((x) => x[0] === c[0])) candidates.push(c); });
     const count = document.querySelectorAll(candidates[0][0]).length;
     return { itemA, itemB, itemSelectors: candidates, count, note };
   }
@@ -574,7 +665,7 @@
       return tag === "p" ? "text" : "value";
     };
     let key = pick() || "value";
-    if (RESERVED.includes(key)) key += "_value";
+    if (FIELDS.reserved.includes(key)) key += "_value";
     // Another element already saved under this key: number it.
     const taken = new Set(state.marks.fields.map((f) => f.field));
     if (taken.has(key)) for (let i = 2; ; i++) if (!taken.has(`${key}_${i}`)) return `${key}_${i}`;
@@ -617,7 +708,8 @@
     const host = document.createElement("div");
     host.id = HOST_ID;
     host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647;";
-    const root = host.attachShadow({ mode: "open" });
+    // Closed, so page scripts cannot reach the toolbar; only automated tests ask for it open (openToolbarForTests).
+    const root = host.attachShadow({ mode: CFG.openToolbar === true ? "open" : "closed" });
     root.innerHTML = `
       <style>
         * { box-sizing: border-box; font: 13px/1.4 system-ui, sans-serif; }
@@ -715,7 +807,7 @@
         <div id="field-el"></div>
         <button id="parent" title="Select the parent element">Parent ↑</button>
         ${SCHEMA === "filings"
-          ? `<label>Field<select id="field-name">${ROOT_FIELDS.map((f) => `<option value="${f}">${f}</option>`).join("")}<option value="__extra">extra_info…</option></select></label>
+          ? `<label>Field<select id="field-name">${FIELDS.filingsFields.map((f) => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join("")}<option value="__extra">extra_info…</option></select></label>
         <input id="extra-name" placeholder="extra_info key (snake_case)" style="display:none">`
           : `<label>Key <span class="hint">your name for this value</span><input id="field-key" list="key-list" autocomplete="off" spellcheck="false"></label>
         <datalist id="key-list"></datalist>`}
@@ -774,12 +866,12 @@
       }
       b.disabled = true;
       b.textContent = "Stopping…";
-      send("__wcStop", {});
+      send("stop");
     });
     setupPanelMoving(root);
     root.getElementById("coach-buttons").addEventListener("click", (e) => {
       const b = e.target.closest && e.target.closest("[data-coach]");
-      if (b) send("__wcCoach", { button: b.dataset.coach });
+      if (b) send("coach", { button: b.dataset.coach });
     });
     document.addEventListener("mousemove", (e) => {
       if (mode === "record") return;
@@ -798,7 +890,7 @@
   async function commit(kind, value, extra) {
     let r;
     try {
-      r = await send("__wcMark", Object.assign({ kind, value }, extra || {}));
+      r = await send("mark", Object.assign({ kind, value }, extra || {}));
     } catch {
       r = undefined;
     }
@@ -856,9 +948,7 @@
       .join("");
   }
 
-  const escapeHtml = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
-  /** Coach panel (guided tutorial). Node pushes views with __wcCoachRender and serves the last one in __wcState. */
+  /** Coach panel (guided tutorial). Node keeps the current view and serves it with the "state" message. */
   function renderCoach(view) {
     if (!ui) return;
     state.coach = view;
@@ -1104,7 +1194,14 @@
       Object.assign(arrow.style, { display: "block", left: `${pos[0]}px`, top: `${pos[1]}px` });
     }
   }
-  window.__wcCoachRender = renderCoach;
+  // Node nudges the toolbar when the coach view changes; the view itself comes over the channel, out of the page's
+  // sight. Fixed in place so the page cannot swap it out.
+  Object.defineProperty(window, "__wcCoachRefresh", {
+    value: async () => {
+      const s = await send("state");
+      if (s) renderCoach(s.coach || null);
+    },
+  });
 
   const stopLabel = () => (state.coach ? "Stop tutorial" : "Stop recording");
 
@@ -1164,7 +1261,7 @@
       openFieldForm(el);
     } else if (mode === "next") {
       const target = el.closest(INTERACTIVE) || el;
-      const text = visibleText(target);
+      const text = controlText(target);
       if (/^\d+$/.test(text)) {
         setStatus(`“${text}” is a page number. Click the “Next” control instead (the arrow or “Next page” link).`, "error");
         return;
@@ -1189,7 +1286,7 @@
     const options = [`<option value="">text</option>`].concat(
       Array.from(el.attributes)
         .filter((a) => a.name !== "class" && a.name !== "style")
-        .map((a) => `<option value="${a.name}">${a.name} = ${a.value.slice(0, 30).replace(/</g, "&lt;")}</option>`),
+        .map((a) => `<option value="${escapeHtml(a.name)}">${escapeHtml(a.name)} = ${escapeHtml(a.value.slice(0, 30))}</option>`),
     );
     attrSel.innerHTML = options.join("");
     // Sensible defaults: links → href, <time> → datetime.
@@ -1243,19 +1340,19 @@
         setStatus("Give this value a key: letters, digits and _, starting with a letter (e.g. headline).", "error");
         return;
       }
-      if (RESERVED.includes(field)) {
-        setStatus(`“${field}” is added to every record by the crawler. Choose another key.`, "error");
+      if (FIELDS.reserved.includes(field)) {
+        setStatus(`“${field}” is added to every Item by the crawler. Choose another key.`, "error");
         return;
       }
       file = ui.getElementById("field-file").checked;
     } else field = ui.getElementById("field-name").value;
     if (field === "__extra") {
       const key = ui.getElementById("extra-name").value.trim();
-      if (!/^[a-z][a-z0-9_]*$/.test(key)) {
-        setStatus("extra_info key must be snake_case, e.g. category.", "error");
+      if (!CUSTOM_KEY.test(key)) {
+        setStatus("extra_info key must be a short snake_case name, e.g. category.", "error");
         return;
       }
-      field = `extra_info.${key}`;
+      field = `${FIELDS.extraInfoPrefix}${key}`;
     }
     let attribute = ui.getElementById("field-attr").value || undefined;
     let el = pending;
@@ -1283,7 +1380,7 @@
           "This rule may not work for the other rows: try “Parent ↑” or click a different element.", "warn");
       } else setStatus(`Saved ${field}. Row 1: ${short(r1)} · Row 2: ${short(r2)}`, "ok");
     } else if (state.marks.list) {
-      setStatus(`Saved ${field} = ${short(mark.rawValue)} as a page value (outside the marked rows): every ${SCHEMA === "filings" ? "filing" : "record"} gets this same value.`, "ok");
+      setStatus(`Saved ${field} = ${short(mark.rawValue)} as a page value (outside the marked rows): every ${SCHEMA === "filings" ? "filing" : "Item"} gets this same value.`, "ok");
     } else setStatus(`Saved ${field} = ${short(mark.rawValue)}.`, "ok");
   }
 
@@ -1310,30 +1407,31 @@
     const fields = m.fields.map((f) => f.field);
     const dd = ui.getElementById("dedupe");
     if (SCHEMA === "custom") {
-      // Custom keys: records are told apart by all their values unless the user picks one key.
+      // Custom keys: Items are told apart by all their values unless the user picks one key.
       const chosen = state.dedupeExplicit && fields.includes(state.dedupeKey) ? state.dedupeKey : "";
       dd.innerHTML = [`<option value="">All values (default)</option>`]
         .concat(fields.map((f) => `<option value="${escapeHtml(f)}" ${f === chosen ? "selected" : ""}>${escapeHtml(f)}</option>`))
         .join("");
       if ((state.dedupeKey || "") !== chosen) {
         state.dedupeKey = chosen || null;
-        send("__wcMark", { kind: "dedupeKey", value: chosen });
+        send("mark", { kind: "dedupeKey", value: chosen });
       }
       return;
     }
-    // Until the user picks one, keep choosing the best key marked so far (an id, then the document URL).
-    const preferred = fields.includes("filing_id") ? "filing_id" : fields.includes("document_url") ? "document_url" : fields[0];
+    // Until the user picks one, keep choosing the default key the Workflow would get, or the first field meanwhile.
+    const preferred = FIELDS.defaultDedupeKeys.find((k) => fields.includes(k)) || fields[0];
     const chosen = state.dedupeExplicit && fields.includes(state.dedupeKey) ? state.dedupeKey : preferred;
-    dd.innerHTML = fields.map((f) => `<option value="${f}" ${f === chosen ? "selected" : ""}>${f}</option>`).join("");
+    dd.innerHTML = fields.map((f) => `<option value="${escapeHtml(f)}" ${f === chosen ? "selected" : ""}>${escapeHtml(f)}</option>`).join("");
     if (chosen && chosen !== state.dedupeKey) {
       state.dedupeKey = chosen;
-      send("__wcMark", { kind: "dedupeKey", value: chosen });
+      send("mark", { kind: "dedupeKey", value: chosen });
     }
   }
 
   async function finish() {
-    if (SCHEMA === "filings" && !state.marks.fields.some((f) => f.field === "document_url")) {
-      setStatus("Mark the document link (document_url) before finishing.", "error");
+    const missing = SCHEMA === "filings" ? FIELDS.requiredFilingsFields.filter((r) => !state.marks.fields.some((f) => f.field === r)) : [];
+    if (missing.length) {
+      setStatus(`Mark ${missing.join(", ")} before finishing.`, "error");
       return;
     }
     if (!state.marks.fields.length) {
@@ -1348,7 +1446,7 @@
     setStatus(state.coach ? "Checking your recording: progress is shown in the tutorial panel." : "Saving recording…");
     let r;
     try {
-      r = await send("__wcFinish", { url: location.href });
+      r = await send("finish");
     } finally {
       btn.disabled = false;
       btn.textContent = label;
@@ -1360,7 +1458,7 @@
 
   async function init() {
     try {
-      const s = await send("__wcState", {});
+      const s = await send("state");
       if (s) state = s;
     } catch {
       /* node side not ready */

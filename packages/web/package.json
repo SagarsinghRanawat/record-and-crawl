@@ -13,11 +13,10 @@
     }
   },
   "dependencies": {
-    "@webcrawler/cli": "*",
-    "@webcrawler/compiler": "*",
     "@webcrawler/dsl": "*",
-    "@webcrawler/executor": "*",
+    "@webcrawler/recordings": "*",
     "@webcrawler/fixture-site": "*",
-    "@webcrawler/recorder": "*"
+    "@webcrawler/recorder": "*",
+    "@webcrawler/tutorial": "*"
   }
 }

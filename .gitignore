@@ -7,4 +7,4 @@ data/
 spikes/**/out/
 packages/*/demo-out/
 .scratch/
-recordings/
+/recordings/

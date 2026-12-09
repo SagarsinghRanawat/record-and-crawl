@@ -344,6 +344,9 @@
             "type": {
               "type": "string",
               "const": "click"
+            },
+            "optional": {
+              "type": "boolean"
             }
           },
           "required": [

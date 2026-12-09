@@ -5,18 +5,22 @@ A person records a **Workflow** once in a browser; the crawler then repeats it b
 ## Words
 
 [GLOSSARY.md](GLOSSARY.md) is the project's vocabulary. Use its terms in new code, UI text, docs and commit messages.
-The existing code still says *flow*, *bundle*, *record* and *run* for Workflow, Recording, Item and Replay; a rename is
-pending (see the top of [docs/implementation-plan.md](docs/implementation-plan.md)).
+The code uses these terms (renamed in stages 1 and 2). Only the on-disk names still say *flow*, *bundle*, *record* and
+*run*: file names, format tags, JSON keys and Item columns; renaming them is stage 3 (see the top of
+[docs/implementation-plan.md](docs/implementation-plan.md)).
 
 ## Where things live
 
 | Package | Holds |
 |---|---|
 | `packages/dsl` | The Workflow file format: schema, validation, request identity parsing |
+| `packages/settings` | The `WEBCRAWLER_*` environment settings, read in one place |
+| `packages/recordings` | The Recording format and the Recording folder: the only code that knows a folder's files and names |
 | `packages/recorder` | Opens the browser for a Recording; the in-page toolbar is plain browser JS in `injected/recorder.js` |
 | `packages/compiler` | Turns a Recording into a Workflow |
 | `packages/executor` | Replays a Workflow and collects Items |
 | `packages/cli` | The `npm run wc -- <command>` tool, and end-to-end tests that span packages |
+| `packages/tutorial` | The guided recorder tutorial (lessons, answer keys, coach); the CLI and the web app both start it |
 | `packages/web` | The local web app started by `npm start` |
 | `fixtures/site` | The **Practice site** every test runs against |
 | `recordings/` | The user's own Recordings; leave them untouched unless asked |

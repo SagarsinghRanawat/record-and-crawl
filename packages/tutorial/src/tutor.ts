@@ -1,22 +1,26 @@
 /**
- * Guided recorder tutorial: runs the real recorder on the fixture site with a coach that walks through each lesson step
+ * Guided recorder tutorial: runs the real recorder on the Practice site with a coach that walks through each lesson step
  * by step, checks every mark against the lesson's answer key, refuses wrong marks with an explanation (blocking), and
- * at the end of a lesson replays the recording and shows what the crawler extracted.
+ * at the end of a lesson runs the Unattended test on the Recording and shows what the crawler extracted.
  */
+import { join } from "node:path";
 import { launchBrowser } from "@webcrawler/executor";
-import { startRecording, type Annotations, type Bundle, type Coach, type CoachView, type MarkEvent, type RecordedAction, type RecordingSession } from "@webcrawler/recorder";
+import { startRecording, type Coach, type CoachView, type MarkEvent, type RecordingSession } from "@webcrawler/recorder";
+import { openRecordingFolder, runUnattendedTest, type Annotations, type RecordedAction, type Recording, type ReplaySummary } from "@webcrawler/recordings";
 import type { Browser, Page } from "playwright";
-import { checkRecording, type CheckResult } from "../check.js";
 import { FIELD_NAMES, lessons, type FieldStep, type Lesson } from "./lessons.js";
 
 export interface TutorialOptions {
-  /** Base URL of a running fixture site. */
+  /** Base URL of a running Practice site. */
   siteUrl: string;
+  /** Where the Recording is kept; each lesson's finished Recording and its Unattended test go in `lessons/<lesson>`. */
   outDir: string;
   headless?: boolean;
   channel?: string;
   /** Lesson to start at (0-based). */
   startLesson?: number;
+  /** Tests only: keeps the toolbar reachable by automated tests (see RecordingOptions.openToolbarForTests). */
+  openToolbarForTests?: boolean;
 }
 
 export interface TutorialSummary {
@@ -67,8 +71,10 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
   let restarting = false;
   const completed = new Set<string>();
   let replayBrowser: Promise<Browser> | undefined;
-  const headlessBrowser = () =>
-    (replayBrowser ??= launchBrowser(opts.channel ? { headless: true, channel: opts.channel } : { headless: true }));
+  // The Unattended test runs in a visible window, like the real one; tests run it hidden.
+  const hidden = opts.headless ?? false;
+  const replayBrowserOnce = () =>
+    (replayBrowser ??= launchBrowser(opts.channel ? { headless: hidden, channel: opts.channel } : { headless: hidden }));
 
   const lesson = () => all[li]!;
   const step = () => steps[si]!;
@@ -94,7 +100,7 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
         return l.next ? l.next.text : l.noNextText!;
       case "finish":
         return (
-          `Last step. The dedupe key (in the toolbar) is what makes each ${singular(l.noun)} unique, so later runs skip the ones already saved. ` +
+          `Last step. The dedupe key (in the toolbar) is what makes each ${singular(l.noun)} unique, so later Replays skip the ones already saved. ` +
           "It was set to “document_url” for you, because every document has its own link. Press “Finish recording”."
         );
       case "result":
@@ -263,7 +269,7 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
       });
     },
 
-    async onFinish(bundle: Bundle) {
+    async onFinish(recording: Recording) {
       const s = step();
       if (s.kind === "result") return "This lesson is done: use the buttons in the tutorial panel.";
       if (s.kind !== "finish") return refuse(`Not finished yet. ${stepText(s)}`);
@@ -271,15 +277,17 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
 ${text}` });
       busy("Starting…");
       let last = "";
-      const check = await checkRecording(bundle, {
-        browser: await headlessBrowser(),
-        maxRecords: 1_000,
-        onProgress: ({ page, records }) => {
-          const text = `Page ${page} · ${records} ${records === 1 ? singular(lesson().noun) : lesson().noun} found`;
+      const folder = openRecordingFolder(join(opts.outDir, "lessons", lesson().id));
+      folder.saveRecording(recording);
+      const check = await runUnattendedTest(folder, {
+        browser: await replayBrowserOnce(),
+        maxItems: 1_000,
+        onProgress: ({ page, items }) => {
+          const text = `Page ${page} · ${items} ${items === 1 ? singular(lesson().noun) : lesson().noun} found`;
           if (text !== last) busy((last = text));
         },
       });
-      result = resultView(check, bundle);
+      result = resultView(check, recording);
       if (result.passed) completed.add(lesson().id);
       si = steps.length - 1;
       show();
@@ -296,12 +304,12 @@ ${text}` });
     },
   };
 
-  function resultView(check: CheckResult, bundle: Bundle): { view: CoachView; passed: boolean } {
+  function resultView(check: ReplaySummary, recording: Recording): { view: CoachView; passed: boolean } {
     const l = lesson();
     const exp = l.expected;
-    const n = check.records.length;
-    const passed = check.ok && n === exp.records && check.pages === exp.pages;
-    const columns = bundle.annotations.fields.map((f) => f.field);
+    const n = check.items.length;
+    const passed = check.ok && n === exp.items && check.pages === exp.pages;
+    const columns = recording.annotations.fields.map((f) => f.field);
     const last = li + 1 >= all.length;
     const v: CoachView = {
       title: `Tutorial · Lesson ${li + 1} of ${all.length}: result`,
@@ -311,14 +319,14 @@ ${text}` });
       point: { center: true },
     };
     if (passed) {
-      v.feedback = { tone: "ok", text: `✓ All ${exp.records} ${l.noun}, and your 2 marked ${l.noun} match what you marked.` };
-      v.table = { columns, rows: check.records.slice(0, 5).map((r) => columns.map((c) => r[c] ?? null)) };
+      v.feedback = { tone: "ok", text: `✓ All ${exp.items} ${l.noun}, and your 2 marked ${l.noun} match what you marked.` };
+      v.table = { columns, rows: check.items.slice(0, 5).map((r) => columns.map((c) => r[c] ?? null)) };
       v.bullets = l.recap;
       v.buttons!.push(last ? { id: "finish-tutorial", label: "Finish tutorial", primary: true } : { id: "next-lesson", label: "Next lesson", primary: true });
     } else {
       const why = check.error
         ? check.error
-        : `Expected ${exp.records} ${l.noun} on ${exp.pages} page${exp.pages === 1 ? "" : "s"}. Did a click in Record mode change the page before you marked?`;
+        : `Expected ${exp.items} ${l.noun} on ${exp.pages} page${exp.pages === 1 ? "" : "s"}. Did a click in Record mode change the page before you marked?`;
       v.feedback = { tone: "error", text: `${why}\nDo the lesson again to fix it.` };
     }
     v.buttons!.push({ id: "retry", label: "Do this lesson again" });
@@ -327,6 +335,7 @@ ${text}` });
 
   const startOpts: Parameters<typeof startRecording>[0] = { url: url(all[li]!.startPath), outDir: opts.outDir, headless: opts.headless ?? false, coach, schema: "filings" };
   if (opts.channel) startOpts.channel = opts.channel;
+  if (opts.openToolbarForTests) startOpts.openToolbarForTests = true;
   const session: RecordingSession = await startRecording(startOpts);
 
   // Reaching the list ends the walk; leaving the lesson's pages (e.g. opening a PDF) restarts the lesson.
@@ -346,8 +355,8 @@ ${text}` });
   });
 
   show();
-  // Start the hidden replay browser now, so “Finish recording” does not wait for it.
-  headlessBrowser().catch(() => undefined);
+  // Start a hidden replay browser now, so “Finish recording” does not wait for it. A visible one opens at the test.
+  if (hidden) replayBrowserOnce().catch(() => undefined);
 
   const done = session.finished.then(async ({ dir }) => {
     await replayBrowser?.then((b) => b.close()).catch(() => undefined);

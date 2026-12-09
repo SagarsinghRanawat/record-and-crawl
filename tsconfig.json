@@ -11,13 +11,22 @@
       "path": "spikes/recorder-format"
     },
     {
+      "path": "packages/settings"
+    },
+    {
       "path": "packages/executor"
+    },
+    {
+      "path": "packages/recordings"
     },
     {
       "path": "packages/recorder"
     },
     {
       "path": "packages/compiler"
+    },
+    {
+      "path": "packages/tutorial"
     },
     {
       "path": "packages/cli"

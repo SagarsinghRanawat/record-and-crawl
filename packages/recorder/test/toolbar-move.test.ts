@@ -18,7 +18,7 @@ afterAll(async () => {
 
 // The toolbar sits bottom-right and can cover the page's own controls (often the next-page link).
 it("the toolbar can be dragged, sent to another corner and collapsed, and stays put across pages", async () => {
-  const session = await startRecording({ url: `${site.url}/markets`, outDir: dir, headless: true });
+  const session = await startRecording({ url: `${site.url}/markets`, outDir: dir, headless: true, openToolbarForTests: true });
   const { page } = session;
   const panel = page.locator(".panel");
   const box = async () => (await panel.boundingBox())!;
@@ -47,6 +47,6 @@ it("the toolbar can be dragged, sent to another corner and collapsed, and stays 
   await page.goto(`${site.url}/markets`);
   await page.locator(".panel").waitFor();
   expect((await box()).x).toBe(16);
-  const { bundle } = await session.stop();
-  expect(bundle.actions.filter((a) => a.step.type === "click")).toHaveLength(0);
+  const { recording } = await session.stop();
+  expect(recording.actions.filter((a) => a.step.type === "click")).toHaveLength(0);
 });

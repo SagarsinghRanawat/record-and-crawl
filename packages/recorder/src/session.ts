@@ -1,21 +1,29 @@
 /**
  * A recording session: opens a browser at `url`, injects the recorder/overlay, collects actions and annotations,
- * and writes a recording bundle when the user clicks "Finish recording" (or `stop()` is called).
+ * and saves the Recording in its Recording folder when the user clicks "Finish recording" (or `stop()` is called).
  *
  * An optional `coach` (the guided tutorial) can watch actions, refuse marks with a message, replace "Finish recording",
  * and show its own panel above the toolbar (`setCoach`). Without a coach the recorder behaves as before.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import type { FieldSchema, RequestIdentity } from "@webcrawler/dsl";
-import { identityContextOptions, launchBrowser } from "@webcrawler/executor";
+import { readFileSync } from "node:fs";
+import { fieldRules, type FieldSchema, type RequestIdentity } from "@webcrawler/dsl";
+import { readSettings } from "@webcrawler/settings";
+import { bringWindowToFront, identityContextOptions, launchBrowser } from "@webcrawler/executor";
 import type { Browser, BrowserContext, Page } from "playwright";
-import { bringWindowToFront } from "./window.js";
-import { Bundle, BUNDLE_FORMAT, RecordedStep as RecordedStepSchema, type Annotations, type FieldAnnotation, type RecordedAction, type RecordedStep } from "./bundle.js";
+import {
+  openRecordingFolder,
+  Recording,
+  RECORDING_FORMAT,
+  type Annotations,
+  type FieldAnnotation,
+  type RecordedAction,
+  type RecordedStep,
+} from "@webcrawler/recordings";
+import { CHANNEL_BINDING, channelReader, newChannelToken, type MarkPayload } from "./channel.js";
 
-export interface RecordOptions {
+export interface RecordingOptions {
   url: string;
-  /** Bundle folder (created if missing). */
+  /** Recording folder (created if missing). */
   outDir: string;
   headless?: boolean;
   channel?: string;
@@ -26,13 +34,18 @@ export interface RecordOptions {
   coach?: Coach;
   /** Field schema (ADR 0002): `custom` (default) lets the user type keys; `filings` offers the filings fields. */
   schema?: FieldSchema;
-  /** User-Agent and extra headers sent to the site (kept in the bundle, so replays send them too). */
+  /** User-Agent and extra headers sent to the site (kept in the Recording, so Replays send them too). */
   request?: RequestIdentity;
+  /**
+   * Tests only: leaves the toolbar's shadow root open so automated tests can find and click its controls. In a real
+   * Recording the root is closed, so the website's own scripts cannot reach the toolbar.
+   */
+  openToolbarForTests?: boolean;
 }
 
-export interface RecordResult {
+export interface RecordingResult {
   dir: string;
-  bundle: Bundle;
+  recording: Recording;
 }
 
 /** A mark the user made in the overlay, before it is stored. */
@@ -79,7 +92,7 @@ export interface Coach {
    * Replaces what "Finish recording" does: the session keeps running. Return a message to refuse
    * (shown in the overlay status line).
    */
-  onFinish?(bundle: Bundle): string | undefined | Promise<string | undefined>;
+  onFinish?(recording: Recording): string | undefined | Promise<string | undefined>;
   /** A coach panel button was clicked. */
   onButton?(id: string): void;
 }
@@ -88,11 +101,11 @@ export interface RecordingSession {
   /** The recorded page (tests drive it; humans use the visible browser). */
   page: Page;
   /** Resolves when the recording is saved (Finish clicked, stop() called, or browser closed). */
-  finished: Promise<RecordResult>;
+  finished: Promise<RecordingResult>;
   /** Saves what was captured so far and closes the browser. */
-  stop(): Promise<RecordResult>;
-  /** The bundle as it stands, without stopping (no HAR or trace yet). */
-  current(): Promise<Bundle>;
+  stop(): Promise<RecordingResult>;
+  /** The Recording as it stands, without stopping (no HAR or trace yet). */
+  current(): Promise<Recording>;
   /** Forgets all actions and marks and starts over at `url` (tutorial lessons). */
   restart(url: string): Promise<void>;
   /** Puts the browser window in front of the user's other windows (headed only). */
@@ -105,16 +118,18 @@ const INJECTED = new URL("../injected/recorder.js", import.meta.url);
 /** Navigation this soon after an action is attributed to that action. */
 const NAV_ATTRIBUTION_MS = 2_000;
 
-const pad = (n: number) => String(n).padStart(4, "0");
+/** Bytes as megabytes for a note, e.g. 2, 0.5, 3.14. */
+const megabytes = (bytes: number) => String(Number((bytes / (1024 * 1024)).toPrecision(3)));
 
-export async function startRecording(opts: RecordOptions): Promise<RecordingSession> {
-  const dir = resolve(opts.outDir);
-  mkdirSync(join(dir, "snapshots"), { recursive: true });
-  mkdirSync(join(dir, "screenshots"), { recursive: true });
+export async function startRecording(opts: RecordingOptions): Promise<RecordingSession> {
+  const settings = readSettings(); // first, so an invalid setting stops the Recording before anything is written
+  const folder = openRecordingFolder(opts.outDir);
+  const dir = folder.dir;
+  folder.prepareForCapture();
   const selectorAttribute = opts.selectorAttribute ?? "data-testid";
   const headless = opts.headless ?? false;
   // A fixed size taller than the screen pushes the bottom of the page (and the toolbar) off screen, so a headed
-  // browser fills the screen instead and the bundle records the size it got.
+  // browser fills the screen instead and the Recording records the size it got.
   const fitWindow = !opts.viewport && !headless;
   let viewport = opts.viewport ?? { width: 1280, height: 800 };
   const coach = opts.coach;
@@ -125,7 +140,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   const browser: Browser = await launchBrowser(launch);
   const context: BrowserContext = await browser.newContext({
     viewport: fitWindow ? null : viewport,
-    recordHar: { path: join(dir, "network.har"), content: "embed" },
+    recordHar: { path: folder.har.file, content: "embed" },
     ...identityContextOptions(opts.request),
   });
   await context.tracing.start({ screenshots: true, snapshots: true });
@@ -140,29 +155,41 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   let firstTitle: string | undefined;
   let ignoreNavigation = true;
   let coachView: CoachView | null = null;
-  let done: Promise<RecordResult> | undefined;
-  let resolveFinished!: (r: RecordResult) => void;
+  let done: Promise<RecordingResult> | undefined;
+  let resolveFinished!: (r: RecordingResult) => void;
   let rejectFinished!: (e: unknown) => void;
-  const finished = new Promise<RecordResult>((res, rej) => {
+  const finished = new Promise<RecordingResult>((res, rej) => {
     resolveFinished = res;
     rejectFinished = rej;
   });
+
+  let snapshotBytes = 0; // written to snapshots/ so far, for WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB
+  /** Writes the action's page snapshot, unless a snapshot limit says to skip it and leave a note instead. */
+  const saveSnapshot = (action: RecordedAction, html: string) => {
+    const bytes = Buffer.byteLength(html);
+    if (bytes > settings.snapshotMaxBytes) {
+      action.note = `Page snapshot skipped: ${megabytes(bytes)} MB is over WEBCRAWLER_SNAPSHOT_MAX_MB (${megabytes(settings.snapshotMaxBytes)} MB)`;
+    } else if (snapshotBytes + bytes > settings.recordingSnapshotsMaxBytes) {
+      action.note = `Page snapshot skipped: this Recording's snapshots reached WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB (${megabytes(settings.recordingSnapshotsMaxBytes)} MB)`;
+    } else {
+      snapshotBytes += bytes;
+      action.snapshot = folder.saveSnapshot(action.seq, html);
+    }
+  };
 
   const addAction = (step: RecordedStep, url: string, extra: { label?: string; dom?: string }, page: Page) => {
     seq += 1;
     const n = seq;
     const action: RecordedAction = { seq: n, at: Date.now(), url, step };
     if (extra.label) action.label = extra.label;
-    if (extra.dom !== undefined) {
-      action.snapshot = `snapshots/${pad(n)}.html`;
-      writeFileSync(join(dir, action.snapshot), extra.dom);
-    }
-    action.screenshot = `screenshots/${pad(n)}.png`;
+    if (extra.dom !== undefined) saveSnapshot(action, extra.dom);
+    const screenshot = folder.screenshot(n);
+    action.screenshot = screenshot.path;
     actions.push(action);
     // Screenshot shortly after the action so it shows the action's effect; best effort.
     pendingWork.push(
       new Promise((r) => setTimeout(r, 300))
-        .then(() => page.screenshot({ path: join(dir, action.screenshot!) }))
+        .then(() => page.screenshot({ path: screenshot.file }))
         .catch(() => {
           delete action.screenshot;
         }),
@@ -170,28 +197,62 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     return action;
   };
 
-  await context.addInitScript({ content: `window.__wcConfig = ${JSON.stringify({ selectorAttribute, schema })};` });
-  await context.addInitScript({ content: readFileSync(INJECTED, "utf8") });
-
-  await context.exposeBinding("__wcAction", ({ page }, payload: { step: RecordedStep; url: string; label?: string; dom?: string }) => {
-    if (done) return;
-    const extra: { label?: string; dom?: string } = {};
-    if (payload.label) extra.label = payload.label;
-    if (payload.dom !== undefined) extra.dom = payload.dom;
-    // The page can tamper with what the overlay reports: one bad number must not lose the whole recording.
-    const raw = { ...(payload.step as object) } as Record<string, unknown>;
-    for (const k of ["offsetX", "offsetY"]) if (k in raw && !Number.isFinite(raw[k])) raw[k] = 0;
-    const step = RecordedStepSchema.safeParse(raw);
-    if (!step.success) return; // not something the overlay sends: ignore it
-    const action = addAction(step.data, String(payload.url), extra, page);
-    coach?.onAction?.(action);
+  // One checked channel (see channel.ts). The binding is set up before the toolbar script, which runs before any page
+  // script and keeps its own reference to it; the configuration and the token live only in the toolbar's closure.
+  const token = newChannelToken();
+  const read = channelReader(token);
+  await context.exposeBinding(CHANNEL_BINDING, async ({ page }, raw: unknown) => {
+    const msg = read(raw);
+    if (!msg) return undefined; // not from the toolbar, or not in a format it sends: ignore it
+    switch (msg.kind) {
+      case "action": {
+        if (done) return undefined;
+        const { step, url, label, dom } = msg.payload;
+        const extra: { label?: string; dom?: string } = {};
+        if (label) extra.label = label;
+        if (dom !== undefined) extra.dom = dom;
+        const action = addAction(step, url, extra, page);
+        coach?.onAction?.(action);
+        return undefined;
+      }
+      case "mark":
+        return storeMark(msg.payload);
+      case "state":
+        return {
+          marks: { list: annotations.list, fields: annotations.fields, nextPage: annotations.nextPage },
+          dedupeKey: annotations.dedupeKey,
+          dedupeExplicit,
+          coach: coachView,
+        };
+      case "finish": {
+        if (coach?.onFinish) {
+          const refusal = await coach.onFinish(await current());
+          return refusal ? { rejected: refusal } : { kept: true };
+        }
+        finalize("finished").catch(() => undefined); // a failure reaches `finished`
+        return { saved: true };
+      }
+      case "stop":
+        // "Stop recording" in the toolbar: keep what was captured (status aborted) and close the browser.
+        finalize("aborted").catch(() => undefined);
+        return undefined;
+      case "coach":
+        coach?.onButton?.(msg.payload.button);
+        return undefined;
+    }
   });
-  await context.exposeBinding("__wcMark", async (_src, raw: { kind: MarkEvent["kind"]; value: unknown; explicit?: boolean; meta?: { sameItem?: boolean } }) => {
-    const mark = {
-      kind: raw.kind,
-      value: raw.value,
-      meta: raw.kind === "list" ? { sameItem: !!raw.meta?.sameItem } : raw.kind === "dedupeKey" ? { explicit: !!raw.explicit } : {},
-    } as MarkEvent;
+  const config = { selectorAttribute, schema, fields: fieldRules(), token, channel: CHANNEL_BINDING, openToolbar: opts.openToolbarForTests === true };
+  // One script, so nothing runs between setting the configuration and the toolbar taking it off the page.
+  await context.addInitScript({ content: `window.__wcConfig = ${JSON.stringify(config)};\n${readFileSync(INJECTED, "utf8")}` });
+
+  async function storeMark(payload: MarkPayload) {
+    const mark = (
+      payload.kind === "list"
+        ? { kind: "list", value: payload.value, meta: { sameItem: !!payload.meta?.sameItem } }
+        : payload.kind === "dedupeKey"
+          ? { kind: "dedupeKey", value: payload.value, meta: { explicit: !!payload.explicit } }
+          : { kind: payload.kind, value: payload.value, meta: {} }
+    ) as MarkEvent;
     const refusal = coach?.onMark ? await coach.onMark(mark, annotations) : undefined;
     if (refusal) return { rejected: refusal };
     if (mark.kind === "list") annotations.list = mark.value;
@@ -204,28 +265,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
       annotations.fields = annotations.fields.filter((x) => x.field !== f.field).concat(f);
     }
     return { ok: true };
-  });
-  await context.exposeBinding("__wcState", () => ({
-    marks: { list: annotations.list, fields: annotations.fields, nextPage: annotations.nextPage },
-    dedupeKey: annotations.dedupeKey,
-    dedupeExplicit,
-    coach: coachView,
-  }));
-  await context.exposeBinding("__wcFinish", async () => {
-    if (coach?.onFinish) {
-      const refusal = await coach.onFinish(await current());
-      return refusal ? { rejected: refusal } : { kept: true };
-    }
-    finalize("finished").catch(() => undefined); // a failure reaches `finished`
-    return { saved: true };
-  });
-  // "Stop recording" in the toolbar: keep what was captured (status aborted) and close the browser.
-  await context.exposeBinding("__wcStop", () => {
-    finalize("aborted").catch(() => undefined);
-  });
-  await context.exposeBinding("__wcCoach", (_src, payload: { button: string }) => {
-    coach?.onButton?.(payload.button);
-  });
+  }
 
   const page = await context.newPage();
 
@@ -245,9 +285,9 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     if (!done) finalize("aborted").catch(() => undefined);
   });
 
-  function buildBundle(status: "finished" | "aborted", finalUrl: string, title: string, files: Bundle["files"]): Bundle {
-    return Bundle.parse({
-      bundleFormat: BUNDLE_FORMAT,
+  function buildRecording(status: "finished" | "aborted", finalUrl: string, title: string, files: Recording["files"]): Recording {
+    return Recording.parse({
+      bundleFormat: RECORDING_FORMAT,
       createdAt: new Date().toISOString(),
       startUrl,
       finalUrl,
@@ -258,13 +298,13 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
       ...(opts.request ? { request: opts.request } : {}),
       actions,
       annotations,
-      golden: goldenRecords(annotations),
+      golden: goldenItems(annotations),
       files,
       status,
     });
   }
 
-  async function current(): Promise<Bundle> {
+  async function current(): Promise<Recording> {
     let finalUrl = startUrl;
     let title = "";
     try {
@@ -273,10 +313,10 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     } catch {
       /* page closed */
     }
-    return buildBundle("aborted", finalUrl, title, { har: "network.har" });
+    return buildRecording("aborted", finalUrl, title, { har: folder.har.path });
   }
 
-  async function finalize(status: "finished" | "aborted"): Promise<RecordResult> {
+  async function finalize(status: "finished" | "aborted"): Promise<RecordingResult> {
     if (done) return done;
     done = (async () => {
       await Promise.allSettled(pendingWork);
@@ -288,18 +328,18 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
       } catch {
         /* page already closed */
       }
-      const files: Bundle["files"] = { har: "network.har" };
+      const files: Recording["files"] = { har: folder.har.path };
       try {
-        await context.tracing.stop({ path: join(dir, "trace.zip") });
-        files.trace = "trace.zip";
+        await context.tracing.stop({ path: folder.trace.file });
+        files.trace = folder.trace.path;
       } catch {
         /* browser closed by the user */
       }
       await context.close().catch(() => undefined); // flushes network.har
-      const bundle = buildBundle(status, finalUrl, title, files);
+      const recording = buildRecording(status, finalUrl, title, files);
       await browser.close().catch(() => undefined);
-      writeFileSync(join(dir, "bundle.json"), JSON.stringify(bundle, null, 2) + "\n");
-      return { dir, bundle };
+      folder.saveRecording(recording);
+      return { dir, recording };
     })();
     done.then(resolveFinished, rejectFinished);
     return done;
@@ -320,8 +360,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
           return { width: w.innerWidth, height: w.innerHeight };
         });
       start.url = page.url();
-      start.snapshot = `snapshots/${pad(start.seq)}.html`;
-      writeFileSync(join(dir, start.snapshot), await page.content());
+      saveSnapshot(start, await page.content());
     } finally {
       ignoreNavigation = false;
     }
@@ -339,12 +378,13 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
 
   async function setCoach(view: CoachView | null): Promise<void> {
     coachView = view;
+    // Only a nudge goes into the page: the toolbar fetches the view over the channel, so page scripts never see it.
     await page
-      .evaluate((v) => {
-        const w = globalThis as unknown as { __wcCoachRender?: (v: unknown) => void };
-        w.__wcCoachRender?.(v);
-      }, view)
-      .catch(() => undefined); // navigating: the overlay picks the view up from __wcState
+      .evaluate(() => {
+        const w = globalThis as unknown as { __wcCoachRefresh?: () => void };
+        w.__wcCoachRefresh?.();
+      })
+      .catch(() => undefined); // navigating: the overlay fetches the view when it loads
   }
 
   const focus = () => (headless ? Promise.resolve() : bringWindowToFront(page, fitWindow ? "maximized" : "normal"));
@@ -355,16 +395,16 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   return { page, finished, stop: () => finalize("aborted"), current, restart, setCoach, focus };
 }
 
-/** Golden records (raw values) for the two marked list items, or one record for a page without a list. */
-export function goldenRecords(a: Annotations): Record<string, string | null>[] {
+/** Golden Items (raw values) for the two marked List items, or one Item for a page without a List. */
+export function goldenItems(a: Annotations): Record<string, string | null>[] {
   const pageLevel = Object.fromEntries(a.fields.filter((f) => !f.inItem).map((f) => [f.field, f.rawValue]));
   const inItem = a.fields.filter((f) => f.inItem);
   if (!a.list || !inItem.length) return a.fields.length ? [pageLevel] : [];
-  const records: Record<string, string | null>[] = [{ ...pageLevel }, { ...pageLevel }];
+  const items: Record<string, string | null>[] = [{ ...pageLevel }, { ...pageLevel }];
   for (const f of inItem) {
     const i = f.itemIndex ?? 0;
-    records[i]![f.field] = f.rawValue;
-    records[1 - i]![f.field] = f.otherItemRawValue ?? null;
+    items[i]![f.field] = f.rawValue;
+    items[1 - i]![f.field] = f.otherItemRawValue ?? null;
   }
-  return records;
+  return items;
 }

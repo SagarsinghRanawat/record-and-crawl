@@ -4,6 +4,7 @@
  */
 import { chromium, type Browser, type LaunchOptions } from "playwright";
 import type { RequestIdentity } from "@webcrawler/dsl";
+import { readSettings } from "@webcrawler/settings";
 
 export interface LaunchBrowserOptions {
   headless?: boolean;
@@ -15,7 +16,7 @@ export interface LaunchBrowserOptions {
 }
 
 export async function launchBrowser(opts: LaunchBrowserOptions = {}): Promise<Browser> {
-  const forced = opts.channel ?? process.env.WEBCRAWLER_BROWSER_CHANNEL;
+  const forced = opts.channel ?? readSettings().browserChannel;
   const order = forced ? [forced] : ["chromium", "chrome", "msedge"];
   const errors: string[] = [];
   for (const channel of order) {
@@ -32,7 +33,7 @@ export async function launchBrowser(opts: LaunchBrowserOptions = {}): Promise<Br
   throw new Error(`No usable Chromium-based browser.\n${errors.join("\n")}\nInstall one with: npx playwright install chromium`);
 }
 
-/** Playwright context options for a flow's request identity (User-Agent and extra headers on every request). */
+/** Playwright context options for a Workflow's Request identity (User-Agent and extra headers on every request). */
 export function identityContextOptions(identity: RequestIdentity | undefined): { userAgent?: string; extraHTTPHeaders?: Record<string, string> } {
   const out: { userAgent?: string; extraHTTPHeaders?: Record<string, string> } = {};
   if (identity?.userAgent) out.userAgent = identity.userAgent;

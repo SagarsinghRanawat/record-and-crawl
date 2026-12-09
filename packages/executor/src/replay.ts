@@ -1,19 +1,19 @@
 /**
- * Minimal replay (Phase 3): runs a flow's first `ui` strategy in a Playwright browser, with no LLM and no network beyond
- * the target site. It proves a recording works end to end. Phase 4 grows this into the full executor (Crawlee, http mode,
- * downloads, API requests, fingerprint scoring, incremental runs).
+ * Minimal replay (Phase 3): runs a Workflow's first `ui` strategy in a Playwright browser, with no LLM and no network beyond
+ * the target site. It proves a Workflow works end to end. Phase 4 grows this into the full executor (Crawlee, http mode,
+ * downloads, API requests, fingerprint scoring, incremental Replays).
  *
  * Supported: setViewport, navigate, waitForElement, click, doubleClick, hover, change, keyDown/keyUp, scroll,
  *            forEach, extract, paginate(nextButton). Others are reported as skipped.
  */
-import type { Flow, FlowStep } from "@webcrawler/dsl";
+import type { Workflow, WorkflowStep } from "@webcrawler/dsl";
 import type { Browser, Locator, Page } from "playwright";
 import { identityContextOptions, launchBrowser } from "./browser.js";
 import { bringWindowToFront } from "./window.js";
-import { resolveOnce, resolveWithin, type Root, type Selector } from "./locators.js";
+import { resolveOnce, resolveWithin, toLocator, type Root, type Selector } from "./locators.js";
 import { applyRegex, applyTransforms } from "./transforms.js";
 
-export type RecordValues = Record<string, string | null>;
+export type ItemValues = Record<string, string | null>;
 
 export type ReplayEvent =
   | { type: "step"; id: string; stepType: string; ms: number }
@@ -23,17 +23,17 @@ export type ReplayEvent =
   /** Pagination decided the list has ended on `page`. */
   | { type: "end"; id: string; page: number; reason: string }
   | { type: "missing-field"; id: string; field: string }
-  | { type: "record"; record: RecordValues };
+  | { type: "item"; item: ItemValues };
 
 export interface ReplayOptions {
   headless?: boolean;
   channel?: string;
   /** Run this strategy instead of the first `ui` one. */
   strategyId?: string;
-  /** Default step timeout when neither step nor flow sets one. */
+  /** Default step timeout when neither step nor Workflow sets one. */
   timeoutMs?: number;
-  /** Stop after this many records (useful for quick checks). */
-  maxRecords?: number;
+  /** Stop after this many Items (useful for quick checks). */
+  maxItems?: number;
   onEvent?: (e: ReplayEvent) => void;
   /** Reuse an existing browser (tests). */
   browser?: Browser;
@@ -42,21 +42,21 @@ export interface ReplayOptions {
    * and each list entry as it is read, so a person can follow the replay.
    */
   watch?: boolean;
-  /** Stops the replay; the records found so far are returned. */
+  /** Stops the replay; the Items found so far are returned. */
   signal?: AbortSignal;
 }
 
 /**
  * Why a replay stopped. A list has no "end" marker, so the crawler decides it is done when:
  * - `last-page`: the next-page control is missing, disabled or hidden, or clicking it changes nothing;
- * - `max-pages` / `max-records`: a limit was reached (there may be more);
- * - `complete`: the flow has no pagination and ran to its end;
+ * - `max-pages` / `max-items`: a limit was reached (there may be more);
+ * - `complete`: the Workflow has no pagination and ran to its end;
  * - `stopped`: the signal stopped it, or the watcher closed the window.
  */
-export type EndReason = "last-page" | "max-pages" | "max-records" | "complete" | "stopped";
+export type EndReason = "last-page" | "max-pages" | "max-items" | "complete" | "stopped";
 
 export interface ReplayResult {
-  records: RecordValues[];
+  items: ItemValues[];
   events: ReplayEvent[];
   durationMs: number;
   ended: EndReason;
@@ -81,14 +81,16 @@ class StopReplay extends Error {}
 
 interface Ctx {
   page: Page;
-  flow: Flow;
+  workflow: Workflow;
   vars: Map<string, Locator>;
-  record: RecordValues | null;
-  records: RecordValues[];
+  item: ItemValues | null;
+  items: ItemValues[];
   opts: ReplayOptions;
   emit: (e: ReplayEvent) => void;
   /** Step ids already reported as skipped (report once, not per item). */
   skipped: Set<string>;
+  /** Optional pop-up clicks skipped because the pop-up did not appear, named if a later step fails. */
+  absentPopups: string[];
   ended?: EndReason;
 }
 
@@ -99,6 +101,8 @@ const SETTLE_QUIET_MS = 500;
 const SETTLE_MAX_MS = 5_000;
 
 const SUPPORTED_PAGINATION = new Set(["nextButton"]);
+/** How long an optional click waits for its pop-up to appear before going on without it. */
+export const POPUP_WAIT_MS = 5_000;
 /** Pause after a hover so a menu that opens on hover has time to appear. */
 const HOVER_SETTLE_MS = 300;
 
@@ -127,15 +131,27 @@ async function show(ctx: Ctx, el: Locator, kind: "action" | "item" = "action"): 
   await new Promise((r) => setTimeout(r, kind === "action" ? 700 : 250));
 }
 
-function timeoutFor(step: FlowStep, ctx: Ctx): number {
-  return step.timeout ?? ctx.flow.timeout ?? ctx.opts.timeoutMs ?? 30_000;
+function timeoutFor(step: WorkflowStep, ctx: Ctx): number {
+  return step.timeout ?? ctx.workflow.timeout ?? ctx.opts.timeoutMs ?? 30_000;
 }
 
-async function locate(ctx: Ctx, step: FlowStep & { selectors: Selector[] }, root: Root = ctx.page) {
+async function locate(ctx: Ctx, step: WorkflowStep & { selectors: Selector[] }, root: Root = ctx.page) {
   const r = await resolveWithin(root, step.selectors, timeoutFor(step, ctx));
   if (!r) throw new StepError(step.id, `no selector candidate matched within ${timeoutFor(step, ctx)} ms`);
   if (r.candidate > 0) ctx.emit({ type: "fallback-selector", id: step.id, candidate: r.candidate, selector: step.selectors[r.candidate]! });
   return r.locator.first();
+}
+
+/** The pop-up's element once it shows, or nothing if it did not show within POPUP_WAIT_MS (or the step's shorter timeout). */
+async function findPopup(ctx: Ctx, step: WorkflowStep & { selectors: Selector[] }): Promise<Locator | undefined> {
+  const deadline = Date.now() + Math.min(POPUP_WAIT_MS, timeoutFor(step, ctx));
+  for (;;) {
+    const r = await resolveOnce(ctx.page, step.selectors, 0);
+    const el = r?.locator.first();
+    if (el && (await el.isVisible().catch(() => false))) return el;
+    if (Date.now() >= deadline) return undefined;
+    await new Promise((res) => setTimeout(res, 100));
+  }
 }
 
 /** Text signature of the page, used to see that a "next page" click changed the content. */
@@ -146,6 +162,45 @@ async function pageSignature(page: Page): Promise<string> {
     for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0;
     return `${location.href.split("#")[0]}|${t.length}|${h}`; // a bare "#" link is not a new page
   });
+}
+
+/**
+ * The next-page control. When the Workflow recorded the control's text, only an element with that tag and that text
+ * counts: a position can hold "Previous" on one page and "Next" on another. The saved selectors are tried first, then
+ * every element of that tag on the page. Without recorded text, the first selector that matches is taken.
+ */
+async function findNextControl(page: Page, step: { selectors?: Selector[]; fingerprint?: { tag: string; text?: string } }): Promise<Locator | undefined> {
+  const selectors = step.selectors ?? [];
+  const want = step.fingerprint?.text?.replace(/\s+/g, " ").trim().toLowerCase();
+  if (!want) return (await resolveOnce(page, selectors))?.locator.first();
+  const tag = step.fingerprint!.tag.toLowerCase();
+  // Runs in the page: it declares no function of its own, because `npm start` (tsx) would wrap one in an `__name`
+  // helper the page does not have (see packages/cli/test/app-runtime.test.ts).
+  const isMatch = (loc: Locator) =>
+    loc.evaluate(
+      (e, [wanted, tagName]) => {
+        if (e.tagName.toLowerCase() !== tagName) return false;
+        const type = (e.getAttribute("type") ?? "").toLowerCase();
+        const own = e instanceof HTMLInputElement && ["button", "submit", "reset"].includes(type) ? e.value : ((e as HTMLElement).innerText ?? e.textContent ?? "");
+        const label = e.getAttribute("aria-label") ?? "";
+        return own.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 200) === wanted || label.replace(/\s+/g, " ").trim().toLowerCase() === wanted;
+      },
+      [want, tag] as [string, string],
+    );
+  const scan = async (loc: Locator): Promise<Locator | undefined> => {
+    const n = Math.min(await loc.count(), 200);
+    for (let i = 0; i < n; i++) if (await isMatch(loc.nth(i))) return loc.nth(i);
+    return undefined;
+  };
+  for (const sel of selectors) {
+    try {
+      const hit = await scan(toLocator(page, sel));
+      if (hit) return hit;
+    } catch {
+      continue; // invalid selector on this page; try the next candidate
+    }
+  }
+  return scan(page.locator(tag));
 }
 
 /**
@@ -166,17 +221,17 @@ async function settle(page: Page): Promise<void> {
   }
 }
 
-function emitRecord(ctx: Ctx, record: RecordValues) {
-  const full = { ...(ctx.flow.constants ?? {}), ...record };
-  ctx.records.push(full);
-  ctx.emit({ type: "record", record: full });
-  if (ctx.opts.maxRecords !== undefined && ctx.records.length >= ctx.opts.maxRecords) {
-    ctx.ended = "max-records";
+function emitItem(ctx: Ctx, item: ItemValues) {
+  const full = { ...(ctx.workflow.constants ?? {}), ...item };
+  ctx.items.push(full);
+  ctx.emit({ type: "item", item: full });
+  if (ctx.opts.maxItems !== undefined && ctx.items.length >= ctx.opts.maxItems) {
+    ctx.ended = "max-items";
     throw new StopReplay();
   }
 }
 
-async function runSteps(steps: FlowStep[], ctx: Ctx): Promise<void> {
+async function runSteps(steps: WorkflowStep[], ctx: Ctx): Promise<void> {
   for (const step of steps) {
     const started = Date.now();
     try {
@@ -189,7 +244,7 @@ async function runSteps(steps: FlowStep[], ctx: Ctx): Promise<void> {
   }
 }
 
-async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
+async function runStep(step: WorkflowStep, ctx: Ctx): Promise<void> {
   const { page } = ctx;
   const timeout = timeoutFor(step, ctx);
   switch (step.type) {
@@ -228,6 +283,18 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
       }
     }
     case "click": {
+      if (step.optional) {
+        const popup = await findPopup(ctx, step);
+        if (!popup) {
+          ctx.absentPopups.push(step.id);
+          ctx.emit({ type: "skipped", id: step.id, stepType: step.type, reason: "the pop-up did not appear" });
+          return;
+        }
+        await show(ctx, popup);
+        await popup.click({ timeout });
+        await settle(page);
+        return;
+      }
       const el = await locate(ctx, step);
       await show(ctx, el);
       await el.click({ timeout });
@@ -274,12 +341,12 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
       for (let i = 0; i < n; i++) {
         ctx.vars.set(step.as, r.locator.nth(i));
         await show(ctx, r.locator.nth(i), "item");
-        const outer = ctx.record;
-        ctx.record = {};
+        const outer = ctx.item;
+        ctx.item = {};
         await runSteps(step.steps, ctx);
-        const rec = ctx.record;
-        ctx.record = outer;
-        if (Object.keys(rec).length) emitRecord(ctx, rec);
+        const found = ctx.item;
+        ctx.item = outer;
+        if (Object.keys(found).length) emitItem(ctx, found);
       }
       ctx.vars.delete(step.as);
       return;
@@ -291,8 +358,8 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
         if (!v) throw new StepError(step.id, `scope "${step.scope}" is not set`);
         scope = v;
       }
-      const standalone = ctx.record === null;
-      const record = ctx.record ?? {};
+      const standalone = ctx.item === null;
+      const item = ctx.item ?? {};
       for (const f of step.fields) {
         let el: Locator | undefined;
         if (f.selectors) {
@@ -307,10 +374,10 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
         let raw: string | null = null;
         if (el) raw = f.attribute ? await el.getAttribute(f.attribute) : await el.innerText();
         else ctx.emit({ type: "missing-field", id: step.id, field: f.field });
-        record[f.field] = applyTransforms(applyRegex(raw, f.regex), f.transforms, page.url());
+        item[f.field] = applyTransforms(applyRegex(raw, f.regex), f.transforms, page.url());
       }
-      if (standalone) emitRecord(ctx, record);
-      else ctx.record = record;
+      if (standalone) emitItem(ctx, item);
+      else ctx.item = item;
       return;
     }
     case "paginate": {
@@ -320,9 +387,11 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
         return;
       }
       const max = step.maxPages ?? 100;
+      const seen = new Set<string>(); // what every page read so far looked like, so a page is never read twice
       for (let n = 1; ; n++) {
         ctx.emit({ type: "page", id: step.id, page: n });
         await runSteps(step.steps, ctx);
+        seen.add(await pageSignature(page));
         if (n >= max) {
           ctx.ended = "max-pages";
           return;
@@ -331,9 +400,8 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
           ctx.ended = "last-page";
           ctx.emit({ type: "end", id: step.id, page: n, reason: why });
         };
-        const next = await resolveOnce(page, step.selectors!);
-        if (!next) return end("no next-page control on this page");
-        const el = next.locator.first();
+        const el = await findNextControl(page, step);
+        if (!el) return end("no next-page control on this page");
         const disabled = await el.evaluate(
           (e) =>
             e.getAttribute("aria-disabled") === "true" ||
@@ -353,6 +421,7 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
           if (Date.now() >= deadline) return end(`clicking next changed nothing for ${Math.round(Math.min(timeout, NEXT_PAGE_WAIT_MS) / 1000)} s`);
           await new Promise((r) => setTimeout(r, 100));
         }
+        if (seen.has(await pageSignature(page))) return end("clicking next went back to a page already read");
       }
     }
     case "download":
@@ -368,11 +437,11 @@ async function runStep(step: FlowStep, ctx: Ctx): Promise<void> {
   }
 }
 
-export async function replayFlow(flow: Flow, opts: ReplayOptions = {}): Promise<ReplayResult> {
+export async function replayWorkflow(workflow: Workflow, opts: ReplayOptions = {}): Promise<ReplayResult> {
   const strategy = opts.strategyId
-    ? flow.strategies.find((s) => s.id === opts.strategyId)
-    : flow.strategies.find((s) => s.kind === "ui");
-  if (!strategy) throw new Error(opts.strategyId ? `strategy "${opts.strategyId}" not found` : "flow has no ui strategy");
+    ? workflow.strategies.find((s) => s.id === opts.strategyId)
+    : workflow.strategies.find((s) => s.kind === "ui");
+  if (!strategy) throw new Error(opts.strategyId ? `strategy "${opts.strategyId}" not found` : "the Workflow has no ui strategy");
 
   const started = Date.now();
   const events: ReplayEvent[] = [];
@@ -380,19 +449,20 @@ export async function replayFlow(flow: Flow, opts: ReplayOptions = {}): Promise<
   if (opts.watch) launch.slowMo = 120;
   if (opts.channel !== undefined) launch.channel = opts.channel;
   const browser = opts.browser ?? (await launchBrowser(launch));
-  const context = await browser.newContext(identityContextOptions(flow.request));
+  const context = await browser.newContext(identityContextOptions(workflow.request));
   const page = await context.newPage();
   if (opts.watch && !launch.headless) await bringWindowToFront(page, "normal");
   const stop = () => void context.close().catch(() => undefined);
   opts.signal?.addEventListener("abort", stop, { once: true });
   const ctx: Ctx = {
     page,
-    flow,
+    workflow,
     vars: new Map(),
-    record: null,
-    records: [],
+    item: null,
+    items: [],
     opts,
     skipped: new Set(),
+    absentPopups: [],
     emit: (e) => {
       events.push(e);
       opts.onEvent?.(e);
@@ -402,9 +472,13 @@ export async function replayFlow(flow: Flow, opts: ReplayOptions = {}): Promise<
     await runSteps(strategy.steps, ctx);
     if (opts.watch) await new Promise((r) => setTimeout(r, 1500)); // let the watcher see the end
   } catch (e) {
-    // Stopped on purpose (record limit, or the signal) or the watcher closed the window: keep what was found.
+    // Stopped on purpose (Item limit, or the signal) or the watcher closed the window: keep what was found.
     const closed = opts.watch && page.isClosed();
-    if (!(e instanceof StopReplay) && !opts.signal?.aborted && !closed) throw e;
+    if (!(e instanceof StopReplay) && !opts.signal?.aborted && !closed) {
+      if (e instanceof StepError && ctx.absentPopups.length)
+        e.message += `. A pop-up did not appear this time and was skipped (${ctx.absentPopups.join(", ")}); if the site needs it, record the Workflow again`;
+      throw e;
+    }
     if (!(e instanceof StopReplay)) ctx.ended = "stopped";
   } finally {
     opts.signal?.removeEventListener("abort", stop);
@@ -412,6 +486,6 @@ export async function replayFlow(flow: Flow, opts: ReplayOptions = {}): Promise<
     if (!opts.browser) await browser.close();
   }
   const ended = ctx.ended ?? "complete";
-  const warnings = ctx.records.length === 0 && ended !== "stopped" ? [NO_ITEMS_WARNING] : [];
-  return { records: ctx.records, events, durationMs: Date.now() - started, ended, warnings };
+  const warnings = ctx.items.length === 0 && ended !== "stopped" ? [NO_ITEMS_WARNING] : [];
+  return { items: ctx.items, events, durationMs: Date.now() - started, ended, warnings };
 }

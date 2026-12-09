@@ -1,5 +1,5 @@
 /**
- * Rule-based draft compiler: recording bundle → flow, without any LLM (Phase 3).
+ * Rule-based draft compiler: Recording → Workflow, without any LLM (Phase 3).
  *
  *   recorded actions (before the first annotation)  → standard steps, each click/change preceded by a waitForElement
  *   2 marked list items                             → waitForElement on the list + forEach over its items
@@ -10,30 +10,32 @@
  * Phase 7 adds LLM help on top (fallbacks, cleanup, API strategy from the HAR).
  */
 import {
-  FLOW_FORMAT,
-  validateFlow,
+  defaultDedupeKey,
+  WORKFLOW_FORMAT,
+  validateWorkflow,
   type FieldSchema,
   type FieldExtraction,
-  type FlowStep,
+  type WorkflowStep,
   type Issue,
   type RequestIdentity,
 } from "@webcrawler/dsl";
-import type { Bundle, FieldAnnotation, RecordedAction } from "@webcrawler/recorder";
+import type { FieldMarkInput, RecordedActionInput, RecordingInput } from "./input.js";
 
 export interface DraftOptions {
   /** ISO 3166-1 alpha-2, e.g. "GB". */
   country: string;
   sourceName: string;
-  flowId?: string;
-  /** User-Agent and extra headers for every run. Default: those used while recording. */
+  /** The Workflow's id. Default: made from the start address. */
+  workflowId?: string;
+  /** User-Agent and extra headers for every Replay. Default: those used during the Recording. */
   request?: RequestIdentity;
   /** Upper bound for pagination. Default 100. */
   maxPages?: number;
 }
 
 export interface DraftResult {
-  /** The draft flow (present even when invalid, so it can be inspected). */
-  flow: Record<string, unknown>;
+  /** The draft Workflow (present even when invalid, so it can be inspected). */
+  workflow: Record<string, unknown>;
   valid: boolean;
   issues: Issue[];
   /** Things the compiler dropped or guessed, for the person reviewing the draft. */
@@ -43,7 +45,7 @@ export interface DraftResult {
 type FieldType = "string" | "date" | "number" | "url";
 
 /** Filings: by name. Custom keys: a link address (href/src) or a file is a url, anything else a string. */
-const fieldType = (f: FieldAnnotation, schema: FieldSchema): FieldType => {
+const fieldType = (f: FieldMarkInput, schema: FieldSchema): FieldType => {
   if (schema === "filings") return f.field === "document_url" ? "url" : f.field === "filing_date" || f.field === "period_end" ? "date" : "string";
   return f.file || f.attribute === "href" || f.attribute === "src" ? "url" : "string";
 };
@@ -64,7 +66,7 @@ export function slug(text: string, max = 40): string {
   );
 }
 
-function defaultFlowId(url: string): string {
+function defaultWorkflowId(url: string): string {
   const u = new URL(url);
   const host = u.hostname.replace(/^www\./, "");
   const first = u.pathname.split("/").filter(Boolean)[0] ?? "";
@@ -77,7 +79,7 @@ function sameSelectors(a: unknown, b: unknown): boolean {
   return flat(b).some((x) => A.has(x));
 }
 
-export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
+export function compileDraft(recording: RecordingInput, opts: DraftOptions): DraftResult {
   const warnings: string[] = [];
   const ids = new Set<string>();
   const id = (base: string) => {
@@ -87,19 +89,19 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
     return candidate;
   };
 
-  const a = bundle.annotations;
+  const a = recording.annotations;
 
   const schema: FieldSchema = a.schema ?? "filings";
   const annotationTimes = [a.list?.at, a.nextPage?.at, ...a.fields.map((f) => f.at)].filter((t): t is number => t !== undefined);
   const cutoff = annotationTimes.length ? Math.min(...annotationTimes) : Infinity;
 
   // ── Navigation steps from recorded actions ────────────────────────────────
-  const steps: FlowStep[] = [
+  const steps: WorkflowStep[] = [
     {
       id: id("set-viewport"),
       type: "setViewport",
-      width: bundle.viewport.width,
-      height: bundle.viewport.height,
+      width: recording.viewport.width,
+      height: recording.viewport.height,
       deviceScaleFactor: 1,
       isMobile: false,
       hasTouch: false,
@@ -107,10 +109,10 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
     },
   ];
 
-  const label = (act: RecordedAction) =>
+  const label = (act: RecordedActionInput) =>
     act.label || ("fingerprint" in act.step ? act.step.fingerprint.text : undefined) || act.step.type;
 
-  for (const act of bundle.actions) {
+  for (const act of recording.actions) {
     const s = act.step;
     if (act.at > cutoff && act.seq !== 1) {
       warnings.push(`dropped ${s.type} #${act.seq} ("${label(act)}"): recorded after annotation started`);
@@ -129,7 +131,9 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
         steps.push({ id: id(act.seq === 1 ? `open-${new URL(s.url).pathname.split("/").filter(Boolean).pop() ?? "page"}` : `go-${s.url}`), type: "navigate", url: s.url });
         break;
       case "click":
-        steps.push({ id: id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors });
+        // A click in a dialog closes or answers a pop-up, which a site may show on one visit and not the next: the
+        // Replay clicks it when it appears and goes on without it otherwise. Other clicks wait for their element.
+        if (!s.inDialog) steps.push({ id: id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors });
         steps.push({
           id: id(`click-${label(act)}`),
           type: "click",
@@ -138,6 +142,7 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
           offsetX: s.offsetX,
           offsetY: s.offsetY,
           ...(s.assertedEvents ? { assertedEvents: s.assertedEvents } : {}),
+          ...(s.inDialog ? { optional: true } : {}),
         });
         break;
       case "hover":
@@ -156,7 +161,7 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
   }
 
   // ── Extraction ────────────────────────────────────────────────────────────
-  const extraction = (f: FieldAnnotation, relative: boolean): FieldExtraction => {
+  const extraction = (f: FieldMarkInput, relative: boolean): FieldExtraction => {
     const e: FieldExtraction = { field: f.field, transforms: transformsFor(fieldType(f, schema)) };
     const selectors = relative ? f.relativeSelectors : f.selectors;
     if (selectors && selectors.length) e.selectors = selectors;
@@ -168,21 +173,21 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
   // Files to download: filings' document_url, or the custom fields marked "file" (the first one is the primary file).
   const files = [...new Set(a.fields.filter((f) => (schema === "filings" ? f.field === "document_url" : f.file)).map((f) => f.field))];
 
-  const recordSteps: FlowStep[] = [];
+  const recordSteps: WorkflowStep[] = [];
   if (pageFields.length) recordSteps.push({ id: id("extract-page-fields"), type: "extract", fields: pageFields.map((f) => extraction(f, false)) });
   if (itemFields.length) recordSteps.push({ id: id("extract-item-fields"), type: "extract", scope: "item", fields: itemFields.map((f) => extraction(f, true)) });
   files.forEach((field, i) =>
     recordSteps.push({ id: id(schema === "filings" ? "download-document" : `download-${field}`), type: "download", field, role: i === 0 ? "primary" : "attachment" }),
   );
 
-  if (!a.fields.length) warnings.push("no fields were marked; the flow extracts nothing");
+  if (!a.fields.length) warnings.push("no fields were marked; the Workflow extracts nothing");
 
-  let body: FlowStep[];
+  let body: WorkflowStep[];
   if (a.list) {
     steps.push({ id: id("wait-list"), type: "waitForElement", selectors: a.list.itemSelectors, operator: ">=", count: 1 });
     body = [{ id: id("each-item"), type: "forEach", itemSelectors: a.list.itemSelectors, fingerprint: a.list.items[0]!.fingerprint, as: "item", steps: recordSteps }];
   } else {
-    warnings.push("no list was marked; extracting a single record from the page");
+    warnings.push("no list was marked; extracting a single Item from the page");
     body = recordSteps;
   }
   if (a.nextPage) {
@@ -200,10 +205,10 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
     steps.push(...body);
   }
 
-  // ── Flow document ─────────────────────────────────────────────────────────
+  // ── Workflow document ─────────────────────────────────────────────────────────
   const byName = new Map(a.fields.map((f) => [f.field, f]));
   const fieldNames = [...byName.keys()];
-  if (schema === "filings" && !fieldNames.includes("document_url")) warnings.push("document_url was not marked; mark the document link and re-record");
+  if (schema === "filings" && !fieldNames.includes("document_url")) warnings.push("document_url was not marked; mark the document link and make the Recording again");
   const target: Record<string, unknown> = {
     schema,
     fields: fieldNames.map((name) => ({
@@ -214,26 +219,26 @@ export function compileDraft(bundle: Bundle, opts: DraftOptions): DraftResult {
     })),
     newestFirst: false,
   };
-  if (schema === "filings") target.dedupeKey = a.dedupeKey ?? (fieldNames.includes("filing_id") ? "filing_id" : "document_url");
-  else if (a.dedupeKey) target.dedupeKey = a.dedupeKey;
+  const dedupeKey = a.dedupeKey ?? defaultDedupeKey(schema, fieldNames);
+  if (dedupeKey) target.dedupeKey = dedupeKey;
 
-  const flowId = opts.flowId ?? defaultFlowId(bundle.startUrl);
+  // `flowId` is the key a saved Workflow file uses, so the value keeps that name.
+  const flowId = opts.workflowId ?? defaultWorkflowId(recording.startUrl);
   // The identity given in the options wins over the one used while recording.
-  const request = opts.request ?? bundle.request;
-  const flow: Record<string, unknown> = {
-    flowFormat: FLOW_FORMAT,
+  const request = opts.request ?? recording.request;
+  const workflow: Record<string, unknown> = {
+    flowFormat: WORKFLOW_FORMAT,
     flowId,
     version: 1,
-    title: bundle.title || flowId,
-    source: { country: opts.country, name: opts.sourceName, url: bundle.startUrl },
+    title: recording.title || flowId,
+    source: { country: opts.country, name: opts.sourceName, url: recording.startUrl },
     target,
     ...(request ? { request } : {}),
-    ...(bundle.selectorAttribute ? { selectorAttribute: bundle.selectorAttribute } : {}),
+    ...(recording.selectorAttribute ? { selectorAttribute: recording.selectorAttribute } : {}),
     strategies: [{ id: "ui", kind: "ui", steps }],
   };
 
-  const result = validateFlow(flow);
-  return result.ok
-    ? { flow: result.flow as unknown as Record<string, unknown>, valid: true, issues: [], warnings }
-    : { flow, valid: false, issues: result.issues, warnings };
+  const result = validateWorkflow(workflow);
+  const draft = result.ok ? (result.workflow as unknown as Record<string, unknown>) : workflow;
+  return { workflow: draft, valid: result.ok, issues: result.ok ? [] : result.issues, warnings };
 }

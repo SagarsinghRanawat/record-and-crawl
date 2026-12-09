@@ -8,11 +8,14 @@ export default defineConfig({
     // Tests run against workspace sources, never stale dist/ output.
     alias: {
       "@webcrawler/dsl": src("packages/dsl"),
+      "@webcrawler/settings": src("packages/settings"),
       "@webcrawler/executor": src("packages/executor"),
       "@webcrawler/recorder": src("packages/recorder"),
+      "@webcrawler/recordings": src("packages/recordings"),
       "@webcrawler/compiler": src("packages/compiler"),
       "@webcrawler/fixture-site": src("fixtures/site"),
       "@webcrawler/cli": src("packages/cli"),
+      "@webcrawler/tutorial": src("packages/tutorial"),
     },
   },
   test: {

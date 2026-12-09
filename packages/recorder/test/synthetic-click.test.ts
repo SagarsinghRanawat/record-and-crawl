@@ -29,15 +29,64 @@ it("records only what the person did, not events the page fires itself", async (
     input.value = "set by script";
     input.dispatchEvent(new Event("change", { bubbles: true }));
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    // A page tampering with the overlay's channel directly: a malformed step is dropped, not fatal.
-    (window as unknown as { __wcAction: (p: unknown) => void }).__wcAction({
-      step: { type: "click", selectors: [["h1"]], offsetX: Number.NaN, offsetY: "x" },
-      url: location.href,
-    });
+    // A page tampering with the overlay's channel directly: a malformed, unsigned step is dropped, not fatal.
+    void (window as unknown as { __wcChannel?: (p: unknown) => Promise<unknown> }).__wcChannel?.({
+      kind: "action",
+      payload: { step: { type: "click", selectors: [["h1"]], offsetX: Number.NaN, offsetY: "x" }, url: location.href },
+    }).catch(() => undefined);
   });
   await page.getByTestId("filings-tile").click(); // a real click
   await page.waitForURL(/\/filings/);
-  const { bundle } = await session.stop();
-  expect(bundle.actions.map((a) => a.step.type)).toEqual(["navigate", "click"]);
-  expect(bundle.actions[1]!.label).toBe("Company filings");
+  const { recording } = await session.stop();
+  expect(recording.actions.map((a) => a.step.type)).toEqual(["navigate", "click"]);
+  expect(recording.actions[1]!.label).toBe("Company filings");
+});
+
+// The website being recorded runs its own scripts in the same page as the toolbar. They must not be able to add marks,
+// invent actions, finish or stop the Recording, or read what the person marked.
+it("ignores messages the page sends to the recorder and keeps the toolbar's state from it", async () => {
+  const session = await startRecording({ url: `${site.url}/markets`, outDir: dir, headless: true });
+  const { page } = session;
+  await page.getByTestId("filings-tile").waitFor();
+  const seen = await page.evaluate(async () => {
+    const w = window as unknown as Record<string, unknown>;
+    const channel = w.__wcChannel as ((m: unknown) => Promise<unknown>) | undefined;
+    const call = async (m: unknown) => {
+      try {
+        return (await channel?.(m)) ?? null;
+      } catch {
+        return "threw";
+      }
+    };
+    const badField = { id: "x", field: "NOT A KEY", selectors: "nope", rawValue: 5 };
+    const answers = [
+      // No token, wrong token, malformed: each a kind the toolbar really sends.
+      await call({ kind: "mark", payload: { kind: "field", value: badField } }),
+      await call({ token: "guess", kind: "mark", payload: { kind: "field", value: badField } }),
+      await call({ token: "guess", kind: "action", payload: { step: { type: "keyDown", key: "Enter" }, url: location.href } }),
+      await call({ token: "guess", kind: "state", payload: {} }),
+      await call({ token: "guess", kind: "finish", payload: {} }),
+      await call({ token: "guess", kind: "stop", payload: {} }),
+      await call(null),
+      await call("finish"),
+      await call({ token: 42, kind: ["stop"] }),
+    ];
+    return {
+      answers,
+      // The old one-function-per-kind bindings and the start-up configuration are gone from the page.
+      oldBindings: ["__wcAction", "__wcMark", "__wcState", "__wcFinish", "__wcStop", "__wcCoach"].filter((k) => k in w),
+      config: "__wcConfig" in w,
+    };
+  });
+  expect(seen.answers.every((a) => a === null || a === "threw")).toBe(true);
+  expect(seen.oldBindings).toEqual([]);
+  expect(seen.config).toBe(false);
+
+  // The toolbar still works for the person: a real click is recorded and the Recording saves.
+  await page.getByTestId("filings-tile").click();
+  await page.waitForURL(/\/filings/);
+  const { recording } = await session.stop();
+  expect(recording.status).toBe("aborted");
+  expect(recording.actions.map((a) => a.step.type)).toEqual(["navigate", "click"]);
+  expect(recording.annotations.fields).toEqual([]);
 });

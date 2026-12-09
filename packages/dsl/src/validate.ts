@@ -1,5 +1,5 @@
 /**
- * Flow validation = structural (zod) + semantic checks that span steps and sections.
+ * Workflow validation = structural (zod) + semantic checks that span steps and sections.
  * Every issue carries a JSON-Pointer-like path so an LLM repair or a human can find it.
  */
 import { z } from "zod";
@@ -14,46 +14,75 @@ import {
   REQUIRED_TARGET_FIELDS,
   RESERVED_FIELD_NAMES,
 } from "./constants.js";
-import { Flow, type FlowStep } from "./schema.js";
+import { Workflow, RequestIdentity, type WorkflowStep } from "./schema.js";
 
 export interface Issue {
-  /** JSON Pointer into the flow document, e.g. `/strategies/0/steps/3/selectors`. */
+  /** JSON Pointer into the Workflow document, e.g. `/strategies/0/steps/3/selectors`. */
   path: string;
   message: string;
   /** `schema` = shape/type error; `semantic` = cross-reference or rule error. */
   kind: "schema" | "semantic";
 }
 
-export type ValidationResult = { ok: true; flow: Flow } | { ok: false; issues: Issue[] };
+export type ValidationResult =
+  | { ok: true; workflow: Workflow }
+  | { ok: false; issues: Issue[] };
 
 function pointer(path: readonly PropertyKey[]): string {
   return path.length ? "/" + path.map((p) => String(p).replace(/~/g, "~0").replace(/\//g, "~1")).join("/") : "";
 }
 
 /** Structural parse only (defaults applied). */
-export function parseFlow(input: unknown): ValidationResult {
-  const result = Flow.safeParse(input);
-  if (result.success) return { ok: true, flow: result.data };
+export function parseWorkflow(input: unknown): ValidationResult {
+  const result = Workflow.safeParse(input);
+  if (result.success) return { ok: true, workflow: result.data };
   return {
     ok: false,
     issues: result.error.issues.map((i) => ({ path: pointer(i.path), message: i.message, kind: "schema" as const })),
   };
 }
 
-const TEMPLATE = /\{\{\s*([a-zA-Z_][\w]*)(?:\.[\w.]+)?\s*\}\}/g;
+export type RequestIdentityResult = { ok: true; identity: RequestIdentity } | { ok: false; issues: Issue[] };
+
+/**
+ * Checks a Request identity on its own, by the rules a Workflow's `request` must meet: no credentials, cookies or
+ * browser-owned headers, and the User-Agent in its own key. Issue paths point into the Workflow (`/request/...`).
+ */
+export function validateRequestIdentity(input: unknown): RequestIdentityResult {
+  const parsed = RequestIdentity.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, issues: parsed.error.issues.map((i) => ({ path: pointer(["request", ...i.path]), message: i.message, kind: "schema" as const })) };
+  }
+  const issues = requestIdentityRules(parsed.data);
+  return issues.length ? { ok: false, issues } : { ok: true, identity: parsed.data };
+}
+
+function requestIdentityRules(identity: RequestIdentity): Issue[] {
+  return Object.keys(identity.headers ?? {}).flatMap((name) => {
+    const lower = name.toLowerCase();
+    if (!(FORBIDDEN_REQUEST_HEADERS as readonly string[]).includes(lower)) return [];
+    const message =
+      lower === "user-agent"
+        ? "set the User-Agent with request.userAgent"
+        : `"${name}" may not be set in a Workflow: Workflows are shared, so they carry no credentials, cookies or browser-owned headers`;
+    return [{ path: `/request/headers/${name}`, message, kind: "semantic" as const }];
+  });
+}
+
+const TEMPLATE =/\{\{\s*([a-zA-Z_][\w]*)(?:\.[\w.]+)?\s*\}\}/g;
 const BUILTIN_VARS = new Set(["page", "offset", "cursor", "record"]);
 
-/** Semantic checks on an already-parsed flow. */
-export function checkFlow(flow: Flow): Issue[] {
+/** Semantic checks on an already-parsed Workflow. */
+export function checkWorkflow(workflow: Workflow): Issue[] {
   const issues: Issue[] = [];
   const add = (path: string, message: string) => issues.push({ path, message, kind: "semantic" });
 
-  const declared = new Map(flow.target.fields.map((f) => [f.name, f]));
-  const constants = new Set(Object.keys(flow.constants ?? {}));
+  const declared = new Map(workflow.target.fields.map((f) => [f.name, f]));
+  const constants = new Set(Object.keys(workflow.constants ?? {}));
 
   // Target section.
   const seenFields = new Set<string>();
-  flow.target.fields.forEach((f, i) => {
+  workflow.target.fields.forEach((f, i) => {
     if (seenFields.has(f.name)) add(`/target/fields/${i}/name`, `field "${f.name}" is declared twice`);
     seenFields.add(f.name);
     if (f.pattern !== undefined) {
@@ -64,8 +93,8 @@ export function checkFlow(flow: Flow): Issue[] {
       }
     }
   });
-  if (flow.target.schema === "filings") {
-    flow.target.fields.forEach((f, i) => {
+  if (workflow.target.schema === "filings") {
+    workflow.target.fields.forEach((f, i) => {
       const root = (EXTRACTABLE_ROOT_FIELDS as readonly string[]).includes(f.name);
       if (!root && !f.name.startsWith(EXTRA_INFO_PREFIX)) {
         add(`/target/fields/${i}/name`, `"${f.name}" is not a filings field: use a root field or ${EXTRA_INFO_PREFIX}<key>, or schema "custom"`);
@@ -74,48 +103,39 @@ export function checkFlow(flow: Flow): Issue[] {
     for (const req of REQUIRED_TARGET_FIELDS) {
       const f = declared.get(req);
       if (!f) add("/target/fields", `required root field "${req}" must be declared`);
-      else if (!f.required) add(`/target/fields/${flow.target.fields.indexOf(f)}/required`, `"${req}" must be required`);
+      else if (!f.required) add(`/target/fields/${workflow.target.fields.indexOf(f)}/required`, `"${req}" must be required`);
     }
-    if (flow.target.dedupeKey === undefined) add("/target/dedupeKey", "filings flows need a dedupeKey");
+    if (workflow.target.dedupeKey === undefined) add("/target/dedupeKey", "filings Workflows need a dedupeKey");
   } else {
-    flow.target.fields.forEach((f, i) => {
-      if (!CUSTOM_KEY_PATTERN.test(f.name)) add(`/target/fields/${i}/name`, `"${f.name}" must be a snake_case key in a custom flow`);
+    workflow.target.fields.forEach((f, i) => {
+      if (!CUSTOM_KEY_PATTERN.test(f.name)) add(`/target/fields/${i}/name`, `"${f.name}" must be a snake_case key in a custom Workflow`);
       else if ((RESERVED_FIELD_NAMES as readonly string[]).includes(f.name)) {
-        add(`/target/fields/${i}/name`, `"${f.name}" is added to every record by the crawler; choose another key`);
+        add(`/target/fields/${i}/name`, `"${f.name}" is added to every Item by the crawler; choose another key`);
       }
     });
   }
-  if (flow.target.dedupeKey !== undefined && !declared.has(flow.target.dedupeKey)) {
-    add("/target/dedupeKey", `dedupeKey "${flow.target.dedupeKey}" is not a declared field`);
+  if (workflow.target.dedupeKey !== undefined && !declared.has(workflow.target.dedupeKey)) {
+    add("/target/dedupeKey", `dedupeKey "${workflow.target.dedupeKey}" is not a declared field`);
   }
   for (const key of constants) {
     if (!declared.has(key)) add(`/constants/${key}`, `constant "${key}" is not a declared field`);
   }
 
   // Request identity.
-  for (const name of Object.keys(flow.request?.headers ?? {})) {
-    const lower = name.toLowerCase();
-    if (!(FORBIDDEN_REQUEST_HEADERS as readonly string[]).includes(lower)) continue;
-    add(
-      `/request/headers/${name}`,
-      lower === "user-agent"
-        ? "set the User-Agent with request.userAgent"
-        : `"${name}" may not be set in a flow: flows are shared, so they carry no credentials, cookies or browser-owned headers`,
-    );
-  }
+  if (workflow.request) issues.push(...requestIdentityRules(workflow.request));
 
   // Strategies.
   const stepIds = new Map<string, string>();
   const strategyIds = new Set<string>();
 
-  flow.strategies.forEach((strategy, si) => {
+  workflow.strategies.forEach((strategy, si) => {
     const sPath = `/strategies/${si}`;
     if (strategyIds.has(strategy.id)) add(`${sPath}/id`, `strategy id "${strategy.id}" is used twice`);
     strategyIds.add(strategy.id);
 
     const produced = new Set<string>(constants);
 
-    const walk = (steps: FlowStep[], path: string, scopes: string[], inheritedMode: "browser" | "http" | undefined) => {
+    const walk = (steps: WorkflowStep[], path: string, scopes: string[], inheritedMode: "browser" | "http" | undefined) => {
       steps.forEach((step, i) => {
         const p = `${path}/${i}`;
         const prev = stepIds.get(step.id);
@@ -188,7 +208,7 @@ export function checkFlow(flow: Flow): Issue[] {
     };
     walk(strategy.steps, `${sPath}/steps`, [], undefined);
 
-    for (const f of flow.target.fields) {
+    for (const f of workflow.target.fields) {
       if (f.required && !produced.has(f.name)) add(`${sPath}`, `strategy "${strategy.id}" never produces required field "${f.name}"`);
     }
   });
@@ -196,17 +216,17 @@ export function checkFlow(flow: Flow): Issue[] {
   return issues;
 }
 
-/** Full validation: structure, then semantics. Use this before running, storing or promoting a flow. */
-export function validateFlow(input: unknown): ValidationResult {
-  const parsed = parseFlow(input);
+/** Full validation: structure, then semantics. Use this before running, storing or promoting a Workflow. */
+export function validateWorkflow(input: unknown): ValidationResult {
+  const parsed = parseWorkflow(input);
   if (!parsed.ok) return parsed;
-  const issues = checkFlow(parsed.flow);
+  const issues = checkWorkflow(parsed.workflow);
   return issues.length ? { ok: false, issues } : parsed;
 }
 
-/** JSON Schema (draft 2020-12) of the flow document, for LLM prompts, editors and external tools. */
-export function flowJsonSchema(): Record<string, unknown> {
-  return z.toJSONSchema(Flow, { target: "draft-2020-12", io: "input" }) as Record<string, unknown>;
+/** JSON Schema (draft 2020-12) of the Workflow document, for LLM prompts, editors and external tools. */
+export function workflowJsonSchema(): Record<string, unknown> {
+  return z.toJSONSchema(Workflow, { target: "draft-2020-12", io: "input" }) as Record<string, unknown>;
 }
 
 export function formatIssues(issues: Issue[]): string {

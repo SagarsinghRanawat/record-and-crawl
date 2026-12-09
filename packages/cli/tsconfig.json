@@ -12,6 +12,9 @@
       "path": "../dsl"
     },
     {
+      "path": "../recordings"
+    },
+    {
       "path": "../recorder"
     },
     {
@@ -22,6 +25,9 @@
     },
     {
       "path": "../../fixtures/site"
+    },
+    {
+      "path": "../tutorial"
     }
   ]
 }

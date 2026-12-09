@@ -12,7 +12,13 @@
       "path": "../dsl"
     },
     {
+      "path": "../recordings"
+    },
+    {
       "path": "../executor"
+    },
+    {
+      "path": "../settings"
     }
   ]
 }

@@ -1,90 +1,86 @@
 /**
- * Local demo web server (`npm start`): a home page to start a recording for a URL, or the guided tutorial, and a list
- * of saved recordings with their check result, a full replay and delete.
+ * Local demo web server (`npm start`): a home page to start a Recording for a URL, or the guided tutorial, and a list
+ * of saved Recordings with their Unattended test result, a full Replay and delete.
  *
- * Everything runs on this computer: the recording browser opens as a normal window next to the home page. One job at a
- * time. It listens on 127.0.0.1 only and accepts only JSON POSTs (a page on another site cannot send those without a
+ * Everything runs on this computer: the Recording browser opens as a normal window next to the home page. One job at a
+ * time, kept by the job runner (`jobs.ts`); the routes here only call it. It listens on 127.0.0.1 only and accepts only JSON POSTs (a page on another site cannot send those without a
  * CORS preflight, which this server never answers). It is a demo, not a service to expose on a network.
  *
- * Each recording folder (under `recordingsDir`) holds the recorder's bundle plus:
- *   meta.json        what the form said (URL, market, source name)
- *   check.json       the quick check after "Finish recording" (a short replay compared with the marked values)
- *   flow.draft.json  the compiled draft flow
- *   records.json / replay.json   the last full replay and its summary
+ * Recording folders (under `recordingsDir`) are created, read, listed, tested and replayed through the recordings
+ * package, which knows their layout and words every Unattended test and Replay the same way as the CLI.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { checkRecording, startTutorial, type TutorialHandle } from "@webcrawler/cli";
-import { compileDraft } from "@webcrawler/compiler";
-import { parseRequestIdentity, validateFlow, type RequestIdentity } from "@webcrawler/dsl";
-import { compareWithGolden, replayFlow, type RecordValues } from "@webcrawler/executor";
+import { startTutorial } from "@webcrawler/tutorial";
+import {
+  parseRequestIdentity,
+  type Workflow,
+  type RequestIdentity,
+} from "@webcrawler/dsl";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { readBundle, startRecording, type RecordingSession } from "@webcrawler/recorder";
+import { startRecording } from "@webcrawler/recorder";
+import {
+  createRecordingFolder,
+  describeReplay,
+  findRecording,
+  listRecordings,
+  RecordingFolderError,
+  type RecordingFolder,
+  replayRecording,
+  type ReplayRecordingOptions,
+  type ReplayResult,
+  runUnattendedTest,
+  type UnattendedTestResult,
+} from "@webcrawler/recordings";
 import type { Page } from "playwright";
+import { createJobRunner, type Job, JobRefused } from "./jobs.js";
+
+export type { Job } from "./jobs.js";
 
 export interface WebServerOptions {
   /** Default 4310. 0 picks a free port. */
   port?: number;
   /** Where recordings are saved. Default: ./recordings */
   recordingsDir?: string;
-  /** Run the recording browser without a window (tests). */
+  /** Run the Recording browser without a window (tests). */
   headless?: boolean;
   channel?: string;
-  /** Records kept by a full replay. Default 500. */
-  maxReplayRecords?: number;
-}
-
-export interface Job {
-  kind: "record" | "tutorial" | "replay";
-  /** Recording folder (record, replay). */
-  id?: string;
-  title: string;
-  phase: "running" | "checking" | "replaying" | "done" | "failed";
-  message: string;
-  startedAt: string;
+  /** Items kept by a full Replay. Default 500. */
+  maxReplayItems?: number;
+  /** Tests only: keeps the recorder toolbar reachable by automated tests (see RecordingOptions.openToolbarForTests). */
+  openToolbarForTests?: boolean;
 }
 
 export interface RecordingSummary {
   id: string;
-  url: string;
+  /** The folder's Recording file cannot be read: only `id` and `problems` are given, and nothing can be done with it but delete it. */
+  broken?: boolean;
+  url?: string;
   country?: string;
   source?: string;
   /** Field schema: custom keys or the filings preset (ADR 0002). */
-  schema: "custom" | "filings";
-  createdAt: string;
-  status: "finished" | "aborted";
-  fields: string[];
+  schema?: "custom" | "filings";
+  createdAt?: string;
+  status?: "finished" | "aborted";
+  fields?: string[];
   listCount?: number;
-  nextPage: boolean;
-  check?: CheckSummary;
-  replay?: ReplaySummary;
+  nextPage?: boolean;
+  check?: UnattendedTestResult;
+  replay?: ReplayResult;
+  hasWorkflow: boolean;
+  /** The same as `hasWorkflow`, kept so scripts that read the old field keep working. */
   hasFlow: boolean;
-  /** User-Agent and extra headers every run sends. */
+  /** User-Agent and extra headers every Replay sends. */
   request?: RequestIdentity;
-}
-
-interface CheckSummary {
-  ok: boolean;
-  records: number;
-  pages: number;
-  capped: boolean;
-  error?: string;
-  warnings: string[];
-}
-
-interface ReplaySummary {
-  records: number;
-  pages: number;
-  /** Why it stopped, in plain words. */
-  ended?: string;
-  /** Plain-word warnings, such as no items extracted. */
-  warnings?: string[];
-  durationMs: number;
-  goldenOk: boolean;
-  at: string;
+  /** Files in the Recording folder that could not be read, in plain words. */
+  problems?: string[];
 }
 
 export interface WebServer {
@@ -99,25 +95,6 @@ export interface WebServer {
 }
 
 const PUBLIC = new URL("../public/", import.meta.url);
-const ID = /^[a-z0-9][a-z0-9-]*$/i;
-/** Market used when the form leaves it empty. */
-export const DEFAULT_MARKET = "ZZ";
-
-const readJson = <T>(file: string): T | undefined => {
-  try {
-    return JSON.parse(readFileSync(file, "utf8")) as T;
-  } catch {
-    return undefined;
-  }
-};
-const writeJson = (file: string, value: unknown) => writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
-const slug = (s: string) =>
-  s
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 40) || "recording";
-const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
 
 class HttpError extends Error {
   constructor(
@@ -128,33 +105,31 @@ class HttpError extends Error {
   }
 }
 
-export async function startWebServer(opts: WebServerOptions = {}): Promise<WebServer> {
+/** The Recording folder name in an address segment; a malformed percent-escape is the caller's mistake (400). */
+function idFrom(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    throw new HttpError(
+      400,
+      "This address is malformed: it has a broken percent-escape.",
+    );
+  }
+}
+
+export async function startWebServer(
+  opts: WebServerOptions = {},
+): Promise<WebServer> {
   const recordingsDir = resolve(opts.recordingsDir ?? "recordings");
   mkdirSync(recordingsDir, { recursive: true });
   const headless = opts.headless ?? false;
   const practice: FixtureSite = await startFixtureSite();
 
-  let job: Job | null = null;
-  let recording: RecordingSession | undefined;
-  let tutorial: TutorialHandle | undefined;
-  let replayAbort: AbortController | undefined;
-
-  const busy = () => !!job && (job.phase === "running" || job.phase === "checking" || job.phase === "replaying");
-  const update = (patch: Partial<Job>) => {
-    if (job) job = { ...job, ...patch };
-  };
-  const begin = (j: Omit<Job, "startedAt">) => {
-    if (busy()) throw new HttpError(409, "Something is already running. Finish or stop it first.");
-    job = { ...j, startedAt: new Date().toISOString() };
-  };
-  /** Runs a job in the background; a thrown error ends it as failed. */
-  const run = (work: () => Promise<void>) => {
-    work().catch((e: unknown) => update({ phase: "failed", message: (e as Error).message }));
-  };
-  const folder = (id: string) => {
-    const dir = join(recordingsDir, id);
-    if (!ID.test(id) || !existsSync(join(dir, "bundle.json"))) throw new HttpError(404, "No such recording.");
-    return dir;
+  const jobs = createJobRunner();
+  const folder = (id: string): RecordingFolder => {
+    const found = findRecording(recordingsDir, id);
+    if (!found) throw new HttpError(404, "No such recording.");
+    return found;
   };
 
   // ── Jobs ──────────────────────────────────────────────────────────────────
@@ -167,229 +142,304 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       if (!/^https?:$/.test(u.protocol)) throw new Error();
       host = u.hostname.replace(/^www\./, "");
     } catch {
-      throw new HttpError(400, "Enter a full web address, starting with http:// or https://.");
+      throw new HttpError(
+        400,
+        "Enter a full web address, starting with http:// or https://.",
+      );
     }
-    // Optional: market defaults to ZZ (ISO "user-assigned", never a real country), source to the site's host.
-    const country =
-      String(body.country ?? "")
-        .trim()
-        .toUpperCase() || DEFAULT_MARKET;
+    // Optional: the market is passed on as given (the Recording folder defaults an empty one), source to the site's host.
+    const country = String(body.country ?? "")
+      .trim()
+      .toUpperCase();
     const source = String(body.source ?? "").trim() || host.slice(0, 60);
     const schema = body.schema === "filings" ? "filings" : "custom";
-    if (!/^[A-Z]{2}$/.test(country)) throw new HttpError(400, "Market must be a two-letter country code, like GB, or left empty.");
-    if (source.length > 60) throw new HttpError(400, "Keep the source name under 60 characters.");
+    if (country && !/^[A-Z]{2}$/.test(country))
+      throw new HttpError(
+        400,
+        "Market must be a two-letter country code, like GB, or left empty.",
+      );
+    if (source.length > 60)
+      throw new HttpError(400, "Keep the source name under 60 characters.");
     const request = identityFrom(body);
 
-    const id = `${country.toLowerCase()}-${slug(source)}-${stamp()}`;
-    const dir = join(recordingsDir, id);
-    begin({
-      kind: "record",
-      id,
-      title: `Recording ${source} (${country})`,
-      phase: "running",
-      message: "Opening the browser…",
-    });
-    mkdirSync(dir, { recursive: true });
-    writeJson(join(dir, "meta.json"), { url, country, source, schema, createdAt: new Date().toISOString() });
-
-    run(async () => {
-      const start: Parameters<typeof startRecording>[0] = { url, outDir: dir, headless, schema };
-      if (opts.channel) start.channel = opts.channel;
-      if (request) start.request = request;
-      recording = await startRecording(start);
-      update({
-        message:
-          schema === "filings"
-            ? "A browser window opened. Click through to the list, then use the toolbar: mark two list items, each field and the next page, then press “Finish recording”."
-            : "A browser window opened. Click through to the page you want. For a list, “Mark list items” first; then “Mark field” on each value and give it a key. Press “Finish recording” when done.",
-      });
-      const { bundle } = await recording.finished.finally(() => (recording = undefined));
-      if (bundle.status !== "finished") {
-        update({ phase: "failed", message: "Stopped before “Finish recording”. What was recorded so far is kept: delete it below if you do not need it." });
-        return;
-      }
-      update({ phase: "checking", message: "Checking: the crawler is replaying your recording on its own…" });
-      const check = await checkRecording(bundle, {
-        ...(opts.channel ? { channel: opts.channel } : {}),
-        onProgress: ({ page, records }) => update({ message: `Checking: page ${page} · ${records} records found…` }),
-      });
-      const summary: CheckSummary = { ok: check.ok, records: check.records.length, pages: check.pages, capped: check.capped, warnings: check.warnings };
-      if (check.error) summary.error = check.error;
-      writeJson(join(dir, "check.json"), summary);
-      writeJson(join(dir, "records.json"), check.records);
-      const draft = compileDraft(bundle, { country, sourceName: source });
-      writeJson(join(dir, "flow.draft.json"), draft.flow);
-      update(
-        check.ok
-          ? { phase: "done", message: `Recorded. The check found ${check.records.length}${check.capped ? "+" : ""} records on ${check.pages} page(s) and they match what you marked.` }
-          : { phase: "failed", message: `Saved, but the check failed: ${check.error ?? "unknown reason"} Try recording again, or do the tutorial first.` },
-      );
-    });
+    jobs.start(
+      {
+        kind: "record",
+        title: country
+          ? `Recording ${source} (${country})`
+          : `Recording ${source}`,
+        phase: "running",
+        message: "Opening the browser…",
+      },
+      async ({ update, attach }) => {
+        // Before the first await, so the folder exists (and the job names it) by the time start returns.
+        const folder = createRecordingFolder(recordingsDir, {
+          url,
+          market: country,
+          source,
+          schema,
+        });
+        update({ id: folder.id });
+        const start: Parameters<typeof startRecording>[0] = {
+          url,
+          outDir: folder.dir,
+          headless,
+          schema,
+        };
+        if (opts.channel) start.channel = opts.channel;
+        if (request) start.request = request;
+        if (opts.openToolbarForTests) start.openToolbarForTests = true;
+        const recording = await startRecording(start);
+        update({
+          message:
+            schema === "filings"
+              ? "A browser window opened. Click through to the list, then use the toolbar: mark two list items, each field and the next page, then press “Finish recording”."
+              : "A browser window opened. Click through to the page you want. For a list, “Mark list items” first; then “Mark field” on each value and give it a key. Press “Finish recording” when done.",
+        });
+        const { recording: made } = await attach(recording, recording.finished);
+        if (made.status !== "finished") {
+          update({
+            phase: "failed",
+            message:
+              "Stopped before “Finish recording”. What was recorded so far is kept: delete it below if you do not need it.",
+          });
+          return;
+        }
+        update({
+          phase: "checking",
+          message:
+            "Unattended test: the crawler is replaying your Recording on its own, in a browser window…",
+        });
+        // Compiles the Workflow once, with this market and source, and keeps it with the result.
+        // A visible window, so sites that refuse hidden browsers can still be tested (tests run the server headless).
+        // Stop ends it and closes its window.
+        const stopTest = new AbortController();
+        const check = await attach(
+          { stop: () => stopTest.abort() },
+          runUnattendedTest(folder, {
+            headless,
+            signal: stopTest.signal,
+            ...(opts.channel ? { channel: opts.channel } : {}),
+            onProgress: ({ page, items }) =>
+              update({
+                message: `Unattended test: page ${page} · ${items} Items found…`,
+              }),
+          }),
+        );
+        update(
+          check.ok
+            ? {
+                phase: "done",
+                message: [
+                  "Recorded. The Unattended test replayed it on its own:",
+                  ...describeReplay(check),
+                ].join("\n"),
+              }
+            : {
+                phase: "failed",
+                message: [
+                  "Saved, but the Unattended test failed:",
+                  ...describeReplay(check),
+                  "Try recording again, or do the tutorial first.",
+                ].join("\n"),
+              },
+        );
+      },
+    );
   }
 
   function startTutorialJob() {
-    begin({ kind: "tutorial", title: "Recorder tutorial", phase: "running", message: "Opening the tutorial…" });
-    run(async () => {
-      const t: Parameters<typeof startTutorial>[0] = { siteUrl: practice.url, outDir: mkdtempSync(join(tmpdir(), "webcrawler-tutorial-")), headless };
-      if (opts.channel) t.channel = opts.channel;
-      tutorial = await startTutorial(t);
-      update({ message: "The tutorial is open in a browser window: follow the yellow panel. Close that window to stop." });
-      const summary = await tutorial.done.finally(() => (tutorial = undefined));
-      const all = summary.completed.length === summary.total;
-      update({ phase: all ? "done" : "failed", message: `Tutorial ${all ? "complete" : "stopped"}: ${summary.completed.length} of ${summary.total} lessons done.` });
-    });
+    jobs.start(
+      {
+        kind: "tutorial",
+        title: "Recorder tutorial",
+        phase: "running",
+        message: "Opening the tutorial…",
+      },
+      async ({ update, attach }) => {
+        const t: Parameters<typeof startTutorial>[0] = {
+          siteUrl: practice.url,
+          outDir: mkdtempSync(join(tmpdir(), "webcrawler-tutorial-")),
+          headless,
+        };
+        if (opts.channel) t.channel = opts.channel;
+        if (opts.openToolbarForTests) t.openToolbarForTests = true;
+        const tutorial = await startTutorial(t);
+        update({
+          message:
+            "The tutorial is open in a browser window: follow the yellow panel. Close that window to stop.",
+        });
+        // Stopping closes its window, which ends the tutorial as stopped.
+        const summary = await attach(
+          {
+            stop: () => tutorial.page.close(),
+            focus: () => tutorial.focus(),
+            page: tutorial.page,
+          },
+          tutorial.done,
+        );
+        const all = summary.completed.length === summary.total;
+        update({
+          phase: all ? "done" : "failed",
+          message: `Tutorial ${all ? "complete" : "stopped"}: ${summary.completed.length} of ${summary.total} lessons done.`,
+        });
+      },
+    );
   }
 
-  /** Replays a recording's flow: hidden and fast, or (watch) in a visible window, slowed down with highlights. */
+  /** Replays a Recording folder's Workflow: hidden and fast, or (watch) in a visible window, slowed down with highlights. */
   function startReplayJob(id: string, watch: boolean) {
-    const dir = folder(id);
-    const parsed = validateFlow(readJson(join(dir, "flow.draft.json")));
-    if (!parsed.ok) throw new HttpError(400, "This recording has no valid flow to replay.");
-    const flow = parsed.flow;
-    begin({
-      kind: "replay",
-      id,
-      title: `${watch ? "Watching" : "Replaying"} ${flow.title}`,
-      phase: "replaying",
-      message: watch ? "Opening a browser window: watch the crawler click through and read each entry…" : "Starting a hidden browser…",
-    });
-    const abort = (replayAbort = new AbortController());
-    run(async () => {
-      let pages = 1;
-      let found = 0;
-      let endedWhy = "";
-      const ro: Parameters<typeof replayFlow>[1] = {
-        // Watch: a visible window (unless the server itself runs headless, as in tests).
-        headless: !watch || headless,
-        watch,
-        signal: abort.signal,
-        maxRecords: opts.maxReplayRecords ?? 500,
-        onEvent: (e) => {
-          if (e.type === "end") endedWhy = e.reason;
-          if (e.type === "page") pages = Math.max(pages, e.page);
-          else if (e.type === "record") found += 1;
-          else return;
-          update({ message: `${watch ? "Watching" : "Replaying"}: page ${pages} · ${found} records…` });
-        },
-      };
-      if (opts.channel) ro.channel = opts.channel;
-      const result = await replayFlow(flow, ro).finally(() => (replayAbort = undefined));
-      const bundle = readBundle(dir);
-      const golden = compareWithGolden(flow, result.records, bundle.golden, bundle.annotations.list?.pageUrl ?? bundle.finalUrl);
-      writeJson(join(dir, "records.json"), result.records);
-      const ended = {
-        "last-page": `Reached the last page (${endedWhy || "no next page"}).`,
-        "max-pages": "Stopped at the page limit; there may be more.",
-        "max-records": `Stopped at the ${opts.maxReplayRecords ?? 500}-record limit; there may be more.`,
-        complete: "Done.",
-        stopped: "Stopped.",
-      }[result.ended];
-      const empty = result.records.length === 0;
-      // With no items there is nothing to compare, so the warning stands in for the golden comparison.
-      const goldenOk = empty || golden.ok;
-      const summary: ReplaySummary = { records: result.records.length, pages, ended, warnings: result.warnings, durationMs: result.durationMs, goldenOk, at: new Date().toISOString() };
-      writeJson(join(dir, "replay.json"), summary);
-      update({
-        phase: goldenOk ? "done" : "failed",
-        message: `Replay found ${result.records.length} records on ${pages} page(s) in ${(result.durationMs / 1000).toFixed(1)} s${goldenOk ? "." : ", but they do not match the marked values."} ${ended}${result.warnings.map((w) => ` ⚠ ${w}`).join("")}`,
-      });
-    });
+    const recordingFolder = folder(id);
+    let workflow: Workflow | undefined;
+    try {
+      workflow = recordingFolder.workflow();
+    } catch {
+      /* corrupt: reported in the list */
+    }
+    if (!workflow)
+      throw new HttpError(
+        400,
+        "This Recording has no valid Workflow to replay.",
+      );
+    const title = `${watch ? "Watching" : "Replaying"} ${workflow.title}`;
+    const message = watch
+      ? "Opening a browser window: watch the crawler click through and read each entry…"
+      : "Starting a hidden browser…";
+    jobs.start(
+      { kind: "replay", id, title, phase: "replaying", message },
+      async ({ update, attach }) => {
+        const abort = new AbortController();
+        const ro: ReplayRecordingOptions = {
+          // Watch: a visible window (unless the server itself runs headless, as in tests).
+          headless: !watch || headless,
+          watch,
+          signal: abort.signal,
+          maxItems: opts.maxReplayItems ?? 500,
+          onProgress: ({ page, items }) =>
+            update({
+              message: `${watch ? "Watching" : "Replaying"}: page ${page} · ${items} Items…`,
+            }),
+        };
+        if (opts.channel) ro.channel = opts.channel;
+        // Keeps the Items and the result in the Recording folder.
+        const summary = await attach(
+          { stop: () => abort.abort() },
+          replayRecording(recordingFolder, ro),
+        );
+        update({
+          phase: summary.ok ? "done" : "failed",
+          message: describeReplay(summary).join("\n"),
+        });
+      },
+    );
   }
 
   /** The identity typed in a form: a User-Agent and "Name: value" header lines. */
-  function identityFrom(body: Record<string, unknown>): RequestIdentity | undefined {
-    const parsed = parseRequestIdentity(String(body.userAgent ?? ""), String(body.headers ?? ""));
+  function identityFrom(
+    body: Record<string, unknown>,
+  ): RequestIdentity | undefined {
+    const parsed = parseRequestIdentity(
+      String(body.userAgent ?? ""),
+      String(body.headers ?? ""),
+    );
     if (!parsed.ok) throw new HttpError(400, parsed.error);
     return parsed.identity;
   }
 
-  /** Changes what an existing recording's runs send: its draft flow (what replays and schedules use) and bundle. */
+  /** Changes what an existing Recording's Replays send: its Request identity, in its Workflow and its Recording. */
   function setIdentity(id: string, body: Record<string, unknown>) {
-    const dir = folder(id);
-    if (busy() && job?.id === id) throw new HttpError(409, "This recording is in use. Stop it or wait for it to finish first.");
+    const recordingFolder = folder(id);
+    if (jobs.inUse(id))
+      throw new HttpError(
+        409,
+        "This recording is in use. Stop it or wait for it to finish first.",
+      );
     const request = identityFrom(body);
-    const bundle = readJson<Record<string, unknown>>(join(dir, "bundle.json"))!;
-    if (request) bundle.request = request;
-    else delete bundle.request;
-    writeJson(join(dir, "bundle.json"), bundle);
-    const flow = readJson<Record<string, unknown>>(join(dir, "flow.draft.json"));
-    if (flow) {
-      if (request) flow.request = request;
-      else delete flow.request;
-      if (!validateFlow(flow).ok) throw new HttpError(400, "These headers would make the flow invalid.");
-      writeJson(join(dir, "flow.draft.json"), flow);
+    try {
+      recordingFolder.setRequestIdentity(request);
+    } catch (e) {
+      if (e instanceof RecordingFolderError)
+        throw new HttpError(
+          400,
+          "These headers would make the Workflow invalid.",
+        );
+      throw e;
     }
     return list().find((r) => r.id === id);
   }
 
   /** Deletes a recording folder from disk (not while a job is using it). */
   function deleteRecording(id: string) {
-    const dir = folder(id);
-    if (busy() && job?.id === id) throw new HttpError(409, "This recording is in use. Stop it or wait for it to finish first.");
+    const { dir } = folder(id);
+    if (jobs.inUse(id))
+      throw new HttpError(
+        409,
+        "This recording is in use. Stop it or wait for it to finish first.",
+      );
     rmSync(dir, { recursive: true, force: true });
-    if (job?.id === id) job = null;
-  }
-
-  async function focusJob() {
-    if (recording) await recording.focus();
-    else if (tutorial) await tutorial.focus();
-    else throw new HttpError(409, "No recording window is open.");
-  }
-
-  async function stopJob() {
-    if (recording) await recording.stop();
-    else if (tutorial) await tutorial.page.close();
-    else if (replayAbort) replayAbort.abort();
-    else throw new HttpError(409, "Nothing to stop.");
+    jobs.forget(id);
   }
 
   // ── Recordings on disk ────────────────────────────────────────────────────
 
   function list(): RecordingSummary[] {
     const out: RecordingSummary[] = [];
-    for (const id of readdirSync(recordingsDir)) {
-      const dir = join(recordingsDir, id);
-      if (!ID.test(id) || !existsSync(join(dir, "bundle.json"))) continue;
-      let bundle;
-      try {
-        bundle = readBundle(dir);
-      } catch {
+    for (const entry of listRecordings(recordingsDir)) {
+      const { id, recording: saved, metadata: meta, workflow } = entry;
+      if (!saved) {
+        // Without a readable Recording there is nothing to replay: show the folder, with what is wrong with it.
+        out.push({
+          id,
+          broken: true,
+          hasWorkflow: false,
+          hasFlow: false,
+          problems: entry.problems,
+        });
         continue;
       }
-      const meta = readJson<{ url?: string; country?: string; source?: string; createdAt?: string }>(join(dir, "meta.json")) ?? {};
       const s: RecordingSummary = {
         id,
-        url: meta.url ?? bundle.startUrl,
-        createdAt: meta.createdAt ?? bundle.createdAt,
-        schema: bundle.annotations.schema,
-        status: bundle.status,
-        fields: bundle.annotations.fields.map((f) => f.field),
-        nextPage: !!bundle.annotations.nextPage,
-        hasFlow: existsSync(join(dir, "flow.draft.json")),
+        url: meta?.url ?? saved.startUrl,
+        createdAt: meta?.createdAt ?? saved.createdAt,
+        schema: saved.annotations.schema,
+        status: saved.status,
+        fields: saved.annotations.fields.map((f) => f.field),
+        nextPage: !!saved.annotations.nextPage,
+        hasWorkflow: !!workflow,
+        hasFlow: !!workflow,
       };
-      if (meta.country) s.country = meta.country;
-      if (meta.source) s.source = meta.source;
-      if (bundle.annotations.list) s.listCount = bundle.annotations.list.count;
-      const request = readJson<{ request?: RequestIdentity }>(join(dir, "flow.draft.json"))?.request ?? bundle.request;
-      if (request) s.request = request;
-      const check = readJson<CheckSummary>(join(dir, "check.json"));
-      if (check) s.check = check;
-      const replay = readJson<ReplaySummary>(join(dir, "replay.json"));
-      if (replay) s.replay = replay;
+      if (meta) s.country = meta.country;
+      if (meta) s.source = meta.source;
+      if (saved.annotations.list) s.listCount = saved.annotations.list.count;
+      if (entry.request) s.request = entry.request;
+      if (entry.unattendedTest) s.check = entry.unattendedTest;
+      if (entry.replay) s.replay = entry.replay;
+      if (entry.problems.length) s.problems = entry.problems;
       out.push(s);
     }
-    return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return out;
   }
 
   // ── HTTP ──────────────────────────────────────────────────────────────────
 
-  const send = (res: ServerResponse, status: number, body: unknown, type = "application/json; charset=utf-8") => {
-    res.writeHead(status, { "content-type": type, "cache-control": "no-store" });
+  const send = (
+    res: ServerResponse,
+    status: number,
+    body: unknown,
+    type = "application/json; charset=utf-8",
+  ) => {
+    res.writeHead(status, {
+      "content-type": type,
+      "cache-control": "no-store",
+    });
     res.end(typeof body === "string" ? body : JSON.stringify(body));
   };
 
-  async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-    if (!(req.headers["content-type"] ?? "").startsWith("application/json")) throw new HttpError(415, "Send JSON.");
+  async function readBody(
+    req: IncomingMessage,
+  ): Promise<Record<string, unknown>> {
+    if (!(req.headers["content-type"] ?? "").startsWith("application/json"))
+      throw new HttpError(415, "Send JSON.");
     let raw = "";
     for await (const chunk of req) {
       raw += chunk;
@@ -407,33 +457,58 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     const path = new URL(req.url ?? "/", "http://local").pathname;
     const method = req.method ?? "GET";
     if (method === "GET" && (path === "/" || path === "/index.html")) {
-      return send(res, 200, readFileSync(new URL("index.html", PUBLIC), "utf8"), "text/html; charset=utf-8");
+      return send(
+        res,
+        200,
+        readFileSync(new URL("index.html", PUBLIC), "utf8"),
+        "text/html; charset=utf-8",
+      );
     }
-    if (method === "GET" && path === "/api/state") return send(res, 200, { job, recordings: list(), practiceUrl: new URL("/markets", practice.url).toString() });
-    const records = /^\/api\/recordings\/([^/]+)\/records$/.exec(path);
-    if (method === "GET" && records) {
-      const dir = folder(decodeURIComponent(records[1]!));
-      return send(res, 200, readJson<RecordValues[]>(join(dir, "records.json")) ?? []);
+    if (method === "GET" && path === "/api/state")
+      return send(res, 200, {
+        job: jobs.state(),
+        recordings: list(),
+        practiceUrl: new URL("/markets", practice.url).toString(),
+      });
+    const items = /^\/api\/recordings\/([^/]+)\/(?:items|records)$/.exec(path);
+    if (method === "GET" && items) {
+      return send(res, 200, folder(idFrom(items[1]!)).items());
     }
     if (method === "POST") {
       const body = await readBody(req);
-      if (path === "/api/record") return send(res, 202, (startRecordJob(body), job));
-      if (path === "/api/tutorial") return send(res, 202, (startTutorialJob(), job));
-      if (path === "/api/stop") return send(res, 202, (await stopJob(), job));
-      if (path === "/api/focus") return send(res, 200, (await focusJob(), job));
+      if (path === "/api/record")
+        return send(res, 202, (startRecordJob(body), jobs.state()));
+      if (path === "/api/tutorial")
+        return send(res, 202, (startTutorialJob(), jobs.state()));
+      if (path === "/api/stop") return send(res, 202, await jobs.stop());
+      if (path === "/api/focus")
+        return send(res, 200, (await jobs.focus(), jobs.state()));
       const replay = /^\/api\/recordings\/([^/]+)\/replay$/.exec(path);
-      if (replay) return send(res, 202, (startReplayJob(decodeURIComponent(replay[1]!), body.watch === true), job));
+      if (replay)
+        return send(
+          res,
+          202,
+          (startReplayJob(idFrom(replay[1]!), body.watch === true),
+          jobs.state()),
+        );
       const identity = /^\/api\/recordings\/([^/]+)\/request$/.exec(path);
-      if (identity) return send(res, 200, setIdentity(decodeURIComponent(identity[1]!), body));
+      if (identity)
+        return send(res, 200, setIdentity(idFrom(identity[1]!), body));
       const del = /^\/api\/recordings\/([^/]+)\/delete$/.exec(path);
-      if (del) return send(res, 200, (deleteRecording(decodeURIComponent(del[1]!)), { deleted: true }));
+      if (del)
+        return send(
+          res,
+          200,
+          (deleteRecording(idFrom(del[1]!)), { deleted: true }),
+        );
     }
     throw new HttpError(404, "Not found.");
   }
 
   const server = createServer((req, res) => {
     handle(req, res).catch((e: unknown) => {
-      const status = e instanceof HttpError ? e.status : 500;
+      const status =
+        e instanceof HttpError ? e.status : e instanceof JobRefused ? 409 : 500;
       send(res, status, { error: (e as Error).message });
     });
   });
@@ -446,11 +521,10 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   return {
     url: `http://127.0.0.1:${port}/`,
     practiceUrl: new URL("/markets", practice.url).toString(),
-    job: () => job,
-    activePage: () => recording?.page ?? tutorial?.page,
+    job: () => jobs.state(),
+    activePage: () => jobs.page(),
     async close() {
-      await recording?.stop().catch(() => undefined);
-      await tutorial?.page.close().catch(() => undefined);
+      await jobs.close();
       await new Promise((r) => server.close(r));
       await practice.close();
     },

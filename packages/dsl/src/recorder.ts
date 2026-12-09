@@ -1,9 +1,9 @@
 /**
- * Converter between canonical flows and Chrome DevTools Recorder JSON (ADR 0001).
+ * Converter between canonical Workflows and Chrome DevTools Recorder JSON (ADR 0001).
  *
  * Export (one strategy at a time, default: the first `ui` strategy):
- *   - a leading `customStep "webcrawler.flow"` carries flow metadata and the other strategies, so export → import
- *     is lossless for the whole flow;
+ *   - a leading `customStep "webcrawler.flow"` carries Workflow metadata and the other strategies, so export → import
+ *     is lossless for the whole Workflow;
  *   - each standard step is preceded by `customStep "webcrawler.step"` holding its id, mode, fingerprint and
  *     unclamped timeout. The meta step travels *next to* its step, so reordering steps in DevTools keeps them paired
  *     (the spike's index-keyed list did not);
@@ -12,12 +12,12 @@
  * Import accepts both those exports and plain DevTools recordings (ids are generated for the latter).
  */
 import { parse, StepType, type Schema } from "@puppeteer/replay";
-import { FLOW_FORMAT, RECORDER_MAX_TIMEOUT_MS } from "./constants.js";
-import type { Flow, FlowStep, Strategy } from "./schema.js";
-import { parseFlow, type ValidationResult } from "./validate.js";
+import { WORKFLOW_FORMAT, RECORDER_MAX_TIMEOUT_MS } from "./constants.js";
+import type { Workflow, WorkflowStep, Strategy } from "./schema.js";
+import { parseWorkflow, type ValidationResult } from "./validate.js";
 
 const PREFIX = "webcrawler.";
-const FLOW_META = `${PREFIX}flow`;
+const WORKFLOW_META = `${PREFIX}flow`;
 const STEP_META = `${PREFIX}step`;
 const EXTENSION_TYPES = new Set(["forEach", "paginate", "extract", "download", "httpRequest"]);
 
@@ -25,13 +25,13 @@ export class RecorderFormatError extends Error {
   override name = "RecorderFormatError";
 }
 
-interface FlowMeta {
+interface WorkflowMeta {
   flowFormat: string;
   flowId: string;
   version: number;
-  source: Flow["source"];
-  target: Flow["target"];
-  constants?: Flow["constants"];
+  source: Workflow["source"];
+  target: Workflow["target"];
+  constants?: Workflow["constants"];
   timeout?: number;
   strategy: { id: string; kind: Strategy["kind"]; index: number };
   otherStrategies: Strategy[];
@@ -48,33 +48,33 @@ const clamp = (t: number | undefined) => (t === undefined ? undefined : Math.min
 const dropUndefined = <T extends object>(o: T): T =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
 
-export function exportToRecorder(flow: Flow, strategyId?: string): Schema.UserFlow {
+export function exportToRecorder(workflow: Workflow, strategyId?: string): Schema.UserFlow {
   const index =
     strategyId !== undefined
-      ? flow.strategies.findIndex((s) => s.id === strategyId)
-      : Math.max(0, flow.strategies.findIndex((s) => s.kind === "ui"));
-  const strategy = flow.strategies[index];
+      ? workflow.strategies.findIndex((s) => s.id === strategyId)
+      : Math.max(0, workflow.strategies.findIndex((s) => s.kind === "ui"));
+  const strategy = workflow.strategies[index];
   if (!strategy) throw new RecorderFormatError(`strategy "${strategyId}" not found`);
 
-  const meta: FlowMeta = dropUndefined({
-    flowFormat: flow.flowFormat,
-    flowId: flow.flowId,
-    version: flow.version,
-    source: flow.source,
-    target: flow.target,
-    constants: flow.constants,
-    timeout: flow.timeout,
+  const meta: WorkflowMeta = dropUndefined({
+    flowFormat: workflow.flowFormat,
+    flowId: workflow.flowId,
+    version: workflow.version,
+    source: workflow.source,
+    target: workflow.target,
+    constants: workflow.constants,
+    timeout: workflow.timeout,
     strategy: { id: strategy.id, kind: strategy.kind, index },
-    otherStrategies: flow.strategies.filter((_, i) => i !== index),
+    otherStrategies: workflow.strategies.filter((_, i) => i !== index),
   });
 
-  const steps: Schema.Step[] = [{ type: StepType.CustomStep, name: FLOW_META, parameters: meta }];
+  const steps: Schema.Step[] = [{ type: StepType.CustomStep, name: WORKFLOW_META, parameters: meta }];
   for (const step of strategy.steps) {
     if (EXTENSION_TYPES.has(step.type)) {
       steps.push({ type: StepType.CustomStep, name: `${PREFIX}${step.type}`, parameters: step });
       continue;
     }
-    const { id, mode, fingerprint, timeout, ...rest } = step as FlowStep & { fingerprint?: unknown };
+    const { id, mode, fingerprint, timeout, ...rest } = step as WorkflowStep & { fingerprint?: unknown };
     const stepMeta: StepMeta = dropUndefined({
       id,
       mode,
@@ -86,9 +86,9 @@ export function exportToRecorder(flow: Flow, strategyId?: string): Schema.UserFl
   }
 
   return dropUndefined({
-    title: flow.title,
-    timeout: clamp(flow.timeout),
-    selectorAttribute: flow.selectorAttribute,
+    title: workflow.title,
+    timeout: clamp(workflow.timeout),
+    selectorAttribute: workflow.selectorAttribute,
     steps,
   });
 }
@@ -96,12 +96,12 @@ export function exportToRecorder(flow: Flow, strategyId?: string): Schema.UserFl
 export interface ImportDefaults {
   /** Required for plain DevTools recordings (no webcrawler.flow metadata); ignored otherwise. */
   flowId: string;
-  source: Flow["source"];
-  target: Flow["target"];
+  source: Workflow["source"];
+  target: Workflow["target"];
 }
 
 /**
- * Converts Recorder JSON to a flow and parses it structurally. Run `checkFlow` / `validateFlow` afterwards for the
+ * Converts Recorder JSON to a Workflow and parses it structurally. Run `checkWorkflow` / `validateWorkflow` afterwards for the
  * semantic rules: a plain recording has no extract steps yet, so it is expected to fail those until annotated.
  */
 export function importFromRecorder(json: unknown, defaults?: ImportDefaults): ValidationResult {
@@ -113,10 +113,10 @@ export function importFromRecorder(json: unknown, defaults?: ImportDefaults): Va
   }
 
   let rawSteps = recording.steps;
-  let meta: FlowMeta | undefined;
+  let meta: WorkflowMeta | undefined;
   const first = rawSteps[0];
-  if (first?.type === StepType.CustomStep && first.name === FLOW_META) {
-    meta = first.parameters as FlowMeta;
+  if (first?.type === StepType.CustomStep && first.name === WORKFLOW_META) {
+    meta = first.parameters as WorkflowMeta;
     rawSteps = rawSteps.slice(1);
   }
 
@@ -145,7 +145,7 @@ export function importFromRecorder(json: unknown, defaults?: ImportDefaults): Va
     return id;
   };
 
-  const steps: FlowStep[] = [];
+  const steps: WorkflowStep[] = [];
   let pending: StepMeta | undefined;
   rawSteps.forEach((raw, i) => {
     if (raw.type === StepType.CustomStep) {
@@ -157,15 +157,15 @@ export function importFromRecorder(json: unknown, defaults?: ImportDefaults): Va
       if (pending) throw new RecorderFormatError(`step ${i}: "${STEP_META}" must be followed by a standard step`);
       const type = raw.name.startsWith(PREFIX) ? raw.name.slice(PREFIX.length) : undefined;
       if (!type || !EXTENSION_TYPES.has(type)) throw new RecorderFormatError(`step ${i}: unsupported customStep "${raw.name}"`);
-      steps.push(raw.parameters as FlowStep);
+      steps.push(raw.parameters as WorkflowStep);
       return;
     }
     const clean = JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
     if (pending) {
-      steps.push({ ...clean, ...pending } as unknown as FlowStep);
+      steps.push({ ...clean, ...pending } as unknown as WorkflowStep);
       pending = undefined;
     } else {
-      steps.push({ ...clean, id: newId(raw.type) } as unknown as FlowStep);
+      steps.push({ ...clean, id: newId(raw.type) } as unknown as WorkflowStep);
     }
   });
   if (pending) throw new RecorderFormatError(`"${STEP_META}" at the end of the recording has no step to attach to`);
@@ -173,7 +173,7 @@ export function importFromRecorder(json: unknown, defaults?: ImportDefaults): Va
   if (meta) {
     const strategies = [...meta.otherStrategies];
     strategies.splice(meta.strategy.index, 0, { id: meta.strategy.id, kind: meta.strategy.kind, steps });
-    return parseFlow(
+    return parseWorkflow(
       dropUndefined({
         flowFormat: meta.flowFormat,
         flowId: meta.flowId,
@@ -190,9 +190,9 @@ export function importFromRecorder(json: unknown, defaults?: ImportDefaults): Va
   }
 
   if (!defaults) throw new RecorderFormatError("plain Recorder JSON needs ImportDefaults (flowId, source, target)");
-  return parseFlow(
+  return parseWorkflow(
     dropUndefined({
-      flowFormat: FLOW_FORMAT,
+      flowFormat: WORKFLOW_FORMAT,
       flowId: defaults.flowId,
       version: 1,
       title: recording.title,

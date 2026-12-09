@@ -35,6 +35,16 @@ npm ci
 npm run check        # lint, typecheck, tests, license and image checks
 ```
 
+### Settings
+
+All settings are optional environment variables. An invalid value stops the command with a message naming it.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `WEBCRAWLER_BROWSER_CHANNEL` | unset | Browser to use: `chromium` (Playwright's bundled one), `chrome` or `msedge`. Unset: bundled Chromium, then Chrome, then Edge. |
+| `WEBCRAWLER_SNAPSHOT_MAX_MB` | `2` | Largest page snapshot kept for one action. A larger one is skipped; the action is still recorded, with a note. |
+| `WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB` | `50` | Total size of the page snapshots kept for one Recording. Past it, further snapshots are skipped and noted the same way. |
+
 ## Record → compile → replay
 
 New to recording? Run the guided tutorial first. It opens a browser on a practice site running on this computer and
@@ -57,16 +67,24 @@ npm run wc -- compile recordings/fixture --country GB --source-name "Fixture Exc
 
 # 4. Replay the flow and check it against the values you marked
 npm run wc -- replay recordings/fixture/flow.draft.json --golden recordings/fixture --out recordings/fixture/records.json
+
+# or replay the Recording folder itself (its Workflow, compiled if it has none yet)
+npm run wc -- replay recordings/fixture
 ```
 
-`record` ends with a quick check: it compiles a draft and replays about two pages headless, then says whether the
-values you marked come out again (`--skip-check` turns this off). Add `--headed` to `replay` to watch it run. Each recording folder holds `bundle.json`, per-step DOM snapshots and
+`record` ends with the Unattended test: it compiles the Workflow and replays about two pages in a visible browser window (add `--headless`
+to hide it), then says whether the values you marked come out again (`--skip-check` turns this off). The window is
+visible so that sites which refuse hidden browsers can still be tested; a passing test does not promise that a hidden
+Replay (Replay all, scheduled Replays) works, and the crawler says so after every test. `replay` says how many Items it found, why it
+ended (last page, a limit reached, done, stopped) and any warnings, such as "No items extracted". Add `--headed` to
+`replay` to watch it run. Each recording folder holds `bundle.json`, per-step DOM snapshots and
 screenshots, `network.har` and a Playwright `trace.zip` (`npx playwright show-trace recordings/fixture/trace.zip`).
 
 ### Sites that refuse hidden browsers
 
-Some sites answer `403` to a hidden (headless) browser. Use **Watch replay** (or `--headed`) for those. Replays send
-the browser's own User-Agent by default.
+Some sites answer `403` to a hidden (headless) browser. The Unattended test runs in a visible window, so it can pass
+where a hidden Replay is refused: try **Replay all** once after recording, and use **Watch replay** (or `--headed`)
+if it fails. Replays send the browser's own User-Agent by default.
 
 For a few sites, setting a browser-like User-Agent on that one Workflow can get a hidden Replay through. Do it under
 *Headers* in the web app or with `record --user-agent "..."`, for example
@@ -80,9 +98,12 @@ For a few sites, setting a browser-like User-Agent on that one Workflow can get 
 | Package | Role |
 |---|---|
 | `packages/dsl` | Flow schema, validation, JSON Patch helpers, Chrome DevTools Recorder converter |
-| `packages/recorder` | Recording session, injected recorder + annotation toolbar, recording bundle |
+| `packages/settings` | The `WEBCRAWLER_*` environment settings, read in one place |
+| `packages/recordings` | The Recording format and the Recording folder: create, open and list folders, checked reads and writes |
+| `packages/recorder` | Recording session, injected recorder + annotation toolbar |
 | `packages/compiler` | Recording → draft flow (rule-based; LLM steps in Phase 7) |
 | `packages/executor` | Replay (grows into the full executor in Phase 4), golden-value check |
-| `packages/cli` | `record`, `compile`, `replay`, `tutorial` (guided lessons + answer keys in `src/tutorial`) |
+| `packages/cli` | `record`, `compile`, `replay`, `tutorial` |
+| `packages/tutorial` | The guided recorder tutorial: lessons, answer keys and coach, used by the CLI and the web app |
 | `packages/web` | Local demo web server (`npm start`): home page to start a recording or the tutorial, recordings list, replay |
 | `fixtures/site` | Local test site copying the filings pattern (tile → paginated list → PDFs, plus a JSON API), a registry-style table and a one-page notices list |

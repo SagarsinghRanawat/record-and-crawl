@@ -2,8 +2,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser } from "playwright";
-import { validateFlow, type Flow } from "@webcrawler/dsl";
-import { launchBrowser, NO_ITEMS_WARNING, replayFlow, type ReplayEvent } from "../src/index.js";
+import { validateWorkflow, type Workflow } from "@webcrawler/dsl";
+import { launchBrowser, NO_ITEMS_WARNING, replayWorkflow, type ReplayEvent } from "../src/index.js";
 
 let server: Server;
 let url: string;
@@ -33,8 +33,8 @@ afterAll(async () => {
   await new Promise((r) => server.close(r));
 });
 
-function listFlow(mode: string, maxPages = 10, item = "li.row"): Flow {
-  const r = validateFlow({
+function listWorkflow(mode: string, maxPages = 10, item = "li.row"): Workflow {
+  const r = validateWorkflow({
     flowFormat: "webcrawler.flow/v1",
     flowId: "pages",
     version: 1,
@@ -61,40 +61,40 @@ function listFlow(mode: string, maxPages = 10, item = "li.row"): Flow {
     ],
   });
   if (!r.ok) throw new Error(JSON.stringify(r.issues));
-  return r.flow;
+  return r.workflow;
 }
 
 describe("how a replay knows the list has ended", () => {
   it("a next link that does nothing on the last page ends the list (no timeout error)", async () => {
     const events: ReplayEvent[] = [];
-    const r = await replayFlow(listFlow("inert"), { browser, onEvent: (e) => events.push(e) });
-    expect(r.records).toHaveLength(6);
+    const r = await replayWorkflow(listWorkflow("inert"), { browser, onEvent: (e) => events.push(e) });
+    expect(r.items).toHaveLength(6);
     expect(r.ended).toBe("last-page");
     expect(events.find((e) => e.type === "end")).toMatchObject({ page: 3, reason: expect.stringMatching(/changed nothing/) });
   });
 
   it("a next link disabled by a class ends the list without clicking", async () => {
     const events: ReplayEvent[] = [];
-    const r = await replayFlow(listFlow("class"), { browser, onEvent: (e) => events.push(e) });
-    expect(r.records).toHaveLength(6);
+    const r = await replayWorkflow(listWorkflow("class"), { browser, onEvent: (e) => events.push(e) });
+    expect(r.items).toHaveLength(6);
     expect(events.find((e) => e.type === "end")).toMatchObject({ reason: "the next-page control is disabled" });
   });
 
   it("says when it stopped at a limit instead", async () => {
-    expect((await replayFlow(listFlow("inert", 2), { browser })).ended).toBe("max-pages");
-    expect((await replayFlow(listFlow("inert"), { browser, maxRecords: 3 })).ended).toBe("max-records");
+    expect((await replayWorkflow(listWorkflow("inert", 2), { browser })).ended).toBe("max-pages");
+    expect((await replayWorkflow(listWorkflow("inert"), { browser, maxItems: 3 })).ended).toBe("max-items");
   });
 });
 
 describe("a replay that finds no items", () => {
   it("still finishes, with a warning for the person to judge", async () => {
-    const r = await replayFlow(listFlow("inert", 10, "li.gone"), { browser });
-    expect(r.records).toHaveLength(0);
+    const r = await replayWorkflow(listWorkflow("inert", 10, "li.gone"), { browser });
+    expect(r.items).toHaveLength(0);
     expect(r.ended).not.toBe("stopped");
     expect(r.warnings).toEqual([NO_ITEMS_WARNING]);
   });
 
   it("has no warning when items are found", async () => {
-    expect((await replayFlow(listFlow("inert"), { browser })).warnings).toEqual([]);
+    expect((await replayWorkflow(listWorkflow("inert"), { browser })).warnings).toEqual([]);
   });
 });
