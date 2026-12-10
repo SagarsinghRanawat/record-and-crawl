@@ -57,11 +57,29 @@ function markets(tileDelayMs: number): string {
     "Markets",
     `<header><h1>Markets</h1><nav><a href="/markets">Home</a>
        <span class="menu"><button type="button" aria-haspopup="true">Publications ▾</button>
-         <ul class="submenu"><li><a href="/notices" data-testid="notices-link">Notices</a></li></ul></span></nav></header>
+         <ul class="submenu"><li><a href="/notices" data-testid="notices-link">Notices</a></li></ul></span>
+       <span class="data-menu"><button type="button" data-testid="data-menu">Data ▾</button></span></nav></header>
      <main><h2>Browse</h2><div class="tiles" id="tiles">
        <a class="tile" href="#" data-testid="indices-tile">Indices</a>
      </div></main>`,
-    `setTimeout(function () {
+    // The "Data" menu is built by script while the pointer is on it and removed when it leaves the nav, like sgx.com's
+    // header menu: its links do not exist until the hover, and the button does not say it opens a popup.
+    `(function () {
+       var nav = document.querySelector("header nav");
+       var button = document.querySelector("[data-testid=data-menu]");
+       button.addEventListener("mouseenter", function () {
+         if (document.getElementById("data-panel")) return;
+         var panel = document.createElement("div");
+         panel.id = "data-panel";
+         panel.innerHTML = '<ul><li><a href="/two-row-filings" data-testid="data-link">Two-row filings</a></li></ul>';
+         nav.appendChild(panel);
+       });
+       nav.addEventListener("mouseleave", function () {
+         var panel = document.getElementById("data-panel");
+         if (panel) panel.remove();
+       });
+     })();
+     setTimeout(function () {
        var tiles = document.getElementById("tiles");
        var a = document.createElement("a");
        a.className = "tile"; a.href = "/filings"; a.setAttribute("data-testid", "filings-tile");

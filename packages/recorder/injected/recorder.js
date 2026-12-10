@@ -374,9 +374,14 @@
       if (j < 0) break; // visible all along: no hover needed
       const hidden = all[j].visible;
       // Present but hidden then: a CSS or script menu. Not on the page yet: it may have been added by a timer or a
-      // late load, so only a control that says it opens a popup (aria-haspopup / aria-expanded) counts as the opener.
+      // late load, so only a control that says it opens a popup (aria-haspopup / aria-expanded) counts as the opener,
+      // or one in the same menu as the target (a header menu that builds its links on hover, as sgx.com's does).
       const existed = all[j].seen.has(target);
-      const popupish = (c) => !!c.closest("[aria-haspopup], [aria-expanded]");
+      const sameMenu = (c) => {
+        const menu = c.closest("nav, header, [role=navigation], [role=menu], [role=menubar]");
+        return !!menu && menu.contains(target);
+      };
+      const popupish = (c) => !!c.closest("[aria-haspopup], [aria-expanded]") || sameMenu(c);
       // The pointer's path after that rest: the last element entered that was already visible then opened the menu.
       const crossed = all.slice(j + 1).flatMap((r) => r.path);
       const reveal = crossed.indexOf(target) >= 0 ? crossed.slice(0, crossed.indexOf(target)) : crossed;

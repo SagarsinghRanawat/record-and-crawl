@@ -72,6 +72,58 @@ it("records the hover that opened a menu, just before the click in it", async ()
   }
 });
 
+// The practice site's "Data" menu builds its links only while the pointer is on it, and its button does not say it
+// opens a popup (sgx.com's header menu works this way).
+it("records the hover that built a menu's links, when the hovered control and the link are in the same menu", async () => {
+  const session = await startRecording({ url: `${site.url}/markets`, outDir: join(dir, "built"), headless: true });
+  const { page } = session;
+  await page.getByTestId("filings-tile").waitFor();
+  await restAt(page, 600, 400);
+  await restAt(page, ...(await centre(page, "[data-testid=data-menu]")));
+  await restAt(page, ...(await centre(page, "[data-testid=data-link]")));
+  await page.getByTestId("data-link").click();
+  await page.waitForURL(/\/two-row-filings/);
+  const { recording } = await session.stop();
+
+  expect(recording.actions.map((a) => a.step.type)).toEqual(["navigate", "hover", "click"]);
+  expect(recording.actions[1]!.step).toMatchObject({ fingerprint: { tag: "button", text: "Data ▾" } });
+
+  const steps = (compileDraft(recording, { country: "ZZ", sourceName: "t" }).workflow.strategies as { steps: { type: string }[] }[])[0]!.steps;
+  const parsed = validateWorkflow({
+    flowFormat: "webcrawler.flow/v1",
+    flowId: "built-menu",
+    version: 1,
+    title: "Built menu",
+    source: { country: "ZZ", name: "Practice", url: `${site.url}/markets` },
+    target: { schema: "custom", fields: [{ name: "heading", type: "string" }] },
+    timeout: 5000,
+    strategies: [{ id: "ui", kind: "ui", steps: [...steps, { id: "read", type: "extract", fields: [{ field: "heading", selectors: [["h1"]] }] }] }],
+  });
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+  const { items } = await replayWorkflow(parsed.workflow);
+  expect(items).toHaveLength(1);
+});
+
+it("does not credit a menu hover for a link that appeared later outside that menu", async () => {
+  const slow = await startFixtureSite({ tileDelayMs: 1500 });
+  try {
+    const session = await startRecording({ url: `${slow.url}/markets`, outDir: join(dir, "late"), headless: true });
+    const { page } = session;
+    await page.getByTestId("indices-tile").waitFor();
+    await restAt(page, 600, 400); // the last rest before the "Company filings" tile appears
+    await page.getByTestId("filings-tile").waitFor();
+    // The pointer then crosses a nav link, which was visible at that rest, on its way to the new tile.
+    await restAt(page, ...(await centre(page, "nav a[href='/markets']")));
+    await restAt(page, ...(await centre(page, "[data-testid=filings-tile]")));
+    await page.getByTestId("filings-tile").click();
+    await page.waitForURL(/\/filings/);
+    const { recording } = await session.stop();
+    expect(recording.actions.map((a) => a.step.type)).toEqual(["navigate", "click"]);
+  } finally {
+    await slow.close();
+  }
+});
+
 it("does not record hovers for a click on something that was visible all along", async () => {
   const session = await startRecording({ url: `${site.url}/markets`, outDir: join(dir, "plain"), headless: true });
   const { page } = session;
