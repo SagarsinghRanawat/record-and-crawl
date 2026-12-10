@@ -14,7 +14,7 @@ import {
   REQUIRED_TARGET_FIELDS,
   RESERVED_FIELD_NAMES,
 } from "./constants.js";
-import { Workflow, RequestIdentity, type WorkflowStep } from "./schema.js";
+import { Workflow, RequestIdentity, type Strategy, type WorkflowStep } from "./schema.js";
 
 export interface Issue {
   /** JSON Pointer into the Workflow document, e.g. `/strategies/0/steps/3/selectors`. */
@@ -72,148 +72,223 @@ function requestIdentityRules(identity: RequestIdentity): Issue[] {
 const TEMPLATE =/\{\{\s*([a-zA-Z_][\w]*)(?:\.[\w.]+)?\s*\}\}/g;
 const BUILTIN_VARS = new Set(["page", "offset", "cursor", "record"]);
 
+type Report = (path: string, message: string) => void;
+type TargetField = Workflow["target"]["fields"][number];
+type FieldMap = Map<string, TargetField>;
+
+interface StrategyCheck {
+  strategy: Strategy;
+  declared: FieldMap;
+  produced: Set<string>;
+  stepIds: Map<string, string>;
+  report: Report;
+}
+
+interface StepScope {
+  path: string;
+  scopes: readonly string[];
+  mode: "browser" | "http" | undefined;
+}
+
+interface StrategiesCheck {
+  workflow: Workflow;
+  declared: FieldMap;
+  constants: Set<string>;
+  report: Report;
+}
+
+function isIn(list: readonly string[], value: string): boolean {
+  return list.includes(value);
+}
+
+function isValidRegExp(pattern: string): boolean {
+  // An invalid pattern is reported as a validation issue, not thrown.
+  try {
+    new RegExp(pattern);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Semantic checks on an already-parsed Workflow. */
 export function checkWorkflow(workflow: Workflow): Issue[] {
   const issues: Issue[] = [];
-  const add = (path: string, message: string) => issues.push({ path, message, kind: "semantic" });
-
-  const declared = new Map(workflow.target.fields.map((f) => [f.name, f]));
+  const report: Report = (path, message) => issues.push({ path, message, kind: "semantic" });
+  const declared: FieldMap = new Map(workflow.target.fields.map((f) => [f.name, f]));
   const constants = new Set(Object.keys(workflow.constants ?? {}));
 
-  // Target section.
-  const seenFields = new Set<string>();
-  workflow.target.fields.forEach((f, i) => {
-    if (seenFields.has(f.name)) add(`/target/fields/${i}/name`, `field "${f.name}" is declared twice`);
-    seenFields.add(f.name);
-    if (f.pattern !== undefined) {
-      try {
-        new RegExp(f.pattern);
-      } catch {
-        add(`/target/fields/${i}/pattern`, "pattern is not a valid regular expression");
-      }
+  checkFieldNames(workflow.target.fields, report);
+  if (workflow.target.schema === "filings") checkFilingsTarget(workflow.target, declared, report);
+  else checkCustomKeys(workflow.target.fields, report);
+  checkDedupeKey(workflow.target, declared, report);
+  checkConstants(constants, declared, report);
+  if (workflow.request) issues.push(...requestIdentityRules(workflow.request));
+  checkStrategies({ workflow, declared, constants, report });
+  return issues;
+}
+
+function checkFieldNames(fields: TargetField[], report: Report): void {
+  const seen = new Set<string>();
+  fields.forEach((f, i) => {
+    if (seen.has(f.name)) report(`/target/fields/${i}/name`, `field "${f.name}" is declared twice`);
+    seen.add(f.name);
+    if (f.pattern !== undefined && !isValidRegExp(f.pattern)) {
+      report(`/target/fields/${i}/pattern`, "pattern is not a valid regular expression");
     }
   });
-  if (workflow.target.schema === "filings") {
-    workflow.target.fields.forEach((f, i) => {
-      const root = (EXTRACTABLE_ROOT_FIELDS as readonly string[]).includes(f.name);
-      if (!root && !f.name.startsWith(EXTRA_INFO_PREFIX)) {
-        add(`/target/fields/${i}/name`, `"${f.name}" is not a filings field: use a root field or ${EXTRA_INFO_PREFIX}<key>, or schema "custom"`);
-      }
-    });
-    for (const req of REQUIRED_TARGET_FIELDS) {
-      const f = declared.get(req);
-      if (!f) add("/target/fields", `required root field "${req}" must be declared`);
-      else if (!f.required) add(`/target/fields/${workflow.target.fields.indexOf(f)}/required`, `"${req}" must be required`);
-    }
-    if (workflow.target.dedupeKey === undefined) add("/target/dedupeKey", "filings Workflows need a dedupeKey");
-  } else {
-    workflow.target.fields.forEach((f, i) => {
-      if (!CUSTOM_KEY_PATTERN.test(f.name)) add(`/target/fields/${i}/name`, `"${f.name}" must be a snake_case key in a custom Workflow`);
-      else if ((RESERVED_FIELD_NAMES as readonly string[]).includes(f.name)) {
-        add(`/target/fields/${i}/name`, `"${f.name}" is added to every Item by the crawler; choose another key`);
-      }
-    });
+}
+
+function checkFilingsTarget(target: Workflow["target"], declared: FieldMap, report: Report): void {
+  target.fields.forEach((f, i) => {
+    const isRoot = isIn(EXTRACTABLE_ROOT_FIELDS, f.name);
+    if (isRoot || f.name.startsWith(EXTRA_INFO_PREFIX)) return;
+    report(`/target/fields/${i}/name`, `"${f.name}" is not a filings field: use a root field or ${EXTRA_INFO_PREFIX}<key>, or schema "custom"`);
+  });
+  for (const req of REQUIRED_TARGET_FIELDS) {
+    const f = declared.get(req);
+    if (!f) report("/target/fields", `required root field "${req}" must be declared`);
+    else if (!f.required) report(`/target/fields/${target.fields.indexOf(f)}/required`, `"${req}" must be required`);
   }
-  if (workflow.target.dedupeKey !== undefined && !declared.has(workflow.target.dedupeKey)) {
-    add("/target/dedupeKey", `dedupeKey "${workflow.target.dedupeKey}" is not a declared field`);
-  }
+  if (target.dedupeKey === undefined) report("/target/dedupeKey", "filings Workflows need a dedupeKey");
+}
+
+function checkCustomKeys(fields: TargetField[], report: Report): void {
+  fields.forEach((f, i) => {
+    const path = `/target/fields/${i}/name`;
+    if (!CUSTOM_KEY_PATTERN.test(f.name)) report(path, `"${f.name}" must be a snake_case key in a custom Workflow`);
+    else if (isIn(RESERVED_FIELD_NAMES, f.name)) report(path, `"${f.name}" is added to every Item by the crawler; choose another key`);
+  });
+}
+
+function checkDedupeKey(target: Workflow["target"], declared: FieldMap, report: Report): void {
+  if (target.dedupeKey === undefined || declared.has(target.dedupeKey)) return;
+  report("/target/dedupeKey", `dedupeKey "${target.dedupeKey}" is not a declared field`);
+}
+
+function checkConstants(constants: Set<string>, declared: FieldMap, report: Report): void {
   for (const key of constants) {
-    if (!declared.has(key)) add(`/constants/${key}`, `constant "${key}" is not a declared field`);
+    if (!declared.has(key)) report(`/constants/${key}`, `constant "${key}" is not a declared field`);
   }
+}
 
-  // Request identity.
-  if (workflow.request) issues.push(...requestIdentityRules(workflow.request));
-
-  // Strategies.
+function checkStrategies({ workflow, declared, constants, report }: StrategiesCheck): void {
   const stepIds = new Map<string, string>();
   const strategyIds = new Set<string>();
-
   workflow.strategies.forEach((strategy, si) => {
     const sPath = `/strategies/${si}`;
-    if (strategyIds.has(strategy.id)) add(`${sPath}/id`, `strategy id "${strategy.id}" is used twice`);
+    if (strategyIds.has(strategy.id)) report(`${sPath}/id`, `strategy id "${strategy.id}" is used twice`);
     strategyIds.add(strategy.id);
 
     const produced = new Set<string>(constants);
-
-    const walk = (steps: WorkflowStep[], path: string, scopes: string[], inheritedMode: "browser" | "http" | undefined) => {
-      steps.forEach((step, i) => {
-        const p = `${path}/${i}`;
-        const prev = stepIds.get(step.id);
-        if (prev) add(`${p}/id`, `step id "${step.id}" is also used at ${prev}`);
-        else stepIds.set(step.id, p);
-
-        const mode = step.mode ?? inheritedMode;
-        if (mode === "http" && (BROWSER_ONLY_STEP_TYPES as readonly string[]).includes(step.type)) {
-          add(`${p}/mode`, `"${step.type}" needs a browser and cannot run in http mode`);
-        }
-        if (strategy.kind === "api" && !(API_STRATEGY_STEP_TYPES as readonly string[]).includes(step.type)) {
-          add(`${p}/type`, `"${step.type}" is not allowed in an api strategy (only ${API_STRATEGY_STEP_TYPES.join(", ")})`);
-        }
-
-        for (const [k, v] of Object.entries(step)) {
-          if (typeof v !== "string") continue;
-          for (const m of v.matchAll(TEMPLATE)) {
-            const name = m[1]!;
-            if (!BUILTIN_VARS.has(name) && !scopes.includes(name)) add(`${p}/${k}`, `template variable "{{${name}}}" is not in scope`);
-          }
-        }
-
-        switch (step.type) {
-          case "extract":
-            if (step.scope !== undefined && !scopes.includes(step.scope)) {
-              add(`${p}/scope`, `scope "${step.scope}" is not an enclosing forEach variable`);
-            }
-            step.fields.forEach((f, fi) => {
-              if (!declared.has(f.field)) add(`${p}/fields/${fi}/field`, `field "${f.field}" is not declared in target.fields`);
-              if (f.selectors === undefined && step.scope === undefined) {
-                add(`${p}/fields/${fi}/selectors`, "selectors are required when extracting outside a forEach scope");
-              }
-              if (f.regex !== undefined) {
-                try {
-                  new RegExp(f.regex);
-                } catch {
-                  add(`${p}/fields/${fi}/regex`, "regex is not a valid regular expression");
-                }
-              }
-              produced.add(f.field);
-            });
-            break;
-          case "download": {
-            const f = declared.get(step.field);
-            if (!f) add(`${p}/field`, `field "${step.field}" is not declared in target.fields`);
-            else if (f.type !== "url") add(`${p}/field`, `download field "${step.field}" must have type "url"`);
-            if (!produced.has(step.field)) add(`${p}/field`, `"${step.field}" is downloaded before any step produces it`);
-            break;
-          }
-          case "httpRequest":
-            for (const field of Object.keys(step.mapping)) {
-              if (!declared.has(field)) add(`${p}/mapping/${field}`, `field "${field}" is not declared in target.fields`);
-              produced.add(field);
-            }
-            break;
-          case "paginate":
-            if (step.strategy !== "infiniteScroll" && !step.selectors) add(`${p}/selectors`, `"${step.strategy}" pagination needs selectors`);
-            if (mode === "http" && (BROWSER_ONLY_PAGINATION as readonly string[]).includes(step.strategy)) {
-              add(`${p}/strategy`, `"${step.strategy}" pagination needs a browser`);
-            }
-            walk(step.steps, `${p}/steps`, scopes, mode);
-            break;
-          case "forEach":
-            if (scopes.includes(step.as)) add(`${p}/as`, `variable "${step.as}" shadows an enclosing forEach`);
-            if (BUILTIN_VARS.has(step.as)) add(`${p}/as`, `"${step.as}" is a reserved variable name`);
-            walk(step.steps, `${p}/steps`, [...scopes, step.as], mode);
-            break;
-        }
-      });
-    };
-    walk(strategy.steps, `${sPath}/steps`, [], undefined);
+    const check: StrategyCheck = { strategy, declared, produced, stepIds, report };
+    walkSteps(check, strategy.steps, { path: `${sPath}/steps`, scopes: [], mode: undefined });
 
     for (const f of workflow.target.fields) {
-      if (f.required && !produced.has(f.name)) add(`${sPath}`, `strategy "${strategy.id}" never produces required field "${f.name}"`);
+      if (f.required && !produced.has(f.name)) report(sPath, `strategy "${strategy.id}" never produces required field "${f.name}"`);
     }
   });
+}
 
-  return issues;
+function walkSteps(check: StrategyCheck, steps: WorkflowStep[], scope: StepScope): void {
+  steps.forEach((step, i) => checkStep(check, step, { ...scope, path: `${scope.path}/${i}` }));
+}
+
+function checkStep(check: StrategyCheck, step: WorkflowStep, scope: StepScope): void {
+  const { report } = check;
+  const mode = step.mode ?? scope.mode;
+  checkStepId(check, step, scope.path);
+  if (mode === "http" && isIn(BROWSER_ONLY_STEP_TYPES, step.type)) {
+    report(`${scope.path}/mode`, `"${step.type}" needs a browser and cannot run in http mode`);
+  }
+  if (check.strategy.kind === "api" && !isIn(API_STRATEGY_STEP_TYPES, step.type)) {
+    report(`${scope.path}/type`, `"${step.type}" is not allowed in an api strategy (only ${API_STRATEGY_STEP_TYPES.join(", ")})`);
+  }
+  checkTemplates(step, scope, report);
+
+  switch (step.type) {
+    case "extract":
+      return checkExtractStep(check, step, scope);
+    case "download":
+      return checkDownloadStep(check, step, scope.path);
+    case "httpRequest":
+      return checkHttpRequestStep(check, step, scope.path);
+    case "paginate":
+      return checkPaginateStep(check, step, { ...scope, mode });
+    case "forEach":
+      return checkForEachStep(check, step, { ...scope, mode });
+    default:
+      return; // other step types have no rules of their own
+  }
+}
+
+function checkStepId(check: StrategyCheck, step: WorkflowStep, path: string): void {
+  const previous = check.stepIds.get(step.id);
+  if (previous) check.report(`${path}/id`, `step id "${step.id}" is also used at ${previous}`);
+  else check.stepIds.set(step.id, path);
+}
+
+function checkTemplates(step: WorkflowStep, scope: StepScope, report: Report): void {
+  for (const [key, value] of Object.entries(step)) {
+    if (typeof value !== "string") continue;
+    for (const name of namesOutOfScope(value, scope.scopes)) {
+      report(`${scope.path}/${key}`, `template variable "{{${name}}}" is not in scope`);
+    }
+  }
+}
+
+function namesOutOfScope(text: string, scopes: readonly string[]): string[] {
+  const names = [...text.matchAll(TEMPLATE)].map((match) => match[1]!);
+  return names.filter((name) => !BUILTIN_VARS.has(name) && !scopes.includes(name));
+}
+
+function checkExtractStep(check: StrategyCheck, step: Extract<WorkflowStep, { type: "extract" }>, scope: StepScope): void {
+  const { report, declared, produced } = check;
+  const { path } = scope;
+  if (step.scope !== undefined && !scope.scopes.includes(step.scope)) {
+    report(`${path}/scope`, `scope "${step.scope}" is not an enclosing forEach variable`);
+  }
+  step.fields.forEach((f, fi) => {
+    if (!declared.has(f.field)) report(`${path}/fields/${fi}/field`, `field "${f.field}" is not declared in target.fields`);
+    if (f.selectors === undefined && step.scope === undefined) {
+      report(`${path}/fields/${fi}/selectors`, "selectors are required when extracting outside a forEach scope");
+    }
+    if (f.regex !== undefined && !isValidRegExp(f.regex)) {
+      report(`${path}/fields/${fi}/regex`, "regex is not a valid regular expression");
+    }
+    produced.add(f.field);
+  });
+}
+
+function checkDownloadStep(check: StrategyCheck, step: Extract<WorkflowStep, { type: "download" }>, path: string): void {
+  const { report, declared, produced } = check;
+  const field = declared.get(step.field);
+  if (!field) report(`${path}/field`, `field "${step.field}" is not declared in target.fields`);
+  else if (field.type !== "url") report(`${path}/field`, `download field "${step.field}" must have type "url"`);
+  if (!produced.has(step.field)) report(`${path}/field`, `"${step.field}" is downloaded before any step produces it`);
+}
+
+function checkHttpRequestStep(check: StrategyCheck, step: Extract<WorkflowStep, { type: "httpRequest" }>, path: string): void {
+  for (const field of Object.keys(step.mapping)) {
+    if (!check.declared.has(field)) check.report(`${path}/mapping/${field}`, `field "${field}" is not declared in target.fields`);
+    check.produced.add(field);
+  }
+}
+
+function checkPaginateStep(check: StrategyCheck, step: Extract<WorkflowStep, { type: "paginate" }>, scope: StepScope): void {
+  const { path, mode } = scope;
+  if (step.strategy !== "infiniteScroll" && !step.selectors) check.report(`${path}/selectors`, `"${step.strategy}" pagination needs selectors`);
+  if (mode === "http" && isIn(BROWSER_ONLY_PAGINATION, step.strategy)) {
+    check.report(`${path}/strategy`, `"${step.strategy}" pagination needs a browser`);
+  }
+  walkSteps(check, step.steps, { ...scope, path: `${path}/steps` });
+}
+
+function checkForEachStep(check: StrategyCheck, step: Extract<WorkflowStep, { type: "forEach" }>, scope: StepScope): void {
+  const { path } = scope;
+  if (scope.scopes.includes(step.as)) check.report(`${path}/as`, `variable "${step.as}" shadows an enclosing forEach`);
+  if (BUILTIN_VARS.has(step.as)) check.report(`${path}/as`, `"${step.as}" is a reserved variable name`);
+  walkSteps(check, step.steps, { ...scope, path: `${path}/steps`, scopes: [...scope.scopes, step.as] });
 }
 
 /** Full validation: structure, then semantics. Use this before running, storing or promoting a Workflow. */
