@@ -9,4 +9,7 @@ RUN npm ci
 COPY . .
 RUN npm run build
 # Until the CLI lands (Phase 9), the container runs the full check suite.
+# Chrome cannot use its sandbox as root; the Playwright image's own user can.
+RUN chown -R pwuser:pwuser /app
+USER pwuser
 CMD ["npm", "run", "check"]

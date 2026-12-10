@@ -1,18 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { Browser } from "playwright";
 import { validateWorkflow, type Workflow } from "@webcrawler/dsl";
 import { FILINGS, startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { compareWithGolden, launchBrowser, replayWorkflow, StepError } from "../src/index.js";
+import { compareWithGolden, replayWorkflow, StepError } from "../src/index.js";
 
 let site: FixtureSite;
-let browser: Browser;
 
 beforeAll(async () => {
   site = await startFixtureSite();
-  browser = await launchBrowser();
 });
 afterAll(async () => {
-  await browser.close();
   await site.close();
 });
 
@@ -80,7 +76,7 @@ function fixtureWorkflow(overrides: { tileSelectors?: string[][]; maxPages?: num
 
 describe("minimal replay on the fixture site", () => {
   it("walks the tile, paginates and extracts every filing once", async () => {
-    const result = await replayWorkflow(fixtureWorkflow(), { browser });
+    const result = await replayWorkflow(fixtureWorkflow(), {});
     expect(result.items.map((r) => r.filing_id)).toEqual(FILINGS.map((f) => f.id));
     expect(result.items[0]).toEqual({
       filing_id: FILINGS[0]!.id,
@@ -94,26 +90,26 @@ describe("minimal replay on the fixture site", () => {
 
   it("falls back to the next selector candidate and reports it", async () => {
     const workflow = fixtureWorkflow({ tileSelectors: [['[data-testid="renamed-tile"]'], ['aria/Company filings[role="link"]']], maxPages: 1 });
-    const result = await replayWorkflow(workflow, { browser });
+    const result = await replayWorkflow(workflow);
     expect(result.items).toHaveLength(10);
     expect(result.events).toContainEqual({ type: "fallback-selector", id: "click-tile", candidate: 1, selector: ['aria/Company filings[role="link"]'] });
   });
 
   it("stops at maxItems and respects maxPages", async () => {
-    expect((await replayWorkflow(fixtureWorkflow(), { browser, maxItems: 3 })).items).toHaveLength(3);
-    expect((await replayWorkflow(fixtureWorkflow({ maxPages: 2 }), { browser })).items).toHaveLength(20);
+    expect((await replayWorkflow(fixtureWorkflow(), { maxItems: 3 })).items).toHaveLength(3);
+    expect((await replayWorkflow(fixtureWorkflow({ maxPages: 2 }), {})).items).toHaveLength(20);
   });
 
   it("fails with the step id when no candidate matches", async () => {
     const workflow = fixtureWorkflow({ tileSelectors: [["#does-not-exist"]] });
     workflow.timeout = 1_000;
-    await expect(replayWorkflow(workflow, { browser })).rejects.toThrow(StepError);
-    await expect(replayWorkflow(workflow, { browser })).rejects.toThrow(/step "click-tile": no selector candidate matched/);
+    await expect(replayWorkflow(workflow)).rejects.toThrow(StepError);
+    await expect(replayWorkflow(workflow)).rejects.toThrow(/step "click-tile": no selector candidate matched/);
   });
 
   it("compares Items with golden values after applying the Workflow's transforms", async () => {
     const workflow = fixtureWorkflow({ maxPages: 1 });
-    const { items } = await replayWorkflow(workflow, { browser });
+    const { items } = await replayWorkflow(workflow);
     const golden = [{ filing_id: FILINGS[1]!.id, title: ` ${FILINGS[1]!.name} `, filing_date: FILINGS[1]!.date, document_url: FILINGS[1]!.file }];
     expect(compareWithGolden(workflow, items, golden, `${site.url}/filings`).ok).toBe(true);
     golden[0]!.title = "Something else";
@@ -125,13 +121,12 @@ describe("minimal replay on the fixture site", () => {
   it("says plainly when the site refuses the page (HTTP error)", async () => {
     const workflow = fixtureWorkflow();
     (workflow.strategies[0]!.steps[0] as { url: string }).url = `${site.url}/no-such-page`;
-    await expect(replayWorkflow(workflow, { browser })).rejects.toThrow(/step "open": the site answered 404 .*try watching the replay in a visible browser/);
+    await expect(replayWorkflow(workflow)).rejects.toThrow(/step "open": the site answered 404 .*try watching the replay in a visible browser/);
   });
 
   it("watch mode outlines elements as it goes and still extracts everything", async () => {
     const outlined: string[] = [];
     const { items } = await replayWorkflow(fixtureWorkflow({ maxPages: 1 }), {
-      browser,
       watch: true,
       headless: true,
       onEvent: (e) => {
@@ -145,7 +140,6 @@ describe("minimal replay on the fixture site", () => {
   it("stops on the abort signal and keeps the items found so far", async () => {
     const abort = new AbortController();
     const { items } = await replayWorkflow(fixtureWorkflow(), {
-      browser,
       signal: abort.signal,
       onEvent: (e) => {
         if (e.type === "item" && !abort.signal.aborted) abort.abort();

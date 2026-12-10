@@ -45,15 +45,10 @@ function fresh(name: string): RecordingFolder {
   return openRecordingFolder(dir);
 }
 
-const HIDDEN = { headless: true };
-const TAIL = "A hidden Replay (Replay all, scheduled Replays) may still be refused by sites that block hidden browsers: try Replay all once, and use Watch replay if it fails.";
-const VISIBLE_NOTE = `Ran in a visible browser window. ${TAIL}`;
-const HIDDEN_NOTE = `Ran in a hidden browser. ${TAIL}`;
-
 describe("the Unattended test", () => {
   it("compiles the Workflow once, with the real market and source, and keeps it with its result", async () => {
     const folder = fresh("unattended");
-    const summary = await runUnattendedTest(folder, HIDDEN);
+    const summary = await runUnattendedTest(folder);
 
     expect(summary.ok).toBe(true);
     expect(summary.items).toHaveLength(20);
@@ -73,26 +68,15 @@ describe("the Unattended test", () => {
       "Ended: Stopped at the 20-Item limit; there may be more.",
       "✓ your 2 marked Items match",
       ...summary.warnings.map((w) => `warning: ${w}`),
-      HIDDEN_NOTE,
     ]);
   });
 
-  it("always ends with the note that a hidden Replay may still be refused, whether it passed or failed", async () => {
-    const folder = fresh("unattended-note");
-    const test = await runUnattendedTest(folder, { ...HIDDEN, maxItems: 1 });
-    expect(describeReplay(test).at(-1)).toBe(HIDDEN_NOTE);
-    // The words a person sees after a test in a visible window, passed or failed.
-    expect(describeReplay({ ...test, visibleWindow: true }).at(-1)).toBe(VISIBLE_NOTE);
-    expect(describeReplay({ ...test, ok: false, error: "No.", visibleWindow: true }).at(-1)).toBe(VISIBLE_NOTE);
-    // A full Replay says nothing about it.
-    expect(describeReplay({ ...test, visibleWindow: undefined })).not.toContain(VISIBLE_NOTE);
-  });
 });
 
 describe("a full Replay", () => {
   it("runs the Workflow the Unattended test kept, to the last page, and words the comparison the same way", async () => {
     const folder = fresh("replay");
-    const test = await runUnattendedTest(folder, HIDDEN);
+    const test = await runUnattendedTest(folder);
     // Not compiled again: an edit to the kept Workflow is what replays.
     folder.saveWorkflow({ ...folder.workflow()!, title: "Edited by hand" });
 
@@ -129,7 +113,7 @@ describe("a full Replay", () => {
 
   it("finishes with the No items extracted warning when the List is empty", async () => {
     const folder = fresh("replay-empty");
-    await runUnattendedTest(folder, HIDDEN);
+    await runUnattendedTest(folder);
     // The site changed: the List's items are gone.
     // A short wait for the missing items keeps the test quick.
     const workflow = JSON.stringify({ ...folder.workflow(), timeout: 1000 }, (key, value: unknown) => (key === "itemSelectors" ? [["li.gone"]] : value));
@@ -155,7 +139,7 @@ describe("the Unattended test on a registry table recorded with a real user's mi
     await driveRegistryRecording(session.page);
     await session.finished;
 
-    const summary = await runUnattendedTest(folder, HIDDEN);
+    const summary = await runUnattendedTest(folder);
 
     expect(summary.ok).toBe(true);
     expect(summary.pages).toBe(2);

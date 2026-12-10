@@ -7,16 +7,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { Browser } from "playwright";
 import { compileDraft } from "@webcrawler/compiler";
 import type { Workflow, WorkflowStep } from "@webcrawler/dsl";
 import { startFixtureSite, SURVEY_NOTICES, type FixtureSite } from "@webcrawler/fixture-site";
-import { launchBrowser, replayWorkflow, type ReplayEvent } from "@webcrawler/executor";
+import { replayWorkflow, type ReplayEvent } from "@webcrawler/executor";
 import { startRecording } from "@webcrawler/recorder";
 
 let site: FixtureSite;
 let dir: string;
-let browser: Browser;
 let workflow: Workflow;
 
 const steps = (w: Workflow): WorkflowStep[] => w.strategies[0]!.steps;
@@ -30,7 +28,6 @@ function opening(survey: boolean): Workflow {
 beforeAll(async () => {
   site = await startFixtureSite();
   dir = mkdtempSync(join(tmpdir(), "wc-popup-"));
-  browser = await launchBrowser();
   const session = await startRecording({ url: `${site.url}/survey-notices?survey=1`, outDir: join(dir, "rec"), headless: true, openToolbarForTests: true, schema: "custom" });
   const { page } = session;
   await page.locator("#survey-close").click();
@@ -49,7 +46,6 @@ beforeAll(async () => {
   workflow = compileDraft(recording, { country: "GB", sourceName: "Practice site" }).workflow as unknown as Workflow;
 }, 120_000);
 afterAll(async () => {
-  await browser.close();
   await site.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -64,7 +60,7 @@ describe("a pop-up the site shows on some visits only", () => {
 
   it("is closed when it appears", async () => {
     const events: ReplayEvent[] = [];
-    const r = await replayWorkflow(opening(true), { browser, onEvent: (e) => events.push(e) });
+    const r = await replayWorkflow(opening(true), { onEvent: (e) => events.push(e) });
     expect(r.items.map((i) => i.notice)).toEqual(SURVEY_NOTICES);
     expect(events.some((e) => e.type === "skipped")).toBe(false);
   });
@@ -72,7 +68,7 @@ describe("a pop-up the site shows on some visits only", () => {
   it("is skipped when it does not appear, and the Replay goes on", async () => {
     const events: ReplayEvent[] = [];
     const started = Date.now();
-    const r = await replayWorkflow(opening(false), { browser, onEvent: (e) => events.push(e) });
+    const r = await replayWorkflow(opening(false), { onEvent: (e) => events.push(e) });
     expect(r.items.map((i) => i.notice)).toEqual(SURVEY_NOTICES);
     expect(events).toContainEqual(expect.objectContaining({ type: "skipped", stepType: "click", reason: "the pop-up did not appear" }));
     expect(Date.now() - started).toBeLessThan(20_000);
@@ -81,6 +77,6 @@ describe("a pop-up the site shows on some visits only", () => {
   it("a later failure names the skipped pop-up", async () => {
     const w = opening(false);
     for (const s of steps(w)) if (s.type === "waitForElement" && s.id === "wait-list") { s.selectors = [["li.not-there"]]; s.timeout = 1000; }
-    await expect(replayWorkflow(w, { browser })).rejects.toThrow(/A pop-up did not appear this time and was skipped/);
+    await expect(replayWorkflow(w)).rejects.toThrow(/A pop-up did not appear this time and was skipped/);
   });
 });

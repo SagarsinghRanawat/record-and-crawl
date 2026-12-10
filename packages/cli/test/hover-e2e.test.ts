@@ -7,7 +7,7 @@ import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
 import { compileDraft } from "@webcrawler/compiler";
 import { startRecording } from "@webcrawler/recorder";
 import { validateWorkflow } from "@webcrawler/dsl";
-import { launchBrowser, replayWorkflow } from "@webcrawler/executor";
+import { replayWorkflow } from "@webcrawler/executor";
 
 let site: FixtureSite;
 let dir: string;
@@ -61,15 +61,10 @@ it("records the hover that opened a menu, just before the click in it", async ()
     strategies: [{ id: "ui", kind: "ui", steps: [...steps, { id: "read", type: "extract", fields: [{ field: "heading", selectors: [["h1"]] }] }] }],
   });
   if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
-  const browser = await launchBrowser();
-  try {
-    const { items } = await replayWorkflow(parsed.workflow, { browser });
-    expect(items).toEqual([{ heading: "Notices" }]);
-    const noHover = { ...parsed.workflow, strategies: [{ ...parsed.workflow.strategies[0]!, steps: parsed.workflow.strategies[0]!.steps.filter((s) => s.type !== "hover") }] };
-    await expect(replayWorkflow(noHover, { browser })).rejects.toThrow(/wait-/);
-  } finally {
-    await browser.close();
-  }
+  const { items } = await replayWorkflow(parsed.workflow);
+  expect(items).toEqual([{ heading: "Notices" }]);
+  const noHover = { ...parsed.workflow, strategies: [{ ...parsed.workflow.strategies[0]!, steps: parsed.workflow.strategies[0]!.steps.filter((s) => s.type !== "hover") }] };
+  await expect(replayWorkflow(noHover)).rejects.toThrow(/wait-/);
 });
 
 // The practice site's "Data" menu builds its links only while the pointer is on it, and its button does not say it

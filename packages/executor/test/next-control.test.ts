@@ -3,19 +3,15 @@
  * same position holds "Next 5" on page 1 and "Previous 5" on the pages after it (the sec.gov shape).
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { Browser } from "playwright";
 import { validateWorkflow, type Workflow } from "@webcrawler/dsl";
 import { FEED_ROWS, startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { launchBrowser, replayWorkflow, type ReplayEvent } from "../src/index.js";
+import { replayWorkflow, type ReplayEvent } from "../src/index.js";
 
 let site: FixtureSite;
-let browser: Browser;
 beforeAll(async () => {
   site = await startFixtureSite();
-  browser = await launchBrowser();
 });
 afterAll(async () => {
-  await browser.close();
   await site.close();
 });
 
@@ -56,7 +52,7 @@ const titles = (r: { items: Record<string, unknown>[] }) => r.items.map((i) => i
 describe("a next-page control that moves", () => {
   it("an older Workflow with only a position stops instead of going back to a page it has read", async () => {
     const events: ReplayEvent[] = [];
-    const r = await replayWorkflow(feedWorkflow({ selectors: POSITIONAL, fingerprint: { tag: "input", attributes: { type: "button" } } }), { browser, onEvent: (e) => events.push(e) });
+    const r = await replayWorkflow(feedWorkflow({ selectors: POSITIONAL, fingerprint: { tag: "input", attributes: { type: "button" } } }), { onEvent: (e) => events.push(e) });
     expect(titles(r)).toEqual(FEED_ROWS.slice(0, 10).map((f) => f.title)); // pages 1 and 2, each once
     expect(r.ended).toBe("last-page");
     expect(events.filter((e) => e.type === "page")).toHaveLength(2);
@@ -64,14 +60,14 @@ describe("a next-page control that moves", () => {
   });
 
   it("a fingerprint with the control's text skips a different control in the same position", async () => {
-    const r = await replayWorkflow(feedWorkflow({ selectors: POSITIONAL, fingerprint: { tag: "input", text: "Next 5", attributes: { type: "button" } } }), { browser });
+    const r = await replayWorkflow(feedWorkflow({ selectors: POSITIONAL, fingerprint: { tag: "input", text: "Next 5", attributes: { type: "button" } } }), {});
     expect(titles(r)).toEqual(FEED_ROWS.map((f) => f.title));
     expect(r.ended).toBe("last-page");
   });
 
   it("with the text given, a page where only the other control exists ends with no next-page control", async () => {
     const events: ReplayEvent[] = [];
-    const r = await replayWorkflow(feedWorkflow({ selectors: POSITIONAL, fingerprint: { tag: "input", text: "Next 5", attributes: { type: "button" } } }), { browser, onEvent: (e) => events.push(e) });
+    const r = await replayWorkflow(feedWorkflow({ selectors: POSITIONAL, fingerprint: { tag: "input", text: "Next 5", attributes: { type: "button" } } }), { onEvent: (e) => events.push(e) });
     expect(events.find((e) => e.type === "end")).toMatchObject({ page: 3, reason: "no next-page control on this page" });
     expect(r.ended).toBe("last-page");
   });

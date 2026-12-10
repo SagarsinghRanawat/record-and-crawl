@@ -72,26 +72,25 @@ npm run wc -- replay recordings/fixture/flow.draft.json --golden recordings/fixt
 npm run wc -- replay recordings/fixture
 ```
 
-`record` ends with the Unattended test: it compiles the Workflow and replays about two pages in a visible browser window (add `--headless`
-to hide it), then says whether the values you marked come out again (`--skip-check` turns this off). The window is
-visible so that sites which refuse hidden browsers can still be tested; a passing test does not promise that a hidden
-Replay (Replay all, scheduled Replays) works, and the crawler says so after every test. `replay` says how many Items it found, why it
-ended (last page, a limit reached, done, stopped) and any warnings, such as "No items extracted". Add `--headed` to
-`replay` to watch it run. Each recording folder holds `bundle.json`, per-step DOM snapshots and
-screenshots, `network.har` and a Playwright `trace.zip` (`npx playwright show-trace recordings/fixture/trace.zip`).
+`record` ends with the Unattended test: it compiles the Workflow and replays about two pages in a hidden browser, exactly as
+a scheduled Replay will, then says whether the values you marked come out again (`--skip-check` turns this off).
+`replay` says how many Items it found, why it ended (last page, a limit reached, done, stopped) and any warnings, such as
+"No items extracted". Add `--headed` to `replay` to watch it run, the way to see what went wrong in a hidden one. Each
+recording folder holds `bundle.json`, per-step DOM snapshots and screenshots, `network.har` and a Playwright
+`trace.zip` (`npx playwright show-trace recordings/fixture/trace.zip`).
 
-### Sites that refuse hidden browsers
+### How a Replay runs
 
-Some sites answer `403` to a hidden (headless) browser. The Unattended test runs in a visible window, so it can pass
-where a hidden Replay is refused: try **Replay all** once after recording, and use **Watch replay** (or `--headed`)
-if it fails. Replays send the browser's own User-Agent by default.
+A Recording is made in a plain Playwright browser with a person at it. Every Replay after that (the Unattended test,
+**Replay all**, scheduled Replays and **Watch replay**) runs the saved Workflow JSON, step by step, in a browser that
+[Crawlee](https://crawlee.dev) launches: hidden, or visible for Watch replay. Crawlee's defaults stand, including how it
+presents a hidden browser to a site (a desktop browser fingerprint and User-Agent instead of "HeadlessChrome", and no
+automation flag); a User-Agent you set on a Workflow (*Headers* in the web app, `record --user-agent`) replaces it
+([ADR 0004](docs/adr/0004-crawlee-runs-every-replay.md)).
 
-For a few sites, setting a browser-like User-Agent on that one Workflow can get a hidden Replay through. Do it under
-*Headers* in the web app or with `record --user-agent "..."`, for example
-`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/<version>.0.0.0 Safari/537.36`.
-
-> **Risk:** sites that detect this may block your IP address, and some forbid it. sec.gov, for one, asks automated
-> clients to declare a company name and contact email in the User-Agent instead. Check a site's terms before you use it.
+> **Check a site's terms before you crawl it.** Some sites forbid automated access or ask automated clients to name
+> themselves (sec.gov asks for a company name and contact email in the User-Agent), and a site that blocks crawlers may
+> block your IP address.
 
 ## Packages
 
