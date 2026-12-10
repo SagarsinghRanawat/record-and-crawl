@@ -79,7 +79,8 @@ it("records the hover that built a menu's links, when the hovered control and th
   const { page } = session;
   await page.getByTestId("filings-tile").waitFor();
   await restAt(page, 600, 400);
-  await restAt(page, ...(await centre(page, "[data-testid=data-menu]")));
+  await restAt(page, ...(await centre(page, "[data-testid=data-menu]"))); // at rest on the button: no links yet
+  await page.getByTestId("data-link").waitFor();
   await restAt(page, ...(await centre(page, "[data-testid=data-link]")));
   await page.getByTestId("data-link").click();
   await page.waitForURL(/\/two-row-filings/);

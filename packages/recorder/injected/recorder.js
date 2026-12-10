@@ -383,7 +383,10 @@
       };
       const popupish = (c) => !!c.closest("[aria-haspopup], [aria-expanded]") || sameMenu(c);
       // The pointer's path after that rest: the last element entered that was already visible then opened the menu.
-      const crossed = all.slice(j + 1).flatMap((r) => r.path);
+      // The element it was resting on at that rest counts too: a menu that opens after a short delay (sgx.com) is
+      // still closed when the pointer comes to rest on its button.
+      const restingOn = all[j].path[all[j].path.length - 1];
+      const crossed = [...(restingOn ? [restingOn] : []), ...all.slice(j + 1).flatMap((r) => r.path)];
       const reveal = crossed.indexOf(target) >= 0 ? crossed.slice(0, crossed.indexOf(target)) : crossed;
       let opener = null;
       for (let k = reveal.length - 1; k >= 0; k--) {
