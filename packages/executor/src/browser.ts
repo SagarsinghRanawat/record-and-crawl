@@ -15,12 +15,18 @@ export interface LaunchBrowserOptions {
   args?: string[];
 }
 
+/**
+ * Chrome's sandbox stays on: Playwright turns it off unless asked, and Chrome then warns about "--no-sandbox" in a
+ * visible window. Chrome cannot sandbox as root on Linux (the Docker image runs as root), so only there it is off.
+ */
+export const CHROME_SANDBOX = !(process.platform === "linux" && process.getuid?.() === 0);
+
 export async function launchBrowser(opts: LaunchBrowserOptions = {}): Promise<Browser> {
   const forced = opts.channel ?? readSettings().browserChannel;
   const order = forced ? [forced] : ["chromium", "chrome", "msedge"];
   const errors: string[] = [];
   for (const channel of order) {
-    const launch: LaunchOptions = { headless: opts.headless ?? true };
+    const launch: LaunchOptions = { headless: opts.headless ?? true, chromiumSandbox: CHROME_SANDBOX };
     if (opts.slowMo !== undefined) launch.slowMo = opts.slowMo;
     if (opts.args) launch.args = opts.args;
     if (channel !== "chromium") launch.channel = channel;
