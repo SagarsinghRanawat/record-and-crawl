@@ -46,6 +46,22 @@ function enginePool(opts: EngineOptions, configuration: Configuration) {
   });
 }
 
+function engineCrawler(
+  opts: EngineOptions,
+  pool: { configuration: Configuration; browserPool: ReturnType<typeof enginePool> },
+  run: (page: Page) => Promise<void>,
+): PlaywrightCrawler {
+  return new PlaywrightCrawler({
+    configuration: pool.configuration,
+    browserPool: pool.browserPool,
+    requestHandlerTimeoutSecs: HANDLER_TIMEOUT_SECS,
+    requestHandler: async ({ page }) => {
+      if (opts.identity?.headers && Object.keys(opts.identity.headers).length) await page.setExtraHTTPHeaders(opts.identity.headers);
+      await run(page);
+    },
+  });
+}
+
 /** Opens a page in a browser Crawlee launches, runs `use` on it and closes the browser, whatever happens. */
 export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => Promise<T>): Promise<T> {
   log.setLevel(log.LEVELS.ERROR);
@@ -53,18 +69,12 @@ export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => 
   const browserPool = enginePool(opts, configuration);
   type Outcome = { ok: true; value: T } | { ok: false; error: unknown };
   let outcome = { ok: false, error: new Error("the browser did not open a page") } as Outcome;
-  const crawler = new PlaywrightCrawler({
-    configuration,
-    browserPool,
-    requestHandlerTimeoutSecs: HANDLER_TIMEOUT_SECS,
-    requestHandler: async ({ page }) => {
-      try {
-        if (opts.identity?.headers && Object.keys(opts.identity.headers).length) await page.setExtraHTTPHeaders(opts.identity.headers);
-        outcome = { ok: true, value: await use(page) };
-      } catch (error) {
-        outcome = { ok: false, error };
-      }
-    },
+  const crawler = engineCrawler(opts, { configuration, browserPool }, async (page) => {
+    try {
+      outcome = { ok: true, value: await use(page) };
+    } catch (error) {
+      outcome = { ok: false, error };
+    }
   });
   try {
     // The URL only names the job: with skipNavigation nothing is fetched.

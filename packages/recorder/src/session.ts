@@ -6,7 +6,7 @@
  * and show its own panel above the toolbar (`setCoach`). Without a coach the recorder behaves as before.
  */
 import { readFileSync } from "node:fs";
-import { fieldRules, type FieldSchema, type RequestIdentity } from "@webcrawler/dsl";
+import { assertNever, fieldRules, type FieldSchema, type RequestIdentity } from "@webcrawler/dsl";
 import { readSettings, type Settings } from "@webcrawler/settings";
 import { bringWindowToFront, identityContextOptions, launchBrowser } from "@webcrawler/executor";
 import type { Browser, BrowserContext, Frame, Page } from "playwright";
@@ -122,7 +122,10 @@ const NAV_ATTRIBUTION_MS = 2_000;
 /** Bytes as megabytes for a note, e.g. 2, 0.5, 3.14. */
 const megabytes = (bytes: number) => String(Number((bytes / (1024 * 1024)).toPrecision(3)));
 
-type Viewport = { width: number; height: number };
+interface Viewport {
+  width: number;
+  height: number;
+}
 type RecordingStatus = "finished" | "aborted";
 type ActionMessage = Extract<PageMessage, { kind: "action" }>["payload"];
 
@@ -192,7 +195,7 @@ export async function startRecording(opts: RecordingOptions): Promise<RecordingS
   started.session = session;
   page.on("framenavigated", (frame) => onFrameNavigated(session, frame));
   page.on("close", () => {
-    if (!session.done) finalize(session, "aborted").catch(() => undefined);
+    if (!session.done) finalize(session, "aborted").catch(() => undefined); // finalize reports its own failure through `finished`
   });
 
   await begin(session, opts.url);
@@ -252,23 +255,23 @@ function newSession(start: SessionStart): Session {
   };
 }
 
-async function launchForRecording(o: { headless: boolean; fitWindow: boolean; channel: string | undefined }): Promise<Browser> {
-  const launch: { headless: boolean; channel?: string; args?: string[] } = { headless: o.headless };
-  if (o.fitWindow) launch.args = ["--start-maximized"];
-  if (o.channel !== undefined) launch.channel = o.channel;
-  return launchBrowser(launch);
+async function launchForRecording(launch: { headless: boolean; fitWindow: boolean; channel: string | undefined }): Promise<Browser> {
+  const browserOptions: { headless: boolean; channel?: string; args?: string[] } = { headless: launch.headless };
+  if (launch.fitWindow) browserOptions.args = ["--start-maximized"];
+  if (launch.channel !== undefined) browserOptions.channel = launch.channel;
+  return launchBrowser(browserOptions);
 }
 
-async function newRecordingContext(o: {
+async function newRecordingContext(contextOpts: {
   browser: Browser;
   folder: RecordingFolder;
   request: RequestIdentity | undefined;
   viewport: Viewport | null;
 }): Promise<BrowserContext> {
-  return o.browser.newContext({
-    viewport: o.viewport,
-    recordHar: { path: o.folder.har.file, content: "embed" },
-    ...identityContextOptions(o.request),
+  return contextOpts.browser.newContext({
+    viewport: contextOpts.viewport,
+    recordHar: { path: contextOpts.folder.har.file, content: "embed" },
+    ...identityContextOptions(contextOpts.request),
   });
 }
 
@@ -286,11 +289,13 @@ async function handleChannelMessage(s: Session, page: Page, msg: PageMessage | u
       return finishFromToolbar(s);
     case "stop":
       // "Stop recording" in the toolbar: keep what was captured (status aborted) and close the browser.
-      finalize(s, "aborted").catch(() => undefined);
+      finalize(s, "aborted").catch(() => undefined); // finalize reports its own failure through `finished`
       return undefined;
     case "coach":
       s.opts.coach?.onButton?.(msg.payload.button);
       return undefined;
+    default:
+      return assertNever(msg);
   }
 }
 
@@ -353,6 +358,8 @@ function applyMark(s: Session, mark: MarkEvent): void {
       s.annotations.fields = s.annotations.fields.filter((x) => x.field !== f.field).concat(f);
       return;
     }
+    default:
+      assertNever(mark);
   }
 }
 
@@ -467,7 +474,7 @@ async function finalize(s: Session, status: RecordingStatus): Promise<RecordingR
     await stopTrace(s, files);
     await s.context.close().catch(() => undefined); // flushes network.har
     const recording = buildRecording(s, status, { finalUrl, title, files });
-    await s.browser.close().catch(() => undefined);
+    await s.browser.close().catch(() => undefined); // already closed
     s.folder.saveRecording(recording);
     return { dir: s.folder.dir, recording };
   })();

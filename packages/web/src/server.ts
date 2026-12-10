@@ -378,7 +378,7 @@ function replayOptions(
   watch: boolean,
   { update }: JobContext,
 ): ReplayRecordingOptions {
-  const ro: ReplayRecordingOptions = {
+  const replayOpts: ReplayRecordingOptions = {
     // Watch: a visible window (unless the server itself runs headless, as in tests).
     headless: !watch || ctx.headless,
     watch,
@@ -388,8 +388,8 @@ function replayOptions(
         message: `${watch ? "Watching" : "Replaying"}: page ${page} · ${items} Items…`,
       }),
   };
-  if (ctx.opts.channel) ro.channel = ctx.opts.channel;
-  return ro;
+  if (ctx.opts.channel) replayOpts.channel = ctx.opts.channel;
+  return replayOpts;
 }
 
 /** Replays a Recording folder's Workflow: hidden and fast, or (watch) in a visible window, slowed down with highlights. */
@@ -404,11 +404,11 @@ function startReplayJob(ctx: ServerContext, id: string, watch: boolean) {
     { kind: "replay", id, title, phase: "replaying", message },
     async (job) => {
       const abort = new AbortController();
-      const ro = { ...replayOptions(ctx, watch, job), signal: abort.signal };
+      const replayOpts = { ...replayOptions(ctx, watch, job), signal: abort.signal };
       // Keeps the Items and the result in the Recording folder.
       const summary = await job.attach(
         { stop: () => abort.abort() },
-        replayRecording(recordingFolder, ro),
+        replayRecording(recordingFolder, replayOpts),
       );
       job.update({
         phase: summary.ok ? "done" : "failed",

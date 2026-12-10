@@ -110,7 +110,7 @@ export async function replayRecording(folder: RecordingFolder, opts: ReplayRecor
  * A Replay of a Workflow kept outside a Recording folder, such as a file passed to the CLI. With `comparedWith`, its
  * Items are compared with that Recording's marked values. Nothing is saved.
  */
-export type ReplayWorkflowOptions = ReplayRecordingOptions & { comparedWith?: Recording };
+type ReplayWorkflowOptions = ReplayRecordingOptions & { comparedWith?: Recording };
 
 export function replayWorkflow(workflow: Workflow, opts: ReplayWorkflowOptions = {}): Promise<ReplaySummary> {
   return replayAndCompare(workflow, opts.comparedWith, opts);

@@ -6,7 +6,7 @@
  * Supported: setViewport, navigate, waitForElement, click, doubleClick, hover, change, keyDown/keyUp, scroll,
  *            forEach, extract, paginate(nextButton). Others are reported as skipped.
  */
-import type { FieldExtraction, Strategy, Workflow, WorkflowStep } from "@webcrawler/dsl";
+import { assertNever, type FieldExtraction, type Strategy, type Workflow, type WorkflowStep } from "@webcrawler/dsl";
 import type { Locator, Page } from "playwright";
 import { onEnginePage, type EngineOptions } from "./engine.js";
 import { bringWindowToFront } from "./window.js";
@@ -77,7 +77,7 @@ export class StepError extends Error {
 
 class StopReplay extends Error {}
 
-interface Ctx {
+interface ReplayContext {
   page: Page;
   workflow: Workflow;
   vars: Map<string, Locator>;
@@ -105,7 +105,7 @@ export const POPUP_WAIT_MS = 5_000;
 const HOVER_SETTLE_MS = 300;
 
 /** Watch mode: scroll the element into view and outline it for a moment (clicks orange, list entries blue). */
-async function show(ctx: Ctx, el: Locator, kind: "action" | "item" = "action"): Promise<void> {
+async function show(ctx: ReplayContext, el: Locator, kind: "action" | "item" = "action"): Promise<void> {
   if (!ctx.opts.watch) return;
   await el
     .evaluate(
@@ -125,15 +125,15 @@ async function show(ctx: Ctx, el: Locator, kind: "action" | "item" = "action"): 
       },
       kind,
     )
-    .catch(() => undefined);
+    .catch(() => undefined); // the highlight is only a visual aid: the replay goes on without it
   await new Promise((r) => setTimeout(r, kind === "action" ? 700 : 250));
 }
 
-function timeoutFor(step: WorkflowStep, ctx: Ctx): number {
+function timeoutFor(step: WorkflowStep, ctx: ReplayContext): number {
   return step.timeout ?? ctx.workflow.timeout ?? ctx.opts.timeoutMs ?? 30_000;
 }
 
-async function locate(ctx: Ctx, step: WorkflowStep & { selectors: Selector[] }, root: Root = ctx.page) {
+async function locate(ctx: ReplayContext, step: WorkflowStep & { selectors: Selector[] }, root: Root = ctx.page) {
   const r = await resolveWithin(root, step.selectors, timeoutFor(step, ctx));
   if (!r) throw new StepError(step.id, `no selector candidate matched within ${timeoutFor(step, ctx)} ms`);
   if (r.candidate > 0) {
@@ -143,7 +143,7 @@ async function locate(ctx: Ctx, step: WorkflowStep & { selectors: Selector[] }, 
 }
 
 /** The pop-up's element once it shows, or nothing if it did not show within POPUP_WAIT_MS (or the step's shorter timeout). */
-async function findPopup(ctx: Ctx, step: WorkflowStep & { selectors: Selector[] }): Promise<Locator | undefined> {
+async function findPopup(ctx: ReplayContext, step: WorkflowStep & { selectors: Selector[] }): Promise<Locator | undefined> {
   const deadline = Date.now() + Math.min(POPUP_WAIT_MS, timeoutFor(step, ctx));
   for (;;) {
     const r = await resolveOnce(ctx.page, step.selectors, 0);
@@ -226,11 +226,11 @@ async function findNextControl(
  */
 async function settle(page: Page): Promise<void> {
   const deadline = Date.now() + SETTLE_MAX_MS;
-  let last = await pageSignature(page).catch(() => "");
+  let last = await pageSignature(page).catch(() => ""); // the page is navigating: compare against an empty signature
   let stableSince = Date.now();
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 150));
-    const now = await pageSignature(page).catch(() => last);
+    const now = await pageSignature(page).catch(() => last); // the page is navigating: count it as unchanged
     if (now !== last) {
       last = now;
       stableSince = Date.now();
@@ -240,7 +240,7 @@ async function settle(page: Page): Promise<void> {
   }
 }
 
-function emitItem(ctx: Ctx, item: ItemValues) {
+function emitItem(ctx: ReplayContext, item: ItemValues) {
   const full = { ...(ctx.workflow.constants ?? {}), ...item };
   ctx.items.push(full);
   ctx.emit({ type: "item", item: full });
@@ -256,7 +256,7 @@ function stepFailure(e: unknown, step: WorkflowStep): Error {
   return new StepError(step.id, (e as Error).message.split("\n")[0] ?? String(e));
 }
 
-async function runSteps(steps: WorkflowStep[], ctx: Ctx): Promise<void> {
+async function runSteps(steps: WorkflowStep[], ctx: ReplayContext): Promise<void> {
   for (const step of steps) {
     const started = Date.now();
     try {
@@ -268,13 +268,9 @@ async function runSteps(steps: WorkflowStep[], ctx: Ctx): Promise<void> {
   }
 }
 
-function assertNever(value: never): never {
-  throw new Error(`Unhandled step: ${JSON.stringify(value)}`);
-}
-
 type StepOf<T extends WorkflowStep["type"]> = Extract<WorkflowStep, { type: T }>;
 
-async function runStep(step: WorkflowStep, ctx: Ctx): Promise<void> {
+async function runStep(step: WorkflowStep, ctx: ReplayContext): Promise<void> {
   switch (step.type) {
     case "setViewport":
       return runSetViewport(step, ctx);
@@ -313,7 +309,7 @@ async function runStep(step: WorkflowStep, ctx: Ctx): Promise<void> {
   }
 }
 
-async function runSetViewport(step: StepOf<"setViewport">, ctx: Ctx): Promise<void> {
+async function runSetViewport(step: StepOf<"setViewport">, ctx: ReplayContext): Promise<void> {
   await ctx.page.setViewportSize({ width: step.width, height: step.height });
 }
 
@@ -327,10 +323,10 @@ function navigateRefusal(status: number, title: string, watch: boolean): string 
   return `the site answered ${status}${named} instead of the page. ${advice}`;
 }
 
-async function runNavigate(step: StepOf<"navigate">, ctx: Ctx): Promise<void> {
+async function runNavigate(step: StepOf<"navigate">, ctx: ReplayContext): Promise<void> {
   const res = await ctx.page.goto(step.url, { waitUntil: "domcontentloaded", timeout: timeoutFor(step, ctx) });
   if (!res || res.status() < 400) return;
-  const title = await ctx.page.title().catch(() => "");
+  const title = await ctx.page.title().catch(() => ""); // the page is closing: an empty title
   throw new StepError(step.id, navigateRefusal(res.status(), title, ctx.opts.watch === true));
 }
 
@@ -352,12 +348,12 @@ async function firstSatisfiedCandidate(page: Page, step: StepOf<"waitForElement"
   return undefined;
 }
 
-function noteFallback(ctx: Ctx, step: StepOf<"waitForElement">, candidate: number): void {
+function noteFallback(ctx: ReplayContext, step: StepOf<"waitForElement">, candidate: number): void {
   if (candidate === 0) return;
   ctx.emit({ type: "fallback-selector", id: step.id, candidate, selector: step.selectors[candidate]! });
 }
 
-async function runWaitForElement(step: StepOf<"waitForElement">, ctx: Ctx): Promise<void> {
+async function runWaitForElement(step: StepOf<"waitForElement">, ctx: ReplayContext): Promise<void> {
   const timeout = timeoutFor(step, ctx);
   const want = step.count ?? 1;
   const deadline = Date.now() + timeout;
@@ -372,7 +368,7 @@ async function runWaitForElement(step: StepOf<"waitForElement">, ctx: Ctx): Prom
 }
 
 /** An optional click: the pop-up may not appear, and then the step is skipped and noted. */
-async function clickPopup(step: StepOf<"click">, ctx: Ctx): Promise<void> {
+async function clickPopup(step: StepOf<"click">, ctx: ReplayContext): Promise<void> {
   const popup = await findPopup(ctx, step);
   if (!popup) {
     ctx.absentPopups.push(step.id);
@@ -384,45 +380,45 @@ async function clickPopup(step: StepOf<"click">, ctx: Ctx): Promise<void> {
   await settle(ctx.page);
 }
 
-async function runClick(step: StepOf<"click">, ctx: Ctx): Promise<void> {
+async function runClick(step: StepOf<"click">, ctx: ReplayContext): Promise<void> {
   if (step.optional) return clickPopup(step, ctx);
   const timeout = timeoutFor(step, ctx);
   const el = await locate(ctx, step);
   await show(ctx, el);
   await el.click({ timeout });
   const nav = step.assertedEvents?.find((e) => e.type === "navigation" && e.url);
-  if (nav?.url) await ctx.page.waitForURL(nav.url, { timeout, waitUntil: "domcontentloaded" }).catch(() => undefined);
+  if (nav?.url) await ctx.page.waitForURL(nav.url, { timeout, waitUntil: "domcontentloaded" }).catch(() => undefined); // the URL may not change: the next step's wait decides
   await settle(ctx.page);
 }
 
-async function runDoubleClick(step: StepOf<"doubleClick">, ctx: Ctx): Promise<void> {
+async function runDoubleClick(step: StepOf<"doubleClick">, ctx: ReplayContext): Promise<void> {
   const el = await locate(ctx, step);
   await show(ctx, el);
   await el.dblclick({ timeout: timeoutFor(step, ctx) });
 }
 
-async function runHover(step: StepOf<"hover">, ctx: Ctx): Promise<void> {
+async function runHover(step: StepOf<"hover">, ctx: ReplayContext): Promise<void> {
   const el = await locate(ctx, step);
   await show(ctx, el);
   await el.hover({ timeout: timeoutFor(step, ctx) });
   await ctx.page.waitForTimeout(HOVER_SETTLE_MS); // menus often open after a short delay or transition
 }
 
-async function runChange(step: StepOf<"change">, ctx: Ctx): Promise<void> {
+async function runChange(step: StepOf<"change">, ctx: ReplayContext): Promise<void> {
   const el = await locate(ctx, step);
   await show(ctx, el);
   await el.fill(step.value, { timeout: timeoutFor(step, ctx) });
 }
 
-async function runKeyDown(step: StepOf<"keyDown">, ctx: Ctx): Promise<void> {
+async function runKeyDown(step: StepOf<"keyDown">, ctx: ReplayContext): Promise<void> {
   await ctx.page.keyboard.down(step.key);
 }
 
-async function runKeyUp(step: StepOf<"keyUp">, ctx: Ctx): Promise<void> {
+async function runKeyUp(step: StepOf<"keyUp">, ctx: ReplayContext): Promise<void> {
   await ctx.page.keyboard.up(step.key);
 }
 
-async function runScroll(step: StepOf<"scroll">, ctx: Ctx): Promise<void> {
+async function runScroll(step: StepOf<"scroll">, ctx: ReplayContext): Promise<void> {
   if (step.selectors) {
     const el = await locate(ctx, { ...step, selectors: step.selectors });
     await el.scrollIntoViewIfNeeded({ timeout: timeoutFor(step, ctx) });
@@ -432,7 +428,7 @@ async function runScroll(step: StepOf<"scroll">, ctx: Ctx): Promise<void> {
 }
 
 /** Reads one list entry: runs the step's own steps with a fresh Item, and emits the Item if it has any fields. */
-async function readListEntry(step: StepOf<"forEach">, ctx: Ctx, entry: Locator): Promise<void> {
+async function readListEntry(step: StepOf<"forEach">, ctx: ReplayContext, entry: Locator): Promise<void> {
   ctx.vars.set(step.as, entry);
   await show(ctx, entry, "item");
   const outer = ctx.item;
@@ -443,7 +439,7 @@ async function readListEntry(step: StepOf<"forEach">, ctx: Ctx, entry: Locator):
   if (Object.keys(found).length) emitItem(ctx, found);
 }
 
-async function runForEach(step: StepOf<"forEach">, ctx: Ctx): Promise<void> {
+async function runForEach(step: StepOf<"forEach">, ctx: ReplayContext): Promise<void> {
   const r = await resolveWithin(ctx.page, step.itemSelectors, timeoutFor(step, ctx));
   // An empty list is not an error: a quiet day can be genuine. The replay ends with the no-items warning.
   if (!r) return;
@@ -457,12 +453,12 @@ async function runForEach(step: StepOf<"forEach">, ctx: Ctx): Promise<void> {
 
 interface FieldLookup {
   step: StepOf<"extract">;
-  ctx: Ctx;
+  ctx: ReplayContext;
   scope: Root;
   field: FieldExtraction;
 }
 
-function scopeFor(step: StepOf<"extract">, ctx: Ctx): Root {
+function scopeFor(step: StepOf<"extract">, ctx: ReplayContext): Root {
   if (step.scope === undefined) return ctx.page;
   const scope = ctx.vars.get(step.scope);
   if (!scope) throw new StepError(step.id, `scope "${step.scope}" is not set`);
@@ -480,7 +476,7 @@ async function fieldElement({ step, ctx, scope, field }: FieldLookup): Promise<L
   return r.locator.first();
 }
 
-async function runExtract(step: StepOf<"extract">, ctx: Ctx): Promise<void> {
+async function runExtract(step: StepOf<"extract">, ctx: ReplayContext): Promise<void> {
   const scope = scopeFor(step, ctx);
   const standalone = ctx.item === null;
   const item = ctx.item ?? {};
@@ -507,7 +503,7 @@ function isDisabledControl(el: Locator): Promise<boolean> {
 }
 
 /** Clicks "next" and waits for the page to change; false when nothing changed in time. */
-async function clickAndWaitForChange(ctx: Ctx, el: Locator, timeout: number): Promise<boolean> {
+async function clickAndWaitForChange(ctx: ReplayContext, el: Locator, timeout: number): Promise<boolean> {
   const before = await pageSignature(ctx.page);
   await show(ctx, el);
   await el.click({ timeout });
@@ -521,7 +517,7 @@ async function clickAndWaitForChange(ctx: Ctx, el: Locator, timeout: number): Pr
 }
 
 /** Moves to the next page. Returns why the list ended, or nothing once it has moved to a new page. */
-async function nextPage(step: StepOf<"paginate">, ctx: Ctx, seen: Set<string>): Promise<string | undefined> {
+async function nextPage(step: StepOf<"paginate">, ctx: ReplayContext, seen: Set<string>): Promise<string | undefined> {
   const timeout = timeoutFor(step, ctx);
   const el = await findNextControl(ctx.page, step);
   if (!el) return "no next-page control on this page";
@@ -534,7 +530,7 @@ async function nextPage(step: StepOf<"paginate">, ctx: Ctx, seen: Set<string>): 
   return undefined;
 }
 
-async function runPaginate(step: StepOf<"paginate">, ctx: Ctx): Promise<void> {
+async function runPaginate(step: StepOf<"paginate">, ctx: ReplayContext): Promise<void> {
   if (!SUPPORTED_PAGINATION.has(step.strategy)) {
     ctx.emit({ type: "skipped", id: step.id, stepType: step.type, reason: `${step.strategy} pagination arrives in Phase 4; running page 1 only` });
     await runSteps(step.steps, ctx);
@@ -559,7 +555,7 @@ async function runPaginate(step: StepOf<"paginate">, ctx: Ctx): Promise<void> {
   }
 }
 
-async function skipStep(step: WorkflowStep, ctx: Ctx): Promise<void> {
+async function skipStep(step: WorkflowStep, ctx: ReplayContext): Promise<void> {
   if (ctx.skipped.has(step.id)) return;
   ctx.skipped.add(step.id);
   ctx.emit({ type: "skipped", id: step.id, stepType: step.type, reason: "not part of the minimal replay (Phase 4)" });
@@ -584,7 +580,7 @@ function engineOptions(workflow: Workflow, opts: ReplayOptions, headless: boolea
  * Called when a step failed: throws it, unless the Replay was stopped on purpose (Item limit, or the signal) or the
  * watcher closed the window, in which case the Items found so far are kept.
  */
-function keepFoundItems(e: unknown, ctx: Ctx, page: Page): void {
+function keepFoundItems(e: unknown, ctx: ReplayContext, page: Page): void {
   const closed = ctx.opts.watch && page.isClosed();
   if (!(e instanceof StopReplay) && !ctx.opts.signal?.aborted && !closed) {
     if (e instanceof StepError && ctx.absentPopups.length) {
@@ -603,12 +599,12 @@ interface PageRun {
   headless: boolean;
 }
 
-async function replayOnPage(page: Page, run: PageRun): Promise<Ctx> {
+async function replayOnPage(page: Page, run: PageRun): Promise<ReplayContext> {
   const { workflow, strategy, opts, events } = run;
   if (opts.watch && !run.headless) await bringWindowToFront(page, "normal");
-  const stop = () => void page.close().catch(() => undefined);
+  const stop = () => void page.close().catch(() => undefined); // already closed
   opts.signal?.addEventListener("abort", stop, { once: true });
-  const ctx: Ctx = {
+  const ctx: ReplayContext = {
     page,
     workflow,
     vars: new Map(),

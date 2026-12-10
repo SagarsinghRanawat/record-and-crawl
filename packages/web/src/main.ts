@@ -38,7 +38,7 @@ console.log("Press Ctrl+C to stop.");
 if (!values["no-open"]) {
   const [cmd, args] = openCommand(server.url);
   spawn(cmd, args, { detached: true, stdio: "ignore" })
-    .on("error", () => undefined)
+    .on("error", () => undefined) // no browser to open: the URL is printed above
     .unref();
 }
 

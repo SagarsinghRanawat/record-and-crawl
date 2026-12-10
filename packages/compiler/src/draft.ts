@@ -107,9 +107,11 @@ interface WorkflowDocumentParts {
   steps: WorkflowStep[];
 }
 
-const assertNever = (value: never): never => {
-  throw new Error(`Unhandled recorded action: ${JSON.stringify(value)}`);
-};
+/** Keeps the switch exhaustive while a Recording with an action this version does not know is still compiled, without it. */
+function skipUnknownAction(_action: never): WorkflowStep[] {
+  void _action;
+  return [];
+}
 
 function createIdAllocator(): IdAllocator {
   const ids = new Set<string>();
@@ -201,7 +203,7 @@ function stepsForAction(ctx: DraftContext, act: RecordedActionInput): WorkflowSt
     case "keyUp":
       return [{ id: ctx.id(`${s.type === "keyDown" ? "key-down" : "key-up"}-${s.key}`), type: s.type, key: s.key }];
     default:
-      return assertNever(s);
+      return skipUnknownAction(s);
   }
 }
 

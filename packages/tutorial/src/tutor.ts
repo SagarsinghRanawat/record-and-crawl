@@ -63,10 +63,10 @@ const singular = (noun: string) => noun.replace(/s$/, "");
 /** The learner's progress and the live recording session; every stage of the tutorial reads and updates this. */
 interface Tutor {
   opts: TutorialOptions;
-  all: Lesson[];
-  li: number;
+  lessons: Lesson[];
+  lessonIndex: number;
   steps: Step[];
-  si: number;
+  stepIndex: number;
   feedback: CoachView["feedback"];
   result: { view: CoachView; passed: boolean } | null;
   restarting: boolean;
@@ -90,8 +90,8 @@ function sessionOf(t: Tutor): RecordingSession {
 
 // ── Where the learner is ──────────────────────────────────────────────────
 
-const lesson = (t: Tutor) => t.all[t.li]!;
-const step = (t: Tutor) => t.steps[t.si]!;
+const lesson = (t: Tutor) => t.lessons[t.lessonIndex]!;
+const step = (t: Tutor) => t.steps[t.stepIndex]!;
 const lessonUrl = (t: Tutor, path: string) => new URL(path, t.opts.siteUrl).toString();
 
 function pathOf(u: string): string {
@@ -159,10 +159,10 @@ function view(t: Tutor): CoachView {
   const s = step(t);
   if (s.kind === "result" && t.result) return t.result.view;
   const counted = t.steps.length - 1; // the result is not a step
-  const text = t.si === 0 ? `${l.intro}\n\n${stepText(t, s)}` : stepText(t, s);
+  const text = t.stepIndex === 0 ? `${l.intro}\n\n${stepText(t, s)}` : stepText(t, s);
   const v: CoachView = {
-    title: `Tutorial · Lesson ${t.li + 1} of ${t.all.length}: ${l.title}`,
-    progress: `Step ${t.si + 1} of ${counted}`,
+    title: `Tutorial · Lesson ${t.lessonIndex + 1} of ${t.lessons.length}: ${l.title}`,
+    progress: `Step ${t.stepIndex + 1} of ${counted}`,
     text,
     buttons: stepButtons(t, s),
   };
@@ -172,13 +172,13 @@ function view(t: Tutor): CoachView {
   return v;
 }
 
-function show(t: Tutor, fb?: CoachView["feedback"]): void {
-  t.feedback = fb;
+function show(t: Tutor, feedback?: CoachView["feedback"]): void {
+  t.feedback = feedback;
   void sessionOf(t).setCoach(view(t));
 }
 
 function advance(t: Tutor, text: string): void {
-  t.si += 1;
+  t.stepIndex += 1;
   show(t, { tone: "ok", text: `✓ ${text}` });
 }
 
@@ -187,13 +187,13 @@ function refuse(t: Tutor, text: string): string {
   return text;
 }
 
-async function restartLesson(t: Tutor, index: number, fb?: CoachView["feedback"]): Promise<void> {
+async function restartLesson(t: Tutor, index: number, feedback?: CoachView["feedback"]): Promise<void> {
   t.restarting = true;
-  t.li = index;
+  t.lessonIndex = index;
   t.steps = stepsFor(lesson(t));
-  t.si = 0;
+  t.stepIndex = 0;
   t.result = null;
-  t.feedback = fb;
+  t.feedback = feedback;
   try {
     await sessionOf(t).setCoach(view(t));
     await sessionOf(t).restart(lessonUrl(t, lesson(t).startPath));
@@ -343,7 +343,7 @@ async function onFinish(t: Tutor, recording: Recording): Promise<string | undefi
   const check = await checkLessonRecording(t, recording);
   t.result = resultView(t, check, recording);
   if (t.result.passed) t.completed.add(lesson(t).id);
-  t.si = t.steps.length - 1;
+  t.stepIndex = t.steps.length - 1;
   show(t);
   return undefined;
 }
@@ -351,15 +351,15 @@ async function onFinish(t: Tutor, recording: Recording): Promise<string | undefi
 function onButton(t: Tutor, id: string): void {
   const s = step(t);
   if (id === "retry") {
-    void restartLesson(t, t.li, { tone: "info", text: "Lesson restarted." });
+    void restartLesson(t, t.lessonIndex, { tone: "info", text: "Lesson restarted." });
     return;
   }
   if (id === "no-next" && s.kind === "next" && !lesson(t).next) {
     advance(t, "Right: nothing to mark. The crawler reads this one page and stops.");
     return;
   }
-  if (id === "next-lesson" && s.kind === "result" && t.result?.passed && t.li + 1 < t.all.length) {
-    void restartLesson(t, t.li + 1);
+  if (id === "next-lesson" && s.kind === "result" && t.result?.passed && t.lessonIndex + 1 < t.lessons.length) {
+    void restartLesson(t, t.lessonIndex + 1);
     return;
   }
   if (id === "finish-tutorial") void sessionOf(t).stop();
@@ -377,7 +377,7 @@ function coachFor(t: Tutor): Coach {
 // ── The result panel ──────────────────────────────────────────────────────
 
 function resultButtons(t: Tutor, passed: boolean): NonNullable<CoachView["buttons"]> {
-  const last = t.li + 1 >= t.all.length;
+  const last = t.lessonIndex + 1 >= t.lessons.length;
   const retry = { id: "retry", label: "Do this lesson again" };
   if (!passed) return [retry];
   return [last ? { id: "finish-tutorial", label: "Finish tutorial", primary: true } : { id: "next-lesson", label: "Next lesson", primary: true }, retry];
@@ -403,7 +403,7 @@ function resultView(t: Tutor, check: ReplaySummary, recording: Recording): { vie
   const n = check.items.length;
   const passed = check.ok && n === l.expected.items && check.pages === l.expected.pages;
   const v: CoachView = {
-    title: `Tutorial · Lesson ${t.li + 1} of ${t.all.length}: result`,
+    title: `Tutorial · Lesson ${t.lessonIndex + 1} of ${t.lessons.length}: result`,
     progress: passed ? "Lesson complete" : "Not quite",
     text: `The crawler replayed your recording on its own and found ${n} ${l.noun} on ${pages(check.pages)}.`,
     buttons: resultButtons(t, passed),
@@ -440,7 +440,7 @@ function onTutorialNavigation(t: Tutor, frame: Frame): void {
   }
   if (!path || path === l.startPath || path === l.listPath) return;
   setTimeout(() => {
-    void restartLesson(t, t.li, {
+    void restartLesson(t, t.lessonIndex, {
       tone: "error",
       text: "That click opened a different page, so the lesson started again. Clicks in Record mode are followed like a normal browser: to mark something, press a “Mark …” button in the toolbar first.",
     });
@@ -452,10 +452,10 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
   const li = opts.startLesson ?? 0;
   const t: Tutor = {
     opts,
-    all,
-    li,
+    lessons: all,
+    lessonIndex: li,
     steps: stepsFor(all[li]!),
-    si: 0,
+    stepIndex: 0,
     feedback: undefined,
     result: null,
     restarting: false,
