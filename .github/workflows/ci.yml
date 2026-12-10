@@ -50,4 +50,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t webcrawler-ci .
-      - run: docker run --rm --ipc=host webcrawler-ci
+      # Docker's default seccomp profile blocks the namespaces Chrome's sandbox needs; this is Playwright's
+      # documented profile that allows them (docker/seccomp_profile.json, from microsoft/playwright).
+      - run: docker run --rm --ipc=host --security-opt seccomp=docker/seccomp_profile.json webcrawler-ci
