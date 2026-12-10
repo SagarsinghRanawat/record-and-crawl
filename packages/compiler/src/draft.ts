@@ -19,7 +19,7 @@ import {
   type Issue,
   type RequestIdentity,
 } from "@webcrawler/dsl";
-import type { FieldMarkInput, RecordedActionInput, RecordingInput } from "./input.js";
+import type { FieldMarkInput, RecordedActionInput, RecordedStepInput, RecordingInput } from "./input.js";
 
 export interface DraftOptions {
   /** ISO 3166-1 alpha-2, e.g. "GB". */
@@ -44,14 +44,24 @@ export interface DraftResult {
 
 type FieldType = "string" | "date" | "number" | "url";
 
+const FILINGS_FIELD_TYPES: Readonly<Record<string, FieldType>> = { document_url: "url", filing_date: "date", period_end: "date" };
+
+const isLinkOrFile = (f: FieldMarkInput): boolean => Boolean(f.file) || f.attribute === "href" || f.attribute === "src";
+
 /** Filings: by name. Custom keys: a link address (href/src) or a file is a url, anything else a string. */
 const fieldType = (f: FieldMarkInput, schema: FieldSchema): FieldType => {
-  if (schema === "filings") return f.field === "document_url" ? "url" : f.field === "filing_date" || f.field === "period_end" ? "date" : "string";
-  return f.file || f.attribute === "href" || f.attribute === "src" ? "url" : "string";
+  if (schema === "filings") return FILINGS_FIELD_TYPES[f.field] ?? "string";
+  return isLinkOrFile(f) ? "url" : "string";
 };
 
-const transformsFor = (type: FieldType): FieldExtraction["transforms"] =>
-  type === "url" ? ["trim", "absoluteUrl"] : type === "date" ? ["trim", "date"] : ["trim"];
+const FIELD_TRANSFORMS: Readonly<Record<FieldType, FieldExtraction["transforms"]>> = {
+  url: ["trim", "absoluteUrl"],
+  date: ["trim", "date"],
+  string: ["trim"],
+  number: ["trim"],
+};
+
+const transformsFor = (type: FieldType): FieldExtraction["transforms"] => FIELD_TRANSFORMS[type];
 
 export function slug(text: string, max = 40): string {
   return (
@@ -79,136 +89,207 @@ function sameSelectors(a: unknown, b: unknown): boolean {
   return flat(b).some((x) => A.has(x));
 }
 
-export function compileDraft(recording: RecordingInput, opts: DraftOptions): DraftResult {
-  const warnings: string[] = [];
+interface DraftContext {
+  id: IdAllocator;
+  warnings: string[];
+  schema: FieldSchema;
+  annotations: RecordingInput["annotations"];
+}
+
+type IdAllocator = (base: string) => string;
+
+type ClickStep = Extract<RecordedStepInput, { type: "click" }>;
+
+interface WorkflowDocumentParts {
+  recording: RecordingInput;
+  opts: DraftOptions;
+  target: Record<string, unknown>;
+  steps: WorkflowStep[];
+}
+
+const assertNever = (value: never): never => {
+  throw new Error(`Unhandled recorded action: ${JSON.stringify(value)}`);
+};
+
+function createIdAllocator(): IdAllocator {
   const ids = new Set<string>();
-  const id = (base: string) => {
+  return (base) => {
     let candidate = slug(base, 56);
     for (let n = 2; ids.has(candidate); n++) candidate = `${slug(base, 52)}-${n}`;
     ids.add(candidate);
     return candidate;
   };
+}
 
-  const a = recording.annotations;
+/** The time of the first annotation: actions recorded after it are not navigation. */
+function annotationCutoff(annotations: RecordingInput["annotations"]): number {
+  const times = [annotations.list?.at, annotations.nextPage?.at, ...annotations.fields.map((f) => f.at)];
+  const marked = times.filter((t): t is number => t !== undefined);
+  return marked.length ? Math.min(...marked) : Infinity;
+}
 
-  const schema: FieldSchema = a.schema ?? "filings";
-  const annotationTimes = [a.list?.at, a.nextPage?.at, ...a.fields.map((f) => f.at)].filter((t): t is number => t !== undefined);
-  const cutoff = annotationTimes.length ? Math.min(...annotationTimes) : Infinity;
+const label = (act: RecordedActionInput): string =>
+  act.label || ("fingerprint" in act.step ? act.step.fingerprint.text : undefined) || act.step.type;
 
-  // ── Navigation steps from recorded actions ────────────────────────────────
-  const steps: WorkflowStep[] = [
-    {
-      id: id("set-viewport"),
-      type: "setViewport",
-      width: recording.viewport.width,
-      height: recording.viewport.height,
-      deviceScaleFactor: 1,
-      isMobile: false,
-      hasTouch: false,
-      isLandscape: false,
-    },
-  ];
-
-  const label = (act: RecordedActionInput) =>
-    act.label || ("fingerprint" in act.step ? act.step.fingerprint.text : undefined) || act.step.type;
-
-  for (const act of recording.actions) {
-    const s = act.step;
-    if (act.at > cutoff && act.seq !== 1) {
-      warnings.push(`dropped ${s.type} #${act.seq} ("${label(act)}"): recorded after annotation started`);
-      continue;
-    }
-    if (s.type === "click" && a.nextPage && sameSelectors(s.selectors, a.nextPage.selectors)) {
-      warnings.push(`dropped click #${act.seq} on the next-page control: pagination handles it`);
-      continue;
-    }
-    if (s.type === "click" && s.interactive === false && !s.assertedEvents) {
-      warnings.push(`dropped click #${act.seq} ("${label(act)}"): not on a link, button or control, and nothing happened`);
-      continue;
-    }
-    switch (s.type) {
-      case "navigate":
-        steps.push({ id: id(act.seq === 1 ? `open-${new URL(s.url).pathname.split("/").filter(Boolean).pop() ?? "page"}` : `go-${s.url}`), type: "navigate", url: s.url });
-        break;
-      case "click":
-        // A click in a dialog closes or answers a pop-up, which a site may show on one visit and not the next: the
-        // Replay clicks it when it appears and goes on without it otherwise. Other clicks wait for their element.
-        if (!s.inDialog) steps.push({ id: id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors });
-        steps.push({
-          id: id(`click-${label(act)}`),
-          type: "click",
-          selectors: s.selectors,
-          fingerprint: s.fingerprint,
-          offsetX: s.offsetX,
-          offsetY: s.offsetY,
-          ...(s.assertedEvents ? { assertedEvents: s.assertedEvents } : {}),
-          ...(s.inDialog ? { optional: true } : {}),
-        });
-        break;
-      case "hover":
-        steps.push({ id: id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors });
-        steps.push({ id: id(`hover-${label(act)}`), type: "hover", selectors: s.selectors, fingerprint: s.fingerprint });
-        break;
-      case "change":
-        steps.push({ id: id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors });
-        steps.push({ id: id(`fill-${label(act)}`), type: "change", selectors: s.selectors, fingerprint: s.fingerprint, value: s.value });
-        break;
-      case "keyDown":
-      case "keyUp":
-        steps.push({ id: id(`${s.type === "keyDown" ? "key-down" : "key-up"}-${s.key}`), type: s.type, key: s.key });
-        break;
-    }
-  }
-
-  // ── Extraction ────────────────────────────────────────────────────────────
-  const extraction = (f: FieldMarkInput, relative: boolean): FieldExtraction => {
-    const e: FieldExtraction = { field: f.field, transforms: transformsFor(fieldType(f, schema)) };
-    const selectors = relative ? f.relativeSelectors : f.selectors;
-    if (selectors && selectors.length) e.selectors = selectors;
-    if (f.attribute) e.attribute = f.attribute;
-    return e;
+function viewportStep(recording: RecordingInput, id: IdAllocator): WorkflowStep {
+  return {
+    id: id("set-viewport"),
+    type: "setViewport",
+    width: recording.viewport.width,
+    height: recording.viewport.height,
+    deviceScaleFactor: 1,
+    isMobile: false,
+    hasTouch: false,
+    isLandscape: false,
   };
+}
+
+/** Why an action adds no step, or undefined when it does. */
+function dropReason(ctx: DraftContext, act: RecordedActionInput, cutoff: number): string | undefined {
+  const s = act.step;
+  const { nextPage } = ctx.annotations;
+  if (act.at > cutoff && act.seq !== 1) return `dropped ${s.type} #${act.seq} ("${label(act)}"): recorded after annotation started`;
+  if (s.type === "click" && nextPage && sameSelectors(s.selectors, nextPage.selectors)) {
+    return `dropped click #${act.seq} on the next-page control: pagination handles it`;
+  }
+  if (s.type === "click" && s.interactive === false && !s.assertedEvents) {
+    return `dropped click #${act.seq} ("${label(act)}"): not on a link, button or control, and nothing happened`;
+  }
+  return undefined;
+}
+
+function navigateStepId(seq: number, url: string): string {
+  if (seq !== 1) return `go-${url}`;
+  return `open-${new URL(url).pathname.split("/").filter(Boolean).pop() ?? "page"}`;
+}
+
+function clickSteps(ctx: DraftContext, act: RecordedActionInput, s: ClickStep): WorkflowStep[] {
+  // A click in a dialog closes or answers a pop-up, which a site may show on one visit and not the next: the
+  // Replay clicks it when it appears and goes on without it otherwise. Other clicks wait for their element.
+  const wait: WorkflowStep[] = s.inDialog ? [] : [{ id: ctx.id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors }];
+  const click: WorkflowStep = {
+    id: ctx.id(`click-${label(act)}`),
+    type: "click",
+    selectors: s.selectors,
+    fingerprint: s.fingerprint,
+    offsetX: s.offsetX,
+    offsetY: s.offsetY,
+    ...(s.assertedEvents ? { assertedEvents: s.assertedEvents } : {}),
+    ...(s.inDialog ? { optional: true } : {}),
+  };
+  return [...wait, click];
+}
+
+function stepsForAction(ctx: DraftContext, act: RecordedActionInput): WorkflowStep[] {
+  const s = act.step;
+  switch (s.type) {
+    case "navigate":
+      return [{ id: ctx.id(navigateStepId(act.seq, s.url)), type: "navigate", url: s.url }];
+    case "click":
+      return clickSteps(ctx, act, s);
+    case "hover":
+      return [
+        { id: ctx.id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors },
+        { id: ctx.id(`hover-${label(act)}`), type: "hover", selectors: s.selectors, fingerprint: s.fingerprint },
+      ];
+    case "change":
+      return [
+        { id: ctx.id(`wait-${label(act)}`), type: "waitForElement", selectors: s.selectors },
+        { id: ctx.id(`fill-${label(act)}`), type: "change", selectors: s.selectors, fingerprint: s.fingerprint, value: s.value },
+      ];
+    case "keyDown":
+    case "keyUp":
+      return [{ id: ctx.id(`${s.type === "keyDown" ? "key-down" : "key-up"}-${s.key}`), type: s.type, key: s.key }];
+    default:
+      return assertNever(s);
+  }
+}
+
+function navigationSteps(ctx: DraftContext, actions: RecordedActionInput[], cutoff: number): WorkflowStep[] {
+  const steps: WorkflowStep[] = [];
+  for (const act of actions) {
+    const reason = dropReason(ctx, act, cutoff);
+    if (reason) ctx.warnings.push(reason);
+    else steps.push(...stepsForAction(ctx, act));
+  }
+  return steps;
+}
+
+function fieldExtraction(f: FieldMarkInput, relative: boolean, schema: FieldSchema): FieldExtraction {
+  const e: FieldExtraction = { field: f.field, transforms: transformsFor(fieldType(f, schema)) };
+  const selectors = relative ? f.relativeSelectors : f.selectors;
+  if (selectors && selectors.length) e.selectors = selectors;
+  if (f.attribute) e.attribute = f.attribute;
+  return e;
+}
+
+/** Page fields, then item fields, then downloads. */
+function extractionSteps(ctx: DraftContext): WorkflowStep[] {
+  const { annotations: a, schema } = ctx;
   const itemFields = a.fields.filter((f) => f.inItem && a.list);
   const pageFields = a.fields.filter((f) => !(f.inItem && a.list));
   // Files to download: filings' document_url, or the custom fields marked "file" (the first one is the primary file).
   const files = [...new Set(a.fields.filter((f) => (schema === "filings" ? f.field === "document_url" : f.file)).map((f) => f.field))];
 
-  const recordSteps: WorkflowStep[] = [];
-  if (pageFields.length) recordSteps.push({ id: id("extract-page-fields"), type: "extract", fields: pageFields.map((f) => extraction(f, false)) });
-  if (itemFields.length) recordSteps.push({ id: id("extract-item-fields"), type: "extract", scope: "item", fields: itemFields.map((f) => extraction(f, true)) });
-  files.forEach((field, i) =>
-    recordSteps.push({ id: id(schema === "filings" ? "download-document" : `download-${field}`), type: "download", field, role: i === 0 ? "primary" : "attachment" }),
-  );
-
-  if (!a.fields.length) warnings.push("no fields were marked; the Workflow extracts nothing");
-
-  let body: WorkflowStep[];
-  if (a.list) {
-    steps.push({ id: id("wait-list"), type: "waitForElement", selectors: a.list.itemSelectors, operator: ">=", count: 1 });
-    body = [{ id: id("each-item"), type: "forEach", itemSelectors: a.list.itemSelectors, fingerprint: a.list.items[0]!.fingerprint, as: "item", steps: recordSteps }];
-  } else {
-    warnings.push("no list was marked; extracting a single Item from the page");
-    body = recordSteps;
+  const steps: WorkflowStep[] = [];
+  if (pageFields.length) {
+    steps.push({ id: ctx.id("extract-page-fields"), type: "extract", fields: pageFields.map((f) => fieldExtraction(f, false, schema)) });
   }
-  if (a.nextPage) {
-    steps.push({
-      id: id("pages"),
+  if (itemFields.length) {
+    steps.push({ id: ctx.id("extract-item-fields"), type: "extract", scope: "item", fields: itemFields.map((f) => fieldExtraction(f, true, schema)) });
+  }
+  files.forEach((field, i) => {
+    const stepId = ctx.id(schema === "filings" ? "download-document" : `download-${field}`);
+    steps.push({ id: stepId, type: "download", field, role: i === 0 ? "primary" : "attachment" });
+  });
+  return steps;
+}
+
+/** The wait for the marked list (when there is one) and the loop over its items around the extraction steps. */
+function listSteps(ctx: DraftContext, recordSteps: WorkflowStep[]): { before: WorkflowStep[]; body: WorkflowStep[] } {
+  const { list } = ctx.annotations;
+  if (!list) {
+    ctx.warnings.push("no list was marked; extracting a single Item from the page");
+    return { before: [], body: recordSteps };
+  }
+  const wait: WorkflowStep = { id: ctx.id("wait-list"), type: "waitForElement", selectors: list.itemSelectors, operator: ">=", count: 1 };
+  const eachItem: WorkflowStep = {
+    id: ctx.id("each-item"),
+    type: "forEach",
+    itemSelectors: list.itemSelectors,
+    fingerprint: list.items[0]!.fingerprint,
+    as: "item",
+    steps: recordSteps,
+  };
+  return { before: [wait], body: [eachItem] };
+}
+
+function crawlSteps(ctx: DraftContext, recordSteps: WorkflowStep[], maxPages: number | undefined): WorkflowStep[] {
+  const { list, nextPage } = ctx.annotations;
+  const { before, body } = listSteps(ctx, recordSteps);
+  if (nextPage) {
+    const pages: WorkflowStep = {
+      id: ctx.id("pages"),
       type: "paginate",
       strategy: "nextButton",
-      selectors: a.nextPage.selectors,
-      fingerprint: a.nextPage.fingerprint,
-      maxPages: opts.maxPages ?? 100,
+      selectors: nextPage.selectors,
+      fingerprint: nextPage.fingerprint,
+      maxPages: maxPages ?? 100,
       steps: body,
-    });
-  } else {
-    if (a.list) warnings.push("a list was marked but no next-page control; only the first page will be crawled");
-    steps.push(...body);
+    };
+    return [...before, pages];
   }
+  if (list) ctx.warnings.push("a list was marked but no next-page control; only the first page will be crawled");
+  return [...before, ...body];
+}
 
-  // ── Workflow document ─────────────────────────────────────────────────────────
+function draftTarget(ctx: DraftContext): Record<string, unknown> {
+  const { annotations: a, schema } = ctx;
   const byName = new Map(a.fields.map((f) => [f.field, f]));
   const fieldNames = [...byName.keys()];
-  if (schema === "filings" && !fieldNames.includes("document_url")) warnings.push("document_url was not marked; mark the document link and make the Recording again");
+  if (schema === "filings" && !fieldNames.includes("document_url")) {
+    ctx.warnings.push("document_url was not marked; mark the document link and make the Recording again");
+  }
   const target: Record<string, unknown> = {
     schema,
     fields: fieldNames.map((name) => ({
@@ -221,12 +302,15 @@ export function compileDraft(recording: RecordingInput, opts: DraftOptions): Dra
   };
   const dedupeKey = a.dedupeKey ?? defaultDedupeKey(schema, fieldNames);
   if (dedupeKey) target.dedupeKey = dedupeKey;
+  return target;
+}
 
+function workflowDocument({ recording, opts, target, steps }: WorkflowDocumentParts): Record<string, unknown> {
   // `flowId` is the key a saved Workflow file uses, so the value keeps that name.
   const flowId = opts.workflowId ?? defaultWorkflowId(recording.startUrl);
   // The identity given in the options wins over the one used while recording.
   const request = opts.request ?? recording.request;
-  const workflow: Record<string, unknown> = {
+  return {
     flowFormat: WORKFLOW_FORMAT,
     flowId,
     version: 1,
@@ -237,8 +321,23 @@ export function compileDraft(recording: RecordingInput, opts: DraftOptions): Dra
     ...(recording.selectorAttribute ? { selectorAttribute: recording.selectorAttribute } : {}),
     strategies: [{ id: "ui", kind: "ui", steps }],
   };
+}
+
+export function compileDraft(recording: RecordingInput, opts: DraftOptions): DraftResult {
+  const annotations = recording.annotations;
+  const ctx: DraftContext = { id: createIdAllocator(), warnings: [], schema: annotations.schema ?? "filings", annotations };
+  const cutoff = annotationCutoff(annotations);
+
+  const steps: WorkflowStep[] = [viewportStep(recording, ctx.id)];
+  steps.push(...navigationSteps(ctx, recording.actions, cutoff));
+  const recordSteps = extractionSteps(ctx);
+  if (!annotations.fields.length) ctx.warnings.push("no fields were marked; the Workflow extracts nothing");
+  steps.push(...crawlSteps(ctx, recordSteps, opts.maxPages));
+
+  const target = draftTarget(ctx);
+  const workflow = workflowDocument({ recording, opts, target, steps });
 
   const result = validateWorkflow(workflow);
   const draft = result.ok ? (result.workflow as unknown as Record<string, unknown>) : workflow;
-  return { workflow: draft, valid: result.ok, issues: result.ok ? [] : result.issues, warnings };
+  return { workflow: draft, valid: result.ok, issues: result.ok ? [] : result.issues, warnings: ctx.warnings };
 }
