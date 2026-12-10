@@ -99,7 +99,7 @@ function startJob(state: RunnerState, j: Omit<Job, "startedAt">, work: (ctx: Job
   state.control = undefined;
   const ctx = jobContextFor(state, mine);
   work(ctx).catch((e: unknown) => ctx.update({ phase: "failed", message: (e as Error).message }));
-  return job;
+  return state.job ?? job; // what the work's synchronous part made of it (the Recording folder's id), as before
 }
 
 async function stopJob(state: RunnerState): Promise<Job | null> {

@@ -15,7 +15,7 @@ async function restoreWindow(page: Page, state: "normal" | "maximized"): Promise
     await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
     if (state === "maximized") await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "maximized" } });
   } finally {
-    await cdp.detach().catch(() => undefined);
+    await cdp.detach().catch(() => undefined); // the session is already gone with its page
   }
 }
 
