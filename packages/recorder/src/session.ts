@@ -180,29 +180,33 @@ export async function startRecording(opts: RecordingOptions): Promise<RecordingS
   const selectorAttribute = opts.selectorAttribute ?? "data-testid";
   const schema: FieldSchema = opts.schema ?? "custom";
 
-  // `s` is built once the page exists; the toolbar can only call its channel after that.
-  await installToolbar(context, { opts, selectorAttribute, schema }, (page, msg) => handleChannelMessage(s, page, msg));
+  const started: { session?: Session } = {};
+  // A message before the session exists (the blank first page) is not from a page the person uses: ignore it.
+  await installToolbar(context, { opts, selectorAttribute, schema }, (page, msg) =>
+    started.session ? handleChannelMessage(started.session, page, msg) : undefined,
+  );
 
   const page = await context.newPage();
   const browserParts = { browser, context, page, headless, fitWindow, viewport };
-  const s = newSession({ opts, settings, folder, selectorAttribute, schema, settle, ...browserParts });
-  page.on("framenavigated", (frame) => onFrameNavigated(s, frame));
+  const session = newSession({ opts, settings, folder, selectorAttribute, schema, settle, ...browserParts });
+  started.session = session;
+  page.on("framenavigated", (frame) => onFrameNavigated(session, frame));
   page.on("close", () => {
-    if (!s.done) finalize(s, "aborted").catch(() => undefined);
+    if (!session.done) finalize(session, "aborted").catch(() => undefined);
   });
 
-  await begin(s, opts.url);
+  await begin(session, opts.url);
   // Opened by a background process, the window would otherwise stay behind the user's browser.
-  await focus(s);
+  await focus(session);
 
   return {
     page,
     finished,
-    stop: () => finalize(s, "aborted"),
-    current: () => current(s),
-    restart: (url) => restart(s, url),
-    setCoach: (view) => setCoach(s, view),
-    focus: () => focus(s),
+    stop: () => finalize(session, "aborted"),
+    current: () => current(session),
+    restart: (url) => restart(session, url),
+    setCoach: (view) => setCoach(session, view),
+    focus: () => focus(session),
   };
 }
 
@@ -429,11 +433,15 @@ function buildRecording(s: Session, status: RecordingStatus, end: { finalUrl: st
 }
 
 async function pageUrlAndTitle(s: Session): Promise<{ finalUrl: string; title: string }> {
+  let finalUrl = s.startUrl;
+  let title = "";
   try {
-    return { finalUrl: s.page.url(), title: await s.page.title() };
+    finalUrl = s.page.url();
+    title = await s.page.title();
   } catch {
-    return { finalUrl: s.startUrl, title: "" }; // the page is already closed: keep the start URL and no title
+    // the page is already closed: keep what was read so far
   }
+  return { finalUrl, title };
 }
 
 async function current(s: Session): Promise<Recording> {
