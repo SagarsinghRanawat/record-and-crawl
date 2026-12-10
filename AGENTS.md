@@ -38,6 +38,10 @@ Settled decisions are in [docs/adr](docs/adr); the overall design and phase plan
 - **One engine for every Replay**: a Recording uses plain Playwright (`launchBrowser`); every Replay (Unattended test,
   scheduled, Watch replay) runs the Workflow JSON through Crawlee (`packages/executor/src/engine.ts`) with its defaults,
   disguise included ([ADR 0004](docs/adr/0004-crawlee-runs-every-replay.md)). Do not add a second way to run a Workflow.
+- **No downloads the project does not need**: it runs on the Chrome already installed on the computer. Do not install
+  browsers, browser drivers or system packages (`npx playwright install`, `install-deps`, chromedriver, Edge drivers,
+  etc.), and add no dependency that downloads binaries when installed. If a task truly needs one, stop and ask first:
+  name what would be downloaded, from where, about how large, why it is needed, and what happens without it.
 - **The recorder saves only what the person did**: events a page fires on its own (`isTrusted === false`) are ignored.
 - **Licenses**: no GPL, AGPL or SSPL dependencies; LGPL and permissive licenses are fine.
 - **Commit messages** say what changed for the user, in plain English (see `git log`).

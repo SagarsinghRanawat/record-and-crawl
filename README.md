@@ -6,7 +6,8 @@ Flow format: [ADR 0001](docs/adr/0001-flow-format.md).
 
 ## Quick start
 
-Requires Node 22+ and Chrome or Edge (or run `npx playwright install chromium` once).
+Requires Node 22+ and Google Chrome. Nothing else is downloaded: `npm install` fetches no browser or driver, and the
+crawler uses the Chrome already on the computer (set `WEBCRAWLER_BROWSER_CHANNEL=msedge` to use Edge instead).
 
 ```sh
 npm install
@@ -41,7 +42,7 @@ All settings are optional environment variables. An invalid value stops the comm
 
 | Variable | Default | What it does |
 |---|---|---|
-| `WEBCRAWLER_BROWSER_CHANNEL` | unset | Browser to use: `chromium` (Playwright's bundled one), `chrome` or `msedge`. Unset: bundled Chromium, then Chrome, then Edge. |
+| `WEBCRAWLER_BROWSER_CHANNEL` | unset | Browser to use: `chromium` (Playwright's bundled one), `chrome` or `msedge`. Unset: Playwright's bundled Chromium if it was installed, otherwise Chrome. |
 | `WEBCRAWLER_SNAPSHOT_MAX_MB` | `2` | Largest page snapshot kept for one action. A larger one is skipped; the action is still recorded, with a note. |
 | `WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB` | `50` | Total size of the page snapshots kept for one Recording. Past it, further snapshots are skipped and noted the same way. |
 

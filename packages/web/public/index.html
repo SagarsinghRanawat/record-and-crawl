@@ -120,7 +120,7 @@
           <option value="custom">My own keys: name each value as you mark it</option>
           <option value="filings">Filings preset: title, filing_date, document_url, …</option>
         </select>
-        <label for="ua">User-Agent <small>how the browser names itself; empty keeps Chrome’s own</small></label>
+        <label for="ua">User-Agent <small>how the browser names itself; empty uses the crawler’s default</small></label>
         <input id="ua" maxlength="300" placeholder="e.g. Example Research research@example.com">
         <label for="headers">Extra headers <small>one per line, Name: value</small></label>
         <textarea id="headers" rows="3" placeholder="From: research@example.com&#10;Accept-Language: en-GB"></textarea>
@@ -157,7 +157,7 @@
   <form method="dialog" id="identity-form">
     <h2>Request headers</h2>
     <div class="hint" id="identity-name"></div>
-    <label for="d-ua">User-Agent <small>how the browser names itself; empty keeps Chrome’s own</small></label>
+    <label for="d-ua">User-Agent <small>how the browser names itself; empty uses the crawler’s default</small></label>
         <input id="d-ua" maxlength="300" placeholder="e.g. Example Research research@example.com">
         <label for="d-headers">Extra headers <small>one per line, Name: value</small></label>
         <textarea id="d-headers" rows="3" placeholder="From: research@example.com&#10;Accept-Language: en-GB"></textarea>

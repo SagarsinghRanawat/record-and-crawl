@@ -3,7 +3,7 @@
  */
 
 export interface Settings {
-  /** Browser to use: "chromium" (bundled), "chrome", "msedge", … Unset: bundled Chromium, then Chrome, then Edge. */
+  /** Browser to use: "chromium" (bundled), "chrome", "msedge", … Unset: bundled Chromium if installed, otherwise Chrome. */
   browserChannel: string | undefined;
   /** A page snapshot larger than this is skipped (the action is still recorded). */
   snapshotMaxBytes: number;
