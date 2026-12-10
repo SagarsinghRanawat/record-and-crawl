@@ -42,7 +42,7 @@ export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => 
       ...(opts.identity?.userAgent ? { userAgent: opts.identity.userAgent } : {}),
       launchOptions: {
         chromiumSandbox: CHROME_SANDBOX,
-        ...(channel && channel !== "chromium" ? { channel } : {}),
+        channel, // always named, so a hidden "chromium" is the full browser, not the headless shell
         ...(opts.slowMo ? { slowMo: opts.slowMo } : {}),
       },
     },

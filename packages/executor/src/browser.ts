@@ -33,11 +33,12 @@ export async function launchBrowser(opts: LaunchBrowserOptions = {}): Promise<Br
   const launch: LaunchOptions = { headless: opts.headless ?? true, chromiumSandbox: CHROME_SANDBOX };
   if (opts.slowMo !== undefined) launch.slowMo = opts.slowMo;
   if (opts.args) launch.args = opts.args;
-  if (channel !== "chromium") launch.channel = channel;
+  // Always named: "chromium" then runs the full Chromium hidden, not the stripped-down headless shell.
+  launch.channel = channel;
   try {
     return await chromium.launch(launch);
   } catch (e) {
-    throw new Error(`No usable Chromium-based browser.\n${channel}: ${(e as Error).message.split("\n")[0]}\nInstall one with: npx playwright install chromium`, { cause: e });
+    throw new Error(`No usable Chromium-based browser.\n${channel}: ${(e as Error).message.split("\n")[0]}\nInstall Google Chrome, or pick another browser with WEBCRAWLER_BROWSER_CHANNEL.`, { cause: e });
   }
 }
 
