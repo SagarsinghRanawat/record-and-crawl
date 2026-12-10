@@ -1,14 +1,14 @@
 /**
- * Minimal replay (Phase 3): runs a Workflow's first `ui` strategy in a Playwright browser, with no LLM and no network beyond
- * the target site. It proves a Workflow works end to end. Phase 4 grows this into the full executor (Crawlee, http mode,
- * downloads, API requests, fingerprint scoring, incremental Replays).
+ * The step interpreter: runs a Workflow's first `ui` strategy, step by step, on the page the engine (engine.ts,
+ * Crawlee) opens. The Workflow JSON is the whole script. Every Replay comes through here: the Unattended test,
+ * scheduled Replays and the Watch replay.
  *
  * Supported: setViewport, navigate, waitForElement, click, doubleClick, hover, change, keyDown/keyUp, scroll,
  *            forEach, extract, paginate(nextButton). Others are reported as skipped.
  */
 import type { Workflow, WorkflowStep } from "@webcrawler/dsl";
-import type { Browser, Locator, Page } from "playwright";
-import { identityContextOptions, launchBrowser } from "./browser.js";
+import type { Locator, Page } from "playwright";
+import { onEnginePage } from "./engine.js";
 import { bringWindowToFront } from "./window.js";
 import { resolveOnce, resolveWithin, toLocator, type Root, type Selector } from "./locators.js";
 import { applyRegex, applyTransforms } from "./transforms.js";
@@ -35,8 +35,6 @@ export interface ReplayOptions {
   /** Stop after this many Items (useful for quick checks). */
   maxItems?: number;
   onEvent?: (e: ReplayEvent) => void;
-  /** Reuse an existing browser (tests). */
-  browser?: Browser;
   /**
    * Watch mode: a visible window in front, slowed down, scrolling to and outlining each element before it is clicked
    * and each list entry as it is read, so a person can follow the replay.
@@ -445,46 +443,43 @@ export async function replayWorkflow(workflow: Workflow, opts: ReplayOptions = {
 
   const started = Date.now();
   const events: ReplayEvent[] = [];
-  const launch: { headless: boolean; channel?: string; slowMo?: number } = { headless: opts.headless ?? !opts.watch };
-  if (opts.watch) launch.slowMo = 120;
-  if (opts.channel !== undefined) launch.channel = opts.channel;
-  const browser = opts.browser ?? (await launchBrowser(launch));
-  const context = await browser.newContext(identityContextOptions(workflow.request));
-  const page = await context.newPage();
-  if (opts.watch && !launch.headless) await bringWindowToFront(page, "normal");
-  const stop = () => void context.close().catch(() => undefined);
-  opts.signal?.addEventListener("abort", stop, { once: true });
-  const ctx: Ctx = {
-    page,
-    workflow,
-    vars: new Map(),
-    item: null,
-    items: [],
-    opts,
-    skipped: new Set(),
-    absentPopups: [],
-    emit: (e) => {
-      events.push(e);
-      opts.onEvent?.(e);
-    },
-  };
-  try {
-    await runSteps(strategy.steps, ctx);
-    if (opts.watch) await new Promise((r) => setTimeout(r, 1500)); // let the watcher see the end
-  } catch (e) {
-    // Stopped on purpose (Item limit, or the signal) or the watcher closed the window: keep what was found.
-    const closed = opts.watch && page.isClosed();
-    if (!(e instanceof StopReplay) && !opts.signal?.aborted && !closed) {
-      if (e instanceof StepError && ctx.absentPopups.length)
-        e.message += `. A pop-up did not appear this time and was skipped (${ctx.absentPopups.join(", ")}); if the site needs it, record the Workflow again`;
-      throw e;
+  const headless = opts.headless ?? !opts.watch;
+  const engine = { headless, identity: workflow.request, ...(opts.watch ? { slowMo: 120 } : {}), ...(opts.channel ? { channel: opts.channel } : {}) };
+  const ctx = await onEnginePage(engine, async (page) => {
+    if (opts.watch && !headless) await bringWindowToFront(page, "normal");
+    const stop = () => void page.close().catch(() => undefined);
+    opts.signal?.addEventListener("abort", stop, { once: true });
+    const ctx: Ctx = {
+      page,
+      workflow,
+      vars: new Map(),
+      item: null,
+      items: [],
+      opts,
+      skipped: new Set(),
+      absentPopups: [],
+      emit: (e) => {
+        events.push(e);
+        opts.onEvent?.(e);
+      },
+    };
+    try {
+      await runSteps(strategy.steps, ctx);
+      if (opts.watch) await new Promise((r) => setTimeout(r, 1500)); // let the watcher see the end
+    } catch (e) {
+      // Stopped on purpose (Item limit, or the signal) or the watcher closed the window: keep what was found.
+      const closed = opts.watch && page.isClosed();
+      if (!(e instanceof StopReplay) && !opts.signal?.aborted && !closed) {
+        if (e instanceof StepError && ctx.absentPopups.length)
+          e.message += `. A pop-up did not appear this time and was skipped (${ctx.absentPopups.join(", ")}); if the site needs it, record the Workflow again`;
+        throw e;
+      }
+      if (!(e instanceof StopReplay)) ctx.ended = "stopped";
+    } finally {
+      opts.signal?.removeEventListener("abort", stop);
     }
-    if (!(e instanceof StopReplay)) ctx.ended = "stopped";
-  } finally {
-    opts.signal?.removeEventListener("abort", stop);
-    await context.close().catch(() => undefined);
-    if (!opts.browser) await browser.close();
-  }
+    return ctx;
+  });
   const ended = ctx.ended ?? "complete";
   const warnings = ctx.items.length === 0 && ended !== "stopped" ? [NO_ITEMS_WARNING] : [];
   return { items: ctx.items, events, durationMs: Date.now() - started, ended, warnings };

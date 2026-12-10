@@ -139,7 +139,6 @@ describe("local web server", () => {
         expect.stringMatching(/^20\+ Items from 2 pages in \d+\.\d s$/),
         "Ended: Stopped at the 20-Item limit; there may be more.",
         "✓ your 2 marked Items match",
-        "Ran in a hidden browser. A hidden Replay (Replay all, scheduled Replays) may still be refused by sites that block hidden browsers: try Replay all once, and use Watch replay if it fails.",
       ]),
     );
 

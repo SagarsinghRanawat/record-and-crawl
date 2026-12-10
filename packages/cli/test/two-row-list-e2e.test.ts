@@ -7,16 +7,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { Browser } from "playwright";
 import { compileDraft } from "@webcrawler/compiler";
 import type { Workflow } from "@webcrawler/dsl";
 import { FEED_ROWS, startFixtureSite, TWO_ROW_FILINGS, twoRowIndexPath, type FixtureSite } from "@webcrawler/fixture-site";
-import { launchBrowser, replayWorkflow } from "@webcrawler/executor";
+import { replayWorkflow } from "@webcrawler/executor";
 import { startRecording } from "@webcrawler/recorder";
 
 let site: FixtureSite;
 let dir: string;
-let browser: Browser;
 
 interface Recorded {
   status: string;
@@ -53,7 +51,6 @@ let ordinary: Recorded;
 beforeAll(async () => {
   site = await startFixtureSite();
   dir = mkdtempSync(join(tmpdir(), "wc-two-row-"));
-  browser = await launchBrowser();
   twoRow = await recordList(
     "/two-row-filings",
     "td.small",
@@ -68,7 +65,6 @@ beforeAll(async () => {
   ordinary = await recordList("/filings-feed?start=0", "li.feed-row", "li.feed-row .feed-title", [{ cell: "li.feed-row .feed-title", key: "title" }], "ordinary");
 }, 120_000);
 afterAll(async () => {
-  await browser.close();
   await site.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -81,7 +77,7 @@ describe("a list whose entries are every other row", () => {
   });
 
   it("replays exactly one Item per filing, none built from a company row", async () => {
-    const r = await replayWorkflow(twoRow.workflow, { browser });
+    const r = await replayWorkflow(twoRow.workflow);
     expect(r.items).toHaveLength(TWO_ROW_FILINGS.length);
     expect(r.items.map((i) => i.form)).toEqual(TWO_ROW_FILINGS.map((f) => f.form));
     expect(r.items.map((i) => i.html_url)).toEqual(TWO_ROW_FILINGS.map((f) => `${site.url}${twoRowIndexPath(f)}`));
@@ -93,7 +89,7 @@ describe("an ordinary list", () => {
   it("keeps its plain item selector and Item count", async () => {
     expect(ordinary.list.itemSelectors[0]).toEqual(["#feed > li.feed-row"]);
     expect(ordinary.list.count).toBe(5);
-    const r = await replayWorkflow(ordinary.workflow, { browser });
+    const r = await replayWorkflow(ordinary.workflow);
     expect(r.items.map((i) => i.title)).toEqual(FEED_ROWS.slice(0, 5).map((f) => f.title));
   });
 });

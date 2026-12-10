@@ -4,10 +4,9 @@
  * at the end of a lesson runs the Unattended test on the Recording and shows what the crawler extracted.
  */
 import { join } from "node:path";
-import { launchBrowser } from "@webcrawler/executor";
 import { startRecording, type Coach, type CoachView, type MarkEvent, type RecordingSession } from "@webcrawler/recorder";
 import { openRecordingFolder, runUnattendedTest, type Annotations, type RecordedAction, type Recording, type ReplaySummary } from "@webcrawler/recordings";
-import type { Browser, Page } from "playwright";
+import type { Page } from "playwright";
 import { FIELD_NAMES, lessons, type FieldStep, type Lesson } from "./lessons.js";
 
 export interface TutorialOptions {
@@ -70,11 +69,6 @@ export async function startTutorial(opts: TutorialOptions): Promise<TutorialHand
   let result: { view: CoachView; passed: boolean } | null = null;
   let restarting = false;
   const completed = new Set<string>();
-  let replayBrowser: Promise<Browser> | undefined;
-  // The Unattended test runs in a visible window, like the real one; tests run it hidden.
-  const hidden = opts.headless ?? false;
-  const replayBrowserOnce = () =>
-    (replayBrowser ??= launchBrowser(opts.channel ? { headless: hidden, channel: opts.channel } : { headless: hidden }));
 
   const lesson = () => all[li]!;
   const step = () => steps[si]!;
@@ -280,7 +274,7 @@ ${text}` });
       const folder = openRecordingFolder(join(opts.outDir, "lessons", lesson().id));
       folder.saveRecording(recording);
       const check = await runUnattendedTest(folder, {
-        browser: await replayBrowserOnce(),
+        ...(opts.channel ? { channel: opts.channel } : {}),
         maxItems: 1_000,
         onProgress: ({ page, items }) => {
           const text = `Page ${page} · ${items} ${items === 1 ? singular(lesson().noun) : lesson().noun} found`;
@@ -355,11 +349,8 @@ ${text}` });
   });
 
   show();
-  // Start a hidden replay browser now, so “Finish recording” does not wait for it. A visible one opens at the test.
-  if (hidden) replayBrowserOnce().catch(() => undefined);
 
   const done = session.finished.then(async ({ dir }) => {
-    await replayBrowser?.then((b) => b.close()).catch(() => undefined);
     return { completed: all.filter((l) => completed.has(l.id)).map((l) => l.id), total: all.length, dir };
   });
 

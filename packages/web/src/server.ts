@@ -208,16 +208,14 @@ export async function startWebServer(
         update({
           phase: "checking",
           message:
-            "Unattended test: the crawler is replaying your Recording on its own, in a browser window…",
+            "Unattended test: the crawler is replaying your Recording on its own, in a hidden browser…",
         });
         // Compiles the Workflow once, with this market and source, and keeps it with the result.
-        // A visible window, so sites that refuse hidden browsers can still be tested (tests run the server headless).
-        // Stop ends it and closes its window.
+        // Hidden, the way a scheduled Replay runs. Stop ends it.
         const stopTest = new AbortController();
         const check = await attach(
           { stop: () => stopTest.abort() },
           runUnattendedTest(folder, {
-            headless,
             signal: stopTest.signal,
             ...(opts.channel ? { channel: opts.channel } : {}),
             onProgress: ({ page, items }) =>

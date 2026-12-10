@@ -90,8 +90,8 @@ async function record(args: string[], io: Io): Promise<number> {
   if (recording.status !== "finished") return 1;
   if (values["skip-check"]) return 0;
 
-  io.out("\nUnattended test: compiling the Workflow and replaying it in a browser window…");
-  const testOpts: ReplayRecordingOptions = { headless: values.headless ?? false };
+  io.out("\nUnattended test: compiling the Workflow and replaying it in a hidden browser…");
+  const testOpts: ReplayRecordingOptions = {};
   if (values.channel) testOpts.channel = values.channel;
   const test = await runUnattendedTest(openRecordingFolder(dir), testOpts);
   for (const line of describeReplay(test)) io.out(`  ${line}`);

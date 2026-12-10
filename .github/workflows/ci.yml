@@ -1,12 +1,55 @@
 name: ci
-on: [push, pull_request]
+# The same checks an agent runs before calling work done (AGENTS.md), on every pull request and on main.
+on:
+  pull_request:
+  push:
+    branches: [main]
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
+    name: Lint, typecheck, tests, licenses
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
-      - run: npm run check
+      # No browser download: the runner's preinstalled Google Chrome is used, as on a person's computer (AGENTS.md).
+      - run: google-chrome --version
+      - run: npm run lint
+      - run: npm run typecheck
+      # Includes the Replay run through tsx, the way the app runs it (packages/cli/test/app-runtime.test.ts).
+      - run: npm test
+      - run: npm run license-check
+      - run: npm run image-check
+
+  app:
+    name: The app starts and serves
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Start the web app (npm start) and load its page and state
+        run: |
+          mkdir -p "$RUNNER_TEMP/recordings"
+          npm start -- --no-open --port 4310 --recordings "$RUNNER_TEMP/recordings" > "$RUNNER_TEMP/web.log" 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://localhost:4310/ > /dev/null && break; sleep 1; done
+          curl -sf http://localhost:4310/ | grep -q "Record a website"
+          curl -sf http://localhost:4310/api/state | grep -q '"recordings"'
+      - if: failure()
+        run: cat "$RUNNER_TEMP/web.log"
+
+  docker:
+    name: Full check inside the Docker image (as pwuser, Chrome sandbox on)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t webcrawler-ci .
+      # Docker's default seccomp profile blocks the namespaces Chrome's sandbox needs; this is Playwright's
+      # documented profile that allows them (docker/seccomp_profile.json, from microsoft/playwright).
+      - run: docker run --rm --ipc=host --security-opt seccomp=docker/seccomp_profile.json webcrawler-ci
