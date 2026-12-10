@@ -47,7 +47,6 @@ function enginePool(opts: EngineOptions, configuration: Configuration) {
 }
 
 function engineCrawler(
-  opts: EngineOptions,
   pool: { configuration: Configuration; browserPool: ReturnType<typeof enginePool> },
   run: (page: Page) => Promise<void>,
 ): PlaywrightCrawler {
@@ -55,10 +54,7 @@ function engineCrawler(
     configuration: pool.configuration,
     browserPool: pool.browserPool,
     requestHandlerTimeoutSecs: HANDLER_TIMEOUT_SECS,
-    requestHandler: async ({ page }) => {
-      if (opts.identity?.headers && Object.keys(opts.identity.headers).length) await page.setExtraHTTPHeaders(opts.identity.headers);
-      await run(page);
-    },
+    requestHandler: ({ page }) => run(page),
   });
 }
 
@@ -69,8 +65,10 @@ export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => 
   const browserPool = enginePool(opts, configuration);
   type Outcome = { ok: true; value: T } | { ok: false; error: unknown };
   let outcome = { ok: false, error: new Error("the browser did not open a page") } as Outcome;
-  const crawler = engineCrawler(opts, { configuration, browserPool }, async (page) => {
+  const crawler = engineCrawler({ configuration, browserPool }, async (page) => {
     try {
+      // Inside the try: a failure setting the identity headers ends the Replay with that error.
+      if (opts.identity?.headers && Object.keys(opts.identity.headers).length) await page.setExtraHTTPHeaders(opts.identity.headers);
       outcome = { ok: true, value: await use(page) };
     } catch (error) {
       outcome = { ok: false, error };
