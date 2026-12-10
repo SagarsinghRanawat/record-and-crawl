@@ -30,7 +30,7 @@ Settled decisions are in [docs/adr](docs/adr); the overall design and phase plan
 
 ## Working rules
 
-- **Code follows [CODING_STANDARDS.md](CODING_STANDARDS.md)**; `/code-review` checks changes against it.
+- **Code follows [CODING_STANDARDS.md](CODING_STANDARDS.md)**; ESLint enforces its checkable rules (nesting, function length, parameters, nested ternaries, line length, empty blocks) and `/code-review` checks the rest.
 - **Done means `npm run check` passes**: lint, typecheck, all tests, license check. One test file:
   `npx vitest run packages/executor/test/replay.test.ts`.
 - **Tests use the Practice site only**, never a real website. A new recorder or replay behaviour gets a page or control

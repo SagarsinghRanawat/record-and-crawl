@@ -9,13 +9,14 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { compileDraft } from "@webcrawler/compiler";
-import { formatIssues, parseRequestIdentity, validateWorkflow, type Workflow, type WorkflowStep } from "@webcrawler/dsl";
+import { formatIssues, parseRequestIdentity, validateWorkflow, type RequestIdentity, type Workflow, type WorkflowStep } from "@webcrawler/dsl";
 import type { ReplayEvent } from "@webcrawler/executor";
 import { startRecording } from "@webcrawler/recorder";
 import {
   createRecordingFolder,
   describeReplay,
   openRecordingFolder,
+  type Recording,
   RecordingFolderError,
   replayRecording,
   replayWorkflow,
@@ -42,7 +43,19 @@ function outline(steps: WorkflowStep[], depth = 0): string[] {
   return steps.flatMap((s) => [`${"  ".repeat(depth + 1)}${s.id.padEnd(30 - depth * 2)} ${s.type}`, ...("steps" in s ? outline(s.steps, depth + 1) : [])]);
 }
 
-async function record(args: string[], io: Io): Promise<number> {
+interface RecordArgs {
+  url: string;
+  schema: "custom" | "filings";
+  out: string | undefined;
+  headless: boolean;
+  selectorAttribute: string | undefined;
+  channel: string | undefined;
+  skipCheck: boolean;
+  identity: RequestIdentity | undefined;
+}
+
+/** The command line of `record`, checked; or the exit code when it is wrong. */
+function parseRecordArgs(args: string[], io: Io): RecordArgs | number {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
@@ -71,28 +84,28 @@ async function record(args: string[], io: Io): Promise<number> {
     io.err(identity.error);
     return 2;
   }
-  // Without --out, a new Recording folder under recordings/, named like the web app's: <market>-<source>-<time>.
-  const outDir = values.out ? resolve(values.out) : createRecordingFolder("recordings", { url, schema: values.schema }).dir;
-  const opts: Parameters<typeof startRecording>[0] = { url, outDir, headless: values.headless ?? false, schema: values.schema };
-  if (values["selector-attribute"]) opts.selectorAttribute = values["selector-attribute"];
-  if (values.channel) opts.channel = values.channel;
-  if (identity.identity) opts.request = identity.identity;
+  return {
+    url,
+    schema: values.schema,
+    out: values.out,
+    headless: values.headless ?? false,
+    selectorAttribute: values["selector-attribute"],
+    channel: values.channel,
+    skipCheck: values["skip-check"] ?? false,
+    identity: identity.identity,
+  };
+}
 
-  const session = await startRecording(opts);
-  io.out(`Recording ${url}`);
-  io.out("In the browser: click through to the list, then use the toolbar (bottom-right) to:");
-  io.out("  1. Mark List items (click two Items)   2. Mark field (each value; 'Parent ↑' widens the selection)");
-  io.out("  3. Mark next page                       4. Pick the dedupe key, then Finish recording");
-  const { dir, recording } = await session.finished;
+function printRecordingSaved(io: Io, dir: string, recording: Recording): void {
   io.out(`\nSaved ${recording.status} Recording to ${dir}`);
   io.out(`  actions: ${recording.actions.length}   fields: ${recording.annotations.fields.map((f) => f.field).join(", ") || "none"}`);
   io.out(`  list: ${recording.annotations.list ? `${recording.annotations.list.count} items` : "not marked"}   next page: ${recording.annotations.nextPage ? "marked" : "not marked"}`);
-  if (recording.status !== "finished") return 1;
-  if (values["skip-check"]) return 0;
+}
 
+async function runRecordTest(io: Io, dir: string, channel: string | undefined): Promise<number> {
   io.out("\nUnattended test: compiling the Workflow and replaying it in a hidden browser…");
   const testOpts: ReplayRecordingOptions = {};
-  if (values.channel) testOpts.channel = values.channel;
+  if (channel) testOpts.channel = channel;
   const test = await runUnattendedTest(openRecordingFolder(dir), testOpts);
   for (const line of describeReplay(test)) io.out(`  ${line}`);
   if (!test.ok) {
@@ -100,6 +113,29 @@ async function record(args: string[], io: Io): Promise<number> {
     return 1;
   }
   return 0;
+}
+
+async function record(args: string[], io: Io): Promise<number> {
+  const parsed = parseRecordArgs(args, io);
+  if (typeof parsed === "number") return parsed;
+  const { url, schema } = parsed;
+  // Without --out, a new Recording folder under recordings/, named like the web app's: <market>-<source>-<time>.
+  const outDir = parsed.out ? resolve(parsed.out) : createRecordingFolder("recordings", { url, schema }).dir;
+  const opts: Parameters<typeof startRecording>[0] = { url, outDir, headless: parsed.headless, schema };
+  if (parsed.selectorAttribute) opts.selectorAttribute = parsed.selectorAttribute;
+  if (parsed.channel) opts.channel = parsed.channel;
+  if (parsed.identity) opts.request = parsed.identity;
+
+  const session = await startRecording(opts);
+  io.out(`Recording ${url}`);
+  io.out("In the browser: click through to the list, then use the toolbar (bottom-right) to:");
+  io.out("  1. Mark List items (click two Items)   2. Mark field (each value; 'Parent ↑' widens the selection)");
+  io.out("  3. Mark next page                       4. Pick the dedupe key, then Finish recording");
+  const { dir, recording } = await session.finished;
+  printRecordingSaved(io, dir, recording);
+  if (recording.status !== "finished") return 1;
+  if (parsed.skipCheck) return 0;
+  return runRecordTest(io, dir, parsed.channel);
 }
 
 async function compile(args: string[], io: Io): Promise<number> {
@@ -155,7 +191,15 @@ function describeEvent(e: ReplayEvent): string | undefined {
   }
 }
 
-async function replay(args: string[], io: Io): Promise<number> {
+interface ReplayArgs {
+  target: string;
+  golden: string | undefined;
+  out: string | undefined;
+  opts: ReplayRecordingOptions;
+}
+
+/** The command line of `replay`, checked; or the exit code when it is wrong. */
+function parseReplayArgs(args: string[], io: Io): ReplayArgs | number {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
@@ -183,32 +227,45 @@ async function replay(args: string[], io: Io): Promise<number> {
   const maxItems = values["max-items"] ?? values["max-records"];
   if (maxItems) opts.maxItems = Number(maxItems);
   if (values.channel) opts.channel = values.channel;
+  return { target, golden: values.golden, out: values.out, opts };
+}
 
-  let summary: ReplaySummary;
+/** Replays a Recording folder or a Workflow file; or gives the exit code when the file is not a valid Workflow. */
+async function runReplayTarget(io: Io, { target, golden, opts }: ReplayArgs): Promise<ReplaySummary | number> {
   if (statSync(target).isDirectory()) {
     // A Recording folder: replays its Workflow and keeps the result in the folder.
     const folder = openRecordingFolder(target);
     io.out(`Replaying the Recording in ${folder.dir}`);
-    summary = await replayRecording(folder, opts);
-  } else {
-    const parsed = validateWorkflow(JSON.parse(readFileSync(target, "utf8")));
-    if (!parsed.ok) {
-      io.err(`Workflow is not valid:\n${formatIssues(parsed.issues)}`);
-      return 1;
-    }
-    const workflow = parsed.workflow;
-    io.out(`Replaying "${workflow.title}" (${workflow.flowId} v${workflow.version})`);
-    summary = await replayWorkflow(workflow, values.golden ? { ...opts, comparedWith: openRecordingFolder(values.golden).recording() } : opts);
+    return replayRecording(folder, opts);
   }
+  const parsed = validateWorkflow(JSON.parse(readFileSync(target, "utf8")));
+  if (!parsed.ok) {
+    io.err(`Workflow is not valid:\n${formatIssues(parsed.issues)}`);
+    return 1;
+  }
+  const workflow = parsed.workflow;
+  io.out(`Replaying "${workflow.title}" (${workflow.flowId} v${workflow.version})`);
+  const comparedWith = golden ? { comparedWith: openRecordingFolder(golden).recording() } : {};
+  return replayWorkflow(workflow, { ...opts, ...comparedWith });
+}
 
+function printReplaySummary(io: Io, summary: ReplaySummary, out: string | undefined): void {
   io.out("");
   for (const line of describeReplay(summary)) io.out(line);
   for (const item of summary.items.slice(0, 5)) io.out(`  ${JSON.stringify(item)}`);
   if (summary.items.length > 5) io.out(`  … ${summary.items.length - 5} more`);
-  if (values.out) {
-    writeFileSync(values.out, JSON.stringify(summary.items, null, 2) + "\n");
-    io.out(`Items written to ${values.out}`);
+  if (out) {
+    writeFileSync(out, JSON.stringify(summary.items, null, 2) + "\n");
+    io.out(`Items written to ${out}`);
   }
+}
+
+async function replay(args: string[], io: Io): Promise<number> {
+  const parsed = parseReplayArgs(args, io);
+  if (typeof parsed === "number") return parsed;
+  const summary = await runReplayTarget(io, parsed);
+  if (typeof summary === "number") return summary;
+  printReplaySummary(io, summary, parsed.out);
   return summary.ok && summary.items.length ? 0 : 1;
 }
 

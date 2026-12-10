@@ -64,74 +64,76 @@ export interface JobRunner {
   close(): Promise<void>;
 }
 
-export function createJobRunner(): JobRunner {
-  let job: Job | null = null;
-  let control: JobControl | undefined;
-  let started = 0;
+interface RunnerState {
+  job: Job | null;
+  control: JobControl | undefined;
+  started: number;
+}
 
-  const busy = () =>
-    !!job &&
-    (job.phase === "running" ||
-      job.phase === "checking" ||
-      job.phase === "replaying");
+function isBusy(state: RunnerState): boolean {
+  const { job } = state;
+  return !!job && (job.phase === "running" || job.phase === "checking" || job.phase === "replaying");
+}
 
+function jobContextFor(state: RunnerState, mine: number): JobContext {
+  // Only this job's own updates land, even after a later job has replaced it.
+  const update: JobContext["update"] = (patch) => {
+    if (state.job && state.started === mine) state.job = { ...state.job, ...patch };
+  };
   return {
-    state: () => job,
-    busy,
-    inUse: (id) => busy() && job?.id === id,
-
-    start(j, work) {
-      if (busy())
-        throw new JobRefused(
-          "busy",
-          "Something is already running. Finish or stop it first.",
-        );
-      const mine = ++started;
-      job = { ...j, startedAt: new Date().toISOString() };
-      control = undefined;
-      // Only this job's own updates land, even after a later job has replaced it.
-      const update: JobContext["update"] = (patch) => {
-        if (job && started === mine) job = { ...job, ...patch };
-      };
-      const ctx: JobContext = {
-        update,
-        attach(c, whileRunning) {
-          control = c;
-          return whileRunning.finally(() => {
-            if (control === c) control = undefined;
-          });
-        },
-      };
-      work(ctx).catch((e: unknown) =>
-        update({ phase: "failed", message: (e as Error).message }),
-      );
-      return job;
+    update,
+    attach(c, whileRunning) {
+      state.control = c;
+      return whileRunning.finally(() => {
+        if (state.control === c) state.control = undefined;
+      });
     },
+  };
+}
 
-    async stop() {
-      if (!control) throw new JobRefused("idle", "Nothing to stop.");
-      await control.stop();
-      return job;
-    },
+function startJob(state: RunnerState, j: Omit<Job, "startedAt">, work: (ctx: JobContext) => Promise<void>): Job {
+  if (isBusy(state)) throw new JobRefused("busy", "Something is already running. Finish or stop it first.");
+  const mine = ++state.started;
+  const job: Job = { ...j, startedAt: new Date().toISOString() };
+  state.job = job;
+  state.control = undefined;
+  const ctx = jobContextFor(state, mine);
+  work(ctx).catch((e: unknown) => ctx.update({ phase: "failed", message: (e as Error).message }));
+  return job;
+}
 
-    async focus() {
-      if (!control?.focus)
-        throw new JobRefused("no-window", "No Recording window is open.");
-      await control.focus();
-    },
+async function stopJob(state: RunnerState): Promise<Job | null> {
+  if (!state.control) throw new JobRefused("idle", "Nothing to stop.");
+  await state.control.stop();
+  return state.job;
+}
 
-    page: () => control?.page,
+async function focusJob(state: RunnerState): Promise<void> {
+  if (!state.control?.focus) throw new JobRefused("no-window", "No Recording window is open.");
+  await state.control.focus();
+}
 
+async function closeJobs(state: RunnerState): Promise<void> {
+  try {
+    await state.control?.stop();
+  } catch {
+    // shutting down: nothing to report to
+  }
+}
+
+export function createJobRunner(): JobRunner {
+  const state: RunnerState = { job: null, control: undefined, started: 0 };
+  return {
+    state: () => state.job,
+    busy: () => isBusy(state),
+    inUse: (id) => isBusy(state) && state.job?.id === id,
+    start: (j, work) => startJob(state, j, work),
+    stop: () => stopJob(state),
+    focus: () => focusJob(state),
+    page: () => state.control?.page,
     forget(id) {
-      if (job?.id === id && !busy()) job = null;
+      if (state.job?.id === id && !isBusy(state)) state.job = null;
     },
-
-    async close() {
-      try {
-        await control?.stop();
-      } catch {
-        /* shutting down */
-      }
-    },
+    close: () => closeJobs(state),
   };
 }
