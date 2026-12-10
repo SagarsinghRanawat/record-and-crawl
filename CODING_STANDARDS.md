@@ -1,14 +1,19 @@
 # Coding standards
 
-How TypeScript is written here. Goal: code a teammate can read once and change safely. `/code-review` checks every
-change against this file; `npm run check` (ESLint with `typescript-eslint`, `tsc` in strict mode, Vitest) enforces what
-tooling can. Where existing code differs from a rule, follow the surrounding code and say so in the review.
+How TypeScript is written here. Goal: code a teammate can read once and change safely. Clean code should explain
+itself through naming and structure.
+
+`/code-review` checks every change against this file; `npm run check` (ESLint with `typescript-eslint`, `tsc` in
+strict mode, Vitest) enforces what tooling can. Where existing code differs from a rule, follow the surrounding code and
+say so in the review.
 
 ## 1. Compiler and tooling
 
 - `tsconfig.base.json` has `strict`, `noUncheckedIndexedAccess` and `noImplicitOverride`. Keep them on.
 - Formatting follows ESLint (`eslint.config.js`); there is no Prettier. Never disable a lint rule without a comment
   saying why.
+- Why: automated tools enforce the rules across the whole team, and consistency improves collaboration and reduces
+  cognitive load.
 
 ## 2. Naming
 
@@ -18,6 +23,7 @@ tooling can. Where existing code differs from a rule, follow the surrounding cod
   `i` in a loop.
 - Use the words in [GLOSSARY.md](GLOSSARY.md) (Workflow, Recording, Replay, Item …).
 - If a variable needs a comment to say what it holds, rename it.
+- Why: short or meaningless names are a common error, and a good name explains its purpose without comments.
 
 ## 3. Functions
 
@@ -26,6 +32,7 @@ tooling can. Where existing code differs from a rule, follow the surrounding cod
 - Flatten logic with guard clauses and early returns. Nest no deeper than two levels.
 - More than three parameters: take one options object.
 - Annotate parameter and return types on exported functions; let TypeScript infer locals.
+- Why: early returns significantly improve clarity, and deep nesting increases complexity and reduces readability.
 
 ## 4. Types
 
@@ -70,6 +77,7 @@ function assertNever(value: never): never {
 - Code says what; comments say why (a site's quirk, a workaround, a trade-off).
 - Replace a comment that restates the code with a well-named helper (`if (isActiveUser(user))`).
 - No commented-out code.
+- Why: commenting obvious code is a common error. Clean code should explain itself through naming and structure.
 
 ## 8. Simplicity
 
@@ -77,6 +85,8 @@ function assertNever(value: never): never {
   that don't exist yet, and no second way to do what the code already does.
 - No premature optimization; optimize only with a measured reason.
 - Clear over clever: if a one-liner needs a second read, expand it.
+- Why: the common overengineering mistakes are too many abstractions, premature optimization and designing for
+  imaginary future needs. Clean code values simplicity over cleverness.
 
 ## 9. Structure
 
@@ -90,6 +100,7 @@ function assertNever(value: never): never {
 - Test business logic, utilities and integrations, and add a test for every bug fix.
 - Test behaviour through a package's public API, not its internals, so tests survive refactoring.
 - Tests live in each package's `test/` folder and run against the Practice site only (AGENTS.md).
+- Why: tests are the safety net for refactoring, and they protect clean code from breaking over time.
 
 ## Before finishing
 
@@ -97,7 +108,7 @@ Check the change against this list and report any item that does not hold:
 
 - [ ] Existing tests were read first; new or changed tests were written before the code (red, then green)
 - [ ] No `any`; outside data is validated where it enters
-- [ ] Names are descriptive; functions do one thing; nesting is shallow
+- [ ] The code explains itself: names are descriptive, functions do one thing, nesting is shallow
 - [ ] Every union case is handled, with an exhaustive check
 - [ ] Error messages are specific and actionable
 - [ ] Comments explain why, not what; no commented-out code
