@@ -199,7 +199,11 @@ async function replayAndCompare(workflow: Workflow, recording: Recording | undef
   };
   // With no Items there is nothing to compare: the "No items extracted" warning stands in for the comparison.
   if (recording && result.items.length) {
-    summary.comparison = compareWithGolden(workflow, result.items, recording.golden, recording.annotations.list?.pageUrl ?? recording.finalUrl);
+    summary.comparison = compareWithGolden(workflow, {
+      items: result.items,
+      golden: recording.golden,
+      baseUrl: recording.annotations.list?.pageUrl ?? recording.finalUrl,
+    });
     if (!summary.comparison.ok) {
       summary.ok = false;
       summary.error = "The Items found do not match the values you marked.";

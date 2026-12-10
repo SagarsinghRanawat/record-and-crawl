@@ -23,15 +23,22 @@ export interface GoldenReport {
   mismatches: GoldenMismatch[];
 }
 
+function addFields(fields: FieldExtraction[], out: Map<string, FieldExtraction>): void {
+  for (const f of fields) {
+    if (!out.has(f.field)) out.set(f.field, f);
+  }
+}
+
+function collectExtractions(steps: WorkflowStep[], out: Map<string, FieldExtraction>): void {
+  for (const s of steps) {
+    if (s.type === "extract") addFields(s.fields, out);
+    if ("steps" in s) collectExtractions(s.steps, out);
+  }
+}
+
 function extractions(workflow: Workflow): Map<string, FieldExtraction> {
   const out = new Map<string, FieldExtraction>();
-  const walk = (steps: WorkflowStep[]) => {
-    for (const s of steps) {
-      if (s.type === "extract") for (const f of s.fields) if (!out.has(f.field)) out.set(f.field, f);
-      if ("steps" in s) walk(s.steps);
-    }
-  };
-  workflow.strategies.forEach((s) => walk(s.steps));
+  for (const s of workflow.strategies) collectExtractions(s.steps, out);
   return out;
 }
 
@@ -66,20 +73,39 @@ function bestMatch(items: ItemValues[], expected: ItemValues): ItemValues | unde
   return best;
 }
 
-export function compareWithGolden(workflow: Workflow, items: ItemValues[], golden: ItemValues[], baseUrl?: string): GoldenReport {
+export interface GoldenComparison {
+  items: ItemValues[];
+  golden: ItemValues[];
+  baseUrl?: string;
+}
+
+/** One golden Item (as expected) and the replayed Item it was matched with, if any. */
+interface Match {
+  label: string | null;
+  expected: ItemValues;
+  actual: ItemValues | undefined;
+}
+
+function compareOne(workflow: Workflow, expected: ItemValues, items: ItemValues[]): Match {
   const key = workflow.target.dedupeKey;
-  const report: GoldenReport = { ok: true, checked: golden.length, missing: [], mismatches: [] };
-  for (const g of golden) {
-    const expected = expectedFromGolden(workflow, g, baseUrl);
-    const label = key !== undefined ? (expected[key] ?? null) : (Object.values(expected).find((v) => v) ?? null);
-    const actual = key !== undefined ? items.find((r) => r[key] === expected[key]) : bestMatch(items, expected);
-    if (!actual) {
-      report.missing.push(label);
-      continue;
-    }
-    for (const [field, value] of Object.entries(expected)) {
-      if (actual[field] !== value) report.mismatches.push({ key: label, field, expected: value, actual: actual[field] });
-    }
+  if (key === undefined) {
+    return { label: Object.values(expected).find((v) => v) ?? null, expected, actual: bestMatch(items, expected) };
+  }
+  return { label: expected[key] ?? null, expected, actual: items.find((r) => r[key] === expected[key]) };
+}
+
+function mismatchesOf(match: Match, actual: ItemValues): GoldenMismatch[] {
+  return Object.entries(match.expected)
+    .filter(([field, value]) => actual[field] !== value)
+    .map(([field, value]) => ({ key: match.label, field, expected: value, actual: actual[field] }));
+}
+
+export function compareWithGolden(workflow: Workflow, run: GoldenComparison): GoldenReport {
+  const report: GoldenReport = { ok: true, checked: run.golden.length, missing: [], mismatches: [] };
+  for (const g of run.golden) {
+    const match = compareOne(workflow, expectedFromGolden(workflow, g, run.baseUrl), run.items);
+    if (match.actual) report.mismatches.push(...mismatchesOf(match, match.actual));
+    else report.missing.push(match.label);
   }
   report.ok = report.missing.length === 0 && report.mismatches.length === 0;
   return report;
