@@ -110,7 +110,9 @@ export async function replayRecording(folder: RecordingFolder, opts: ReplayRecor
  * A Replay of a Workflow kept outside a Recording folder, such as a file passed to the CLI. With `comparedWith`, its
  * Items are compared with that Recording's marked values. Nothing is saved.
  */
-export function replayWorkflow(workflow: Workflow, opts: ReplayRecordingOptions & { comparedWith?: Recording } = {}): Promise<ReplaySummary> {
+export type ReplayWorkflowOptions = ReplayRecordingOptions & { comparedWith?: Recording };
+
+export function replayWorkflow(workflow: Workflow, opts: ReplayWorkflowOptions = {}): Promise<ReplaySummary> {
   return replayAndCompare(workflow, opts.comparedWith, opts);
 }
 
@@ -152,62 +154,82 @@ function failed(error: string, warnings: string[] = []): ReplaySummary {
   return { ok: false, items: [], pages: 0, durationMs: 0, endedText: "It did not run.", capped: false, error, warnings };
 }
 
-/** Runs the Workflow and compares its Items with the marked values. */
-async function replayAndCompare(workflow: Workflow, recording: Recording | undefined, opts: ReplayRecordingOptions): Promise<ReplaySummary> {
-  let pages = 1;
-  let found = 0;
-  let lastPageWhy = "";
+/** What the Replay has reached so far, counted from its events. */
+interface ReplayProgress {
+  pages: number;
+  found: number;
+  lastPageWhy: string;
+}
+
+/** The executor's options for these, counting pages and Items into `progress` as the events come in. */
+function executorOptions(opts: ReplayRecordingOptions, progress: ReplayProgress): ReplayOptions {
   const replayOpts: ReplayOptions = {
     headless: opts.headless ?? !opts.watch,
     onEvent: (e) => {
       opts.onEvent?.(e);
-      if (e.type === "end") lastPageWhy = e.reason;
-      if (e.type === "page") pages = Math.max(pages, e.page);
-      else if (e.type === "item") found += 1;
+      if (e.type === "end") progress.lastPageWhy = e.reason;
+      if (e.type === "page") progress.pages = Math.max(progress.pages, e.page);
+      else if (e.type === "item") progress.found += 1;
       else return;
-      opts.onProgress?.({ page: pages, items: found });
+      opts.onProgress?.({ page: progress.pages, items: progress.found });
     },
   };
   if (opts.maxItems !== undefined) replayOpts.maxItems = opts.maxItems;
   if (opts.channel) replayOpts.channel = opts.channel;
   if (opts.watch) replayOpts.watch = true;
   if (opts.signal) replayOpts.signal = opts.signal;
+  return replayOpts;
+}
 
+/** Why the Replay ended, in plain words. */
+function endedText(ended: EndReason, lastPageWhy: string, maxItems: number | undefined): string {
+  return {
+    "last-page": `Reached the last page (${lastPageWhy || "no next page"}).`,
+    "max-pages": "Stopped at the page limit; there may be more.",
+    "max-items": `Stopped at the ${maxItems}-Item limit; there may be more.`,
+    complete: "Done.",
+    stopped: "Stopped.",
+  }[ended];
+}
+
+/** Compares the summary's Items with the Recording's marked values, and fails the summary when they differ. */
+function compareWithMarked(summary: ReplaySummary, workflow: Workflow, recording: Recording): void {
+  // With no Items there is nothing to compare: the "No items extracted" warning stands in for the comparison.
+  if (!summary.items.length) return;
+  summary.comparison = compareWithGolden(workflow, {
+    items: summary.items,
+    golden: recording.golden,
+    baseUrl: recording.annotations.list?.pageUrl ?? recording.finalUrl,
+  });
+  if (summary.comparison.ok) return;
+  summary.ok = false;
+  summary.error = "The Items found do not match the values you marked.";
+}
+
+/** Runs the Workflow and compares its Items with the marked values. */
+async function replayAndCompare(
+  workflow: Workflow,
+  recording: Recording | undefined,
+  opts: ReplayRecordingOptions,
+): Promise<ReplaySummary> {
+  const progress: ReplayProgress = { pages: 1, found: 0, lastPageWhy: "" };
   let result: Awaited<ReturnType<typeof replayInExecutor>>;
   try {
-    result = await replayInExecutor(workflow, replayOpts);
+    result = await replayInExecutor(workflow, executorOptions(opts, progress));
   } catch (e) {
     return { ...failed(`Replaying the Recording failed: ${(e as Error).message}`), workflow };
   }
-  const endedText = {
-    "last-page": `Reached the last page (${lastPageWhy || "no next page"}).`,
-    "max-pages": "Stopped at the page limit; there may be more.",
-    "max-items": `Stopped at the ${opts.maxItems}-Item limit; there may be more.`,
-    complete: "Done.",
-    stopped: "Stopped.",
-  }[result.ended];
   const summary: ReplaySummary = {
     ok: true,
     items: result.items,
-    pages,
+    pages: progress.pages,
     durationMs: result.durationMs,
     endReason: result.ended,
-    endedText,
+    endedText: endedText(result.ended, progress.lastPageWhy, opts.maxItems),
     capped: result.ended === "max-items" || result.ended === "max-pages",
     warnings: result.warnings,
     workflow,
   };
-  // With no Items there is nothing to compare: the "No items extracted" warning stands in for the comparison.
-  if (recording && result.items.length) {
-    summary.comparison = compareWithGolden(workflow, {
-      items: result.items,
-      golden: recording.golden,
-      baseUrl: recording.annotations.list?.pageUrl ?? recording.finalUrl,
-    });
-    if (!summary.comparison.ok) {
-      summary.ok = false;
-      summary.error = "The Items found do not match the values you marked.";
-    }
-  }
+  if (recording) compareWithMarked(summary, workflow, recording);
   return summary;
 }
