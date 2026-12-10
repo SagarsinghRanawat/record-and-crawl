@@ -56,10 +56,10 @@ export async function resolveOnce(root: Root, selectors: Selector[], min = 1): P
 }
 
 /** Polls `resolveOnce` until a candidate matches or the timeout passes. */
-export async function resolveWithin(root: Root, selectors: Selector[], timeoutMs: number, min = 1): Promise<Resolved | undefined> {
+export async function resolveWithin(root: Root, selectors: Selector[], timeoutMs: number): Promise<Resolved | undefined> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const r = await resolveOnce(root, selectors, min);
+    const r = await resolveOnce(root, selectors);
     if (r || Date.now() >= deadline) return r;
     await new Promise((res) => setTimeout(res, 100));
   }

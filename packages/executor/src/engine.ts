@@ -27,12 +27,9 @@ export interface EngineOptions {
 /** A Replay may take hours (many pages, polite gaps); Crawlee's own limit is 60 s. */
 const HANDLER_TIMEOUT_SECS = 24 * 3600;
 
-/** Opens a page in a browser Crawlee launches, runs `use` on it and closes the browser, whatever happens. */
-export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => Promise<T>): Promise<T> {
-  log.setLevel(log.LEVELS.ERROR);
-  const configuration = new Configuration({ persistStorage: false, purgeOnStart: true, disableBrowserSandbox: !CHROME_SANDBOX });
+function enginePool(opts: EngineOptions, configuration: Configuration) {
   const channel = opts.channel ?? browserChannel();
-  const browserPool = playwrightBrowserPool({
+  return playwrightBrowserPool({
     configuration,
     headless: opts.headless,
     maxOpenPagesPerBrowser: 1,
@@ -47,6 +44,13 @@ export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => 
       },
     },
   });
+}
+
+/** Opens a page in a browser Crawlee launches, runs `use` on it and closes the browser, whatever happens. */
+export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => Promise<T>): Promise<T> {
+  log.setLevel(log.LEVELS.ERROR);
+  const configuration = new Configuration({ persistStorage: false, purgeOnStart: true, disableBrowserSandbox: !CHROME_SANDBOX });
+  const browserPool = enginePool(opts, configuration);
   type Outcome = { ok: true; value: T } | { ok: false; error: unknown };
   let outcome = { ok: false, error: new Error("the browser did not open a page") } as Outcome;
   const crawler = new PlaywrightCrawler({
