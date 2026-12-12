@@ -27,12 +27,9 @@ export interface EngineOptions {
 /** A Replay may take hours (many pages, polite gaps); Crawlee's own limit is 60 s. */
 const HANDLER_TIMEOUT_SECS = 24 * 3600;
 
-/** Opens a page in a browser Crawlee launches, runs `use` on it and closes the browser, whatever happens. */
-export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => Promise<T>): Promise<T> {
-  log.setLevel(log.LEVELS.ERROR);
-  const configuration = new Configuration({ persistStorage: false, purgeOnStart: true, disableBrowserSandbox: !CHROME_SANDBOX });
+function enginePool(opts: EngineOptions, configuration: Configuration) {
   const channel = opts.channel ?? browserChannel();
-  const browserPool = playwrightBrowserPool({
+  return playwrightBrowserPool({
     configuration,
     headless: opts.headless,
     maxOpenPagesPerBrowser: 1,
@@ -47,20 +44,35 @@ export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => 
       },
     },
   });
+}
+
+function engineCrawler(
+  pool: { configuration: Configuration; browserPool: ReturnType<typeof enginePool> },
+  run: (page: Page) => Promise<void>,
+): PlaywrightCrawler {
+  return new PlaywrightCrawler({
+    configuration: pool.configuration,
+    browserPool: pool.browserPool,
+    requestHandlerTimeoutSecs: HANDLER_TIMEOUT_SECS,
+    requestHandler: ({ page }) => run(page),
+  });
+}
+
+/** Opens a page in a browser Crawlee launches, runs `use` on it and closes the browser, whatever happens. */
+export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => Promise<T>): Promise<T> {
+  log.setLevel(log.LEVELS.ERROR);
+  const configuration = new Configuration({ persistStorage: false, purgeOnStart: true, disableBrowserSandbox: !CHROME_SANDBOX });
+  const browserPool = enginePool(opts, configuration);
   type Outcome = { ok: true; value: T } | { ok: false; error: unknown };
   let outcome = { ok: false, error: new Error("the browser did not open a page") } as Outcome;
-  const crawler = new PlaywrightCrawler({
-    configuration,
-    browserPool,
-    requestHandlerTimeoutSecs: HANDLER_TIMEOUT_SECS,
-    requestHandler: async ({ page }) => {
-      try {
-        if (opts.identity?.headers && Object.keys(opts.identity.headers).length) await page.setExtraHTTPHeaders(opts.identity.headers);
-        outcome = { ok: true, value: await use(page) };
-      } catch (error) {
-        outcome = { ok: false, error };
-      }
-    },
+  const crawler = engineCrawler({ configuration, browserPool }, async (page) => {
+    try {
+      // Inside the try: a failure setting the identity headers ends the Replay with that error.
+      if (opts.identity?.headers && Object.keys(opts.identity.headers).length) await page.setExtraHTTPHeaders(opts.identity.headers);
+      outcome = { ok: true, value: await use(page) };
+    } catch (error) {
+      outcome = { ok: false, error };
+    }
   });
   try {
     // The URL only names the job: with skipNavigation nothing is fetched.

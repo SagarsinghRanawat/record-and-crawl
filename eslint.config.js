@@ -15,4 +15,18 @@ export default tseslint.config(
     files: ["packages/*/injected/**/*.js"],
     languageOptions: { globals: { ...globals.browser }, sourceType: "script" },
   },
+  {
+    // CODING_STANDARDS.md, the parts a tool can check: shallow nesting, short functions, few parameters, clear over clever.
+    // Every package's source. A violation is fixed, never disabled.
+    files: ["packages/*/src/**/*.ts"],
+    rules: {
+      "max-depth": ["error", 2],
+      "max-params": ["error", 3],
+      "max-lines-per-function": ["error", { max: 40, skipBlankLines: true, skipComments: true }],
+      "no-nested-ternary": "error",
+      "max-len": ["error", { code: 140, ignoreStrings: true, ignoreTemplateLiterals: true, ignoreComments: true, ignoreRegExpLiterals: true, ignoreUrls: true }],
+      "no-empty": ["error", { allowEmptyCatch: false }],
+      "@typescript-eslint/no-empty-function": "error",
+    },
+  },
 );
