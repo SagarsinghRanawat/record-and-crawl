@@ -103,7 +103,8 @@ Tooling: npm workspaces (pnpm/corepack not available on Node 26), TypeScript 6.0
   - **Custom field keys, 2026-12-08** ([ADR 0002](adr/0002-custom-field-keys.md)): users name each value while marking
     (a key is suggested); the filings fields are an optional preset (tutorial, Companies House). File links and the
     dedupe key are optional; without a dedupe key a record is identified by a hash of its values. The local web app
-    (`npm start`, `packages/web`) starts recordings, the tutorial and replays from a home page.
+    (`npm start`, `packages/web`) starts recordings, the tutorial and replays from a home page. (2026-12-21: recording and the
+    tutorial were taken out of it; it lists Recordings, shows their Items and replays them.)
   - **Recorder tutorial and recording feedback, 2026-12-08** (added before the re-recording, because the first session showed
     the toolbar alone doesn't explain what to mark):
     - `webcrawler tutorial` starts the fixture site and runs the real recorder with a coach panel: 3 lessons

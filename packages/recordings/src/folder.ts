@@ -6,6 +6,7 @@
  *   flow.draft.json      the Workflow made from the Recording
  *   check.json           the result of the Unattended test
  *   replay.json          the result of the last Replay
+ *   approval.json        the person's approval of one exact version of the Workflow
  *   records.json         the Items of the last Unattended test or Replay
  *   snapshots/NNNN.html  trimmed page at each action
  *   screenshots/NNNN.png page right after each action
@@ -18,6 +19,7 @@
  * silently skipped, and a write that does not match its format is refused.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { FIELD_SCHEMAS, formatIssues, validateWorkflow, validateRequestIdentity, type Workflow, type RequestIdentity } from "@webcrawler/dsl";
 import { z } from "zod";
@@ -34,6 +36,15 @@ export const RecordingMetadata = z.object({
   source: z.string(),
   schema: z.enum(FIELD_SCHEMAS),
   createdAt: z.string(),
+  /** Present when an agent made the Recording for a person. Never copied into the Workflow. */
+  agent: z
+    .object({
+      /** What the person asked for, in their words. */
+      asked: z.string(),
+      /** The Item limit the agent stated before it started. */
+      maxItems: z.int().min(1),
+    })
+    .optional(),
 });
 export type RecordingMetadata = z.infer<typeof RecordingMetadata>;
 
@@ -65,6 +76,13 @@ export const ReplayResult = z.object({
 });
 export type ReplayResult = z.infer<typeof ReplayResult>;
 
+/** The person's approval. It holds for one exact version of the Workflow: any change to it needs a new approval. */
+export const Approval = z.object({ workflowHash: z.string(), at: z.string() });
+export type Approval = z.infer<typeof Approval>;
+
+/** Tells one version of a Workflow from any other. */
+export const hashWorkflow = (workflow: Workflow): string => createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
+
 /** One Item: Field key → value. */
 export const Item = z.record(z.string(), z.string().nullable());
 export type Item = z.infer<typeof Item>;
@@ -86,6 +104,9 @@ export interface RecordingFolder {
   readonly id: string;
   /** Its absolute path. */
   readonly dir: string;
+  /** Absolute paths of the two files a person may want to open. */
+  readonly workflowFile: string;
+  readonly itemsFile: string;
   /** True once a Recording has been saved in it. */
   hasRecording(): boolean;
 
@@ -118,6 +139,10 @@ export interface RecordingFolder {
   saveUnattendedTest(result: UnattendedTestResult): void;
   replay(): ReplayResult | undefined;
   saveReplay(result: ReplayResult): void;
+  /** True when the person has approved the Workflow exactly as it is now. */
+  isApproved(): boolean;
+  /** Keeps the person's approval of `workflow`. */
+  saveApproval(workflow: Workflow): void;
   /** The Items of the last Unattended test or Replay. */
   items(): Item[];
   saveItems(items: Item[]): void;
@@ -168,6 +193,7 @@ const FILES = {
   workflow: { name: "flow.draft.json", format: workflowFormat },
   unattendedTest: { name: "check.json", format: fromSchema(UnattendedTestResult) },
   replay: { name: "replay.json", format: fromSchema(ReplayResult) },
+  approval: { name: "approval.json", format: fromSchema(Approval) },
   items: { name: "records.json", format: fromSchema(z.array(Item)) },
 };
 type FileSpec<T> = { name: string; format: Format<T> };
@@ -192,6 +218,8 @@ export interface NewRecording {
   schema: RecordingMetadata["schema"];
   /** Default: now. */
   at?: Date;
+  /** Given when an agent makes the Recording for a person. */
+  agent?: RecordingMetadata["agent"];
 }
 
 /** Makes a new Recording folder in `root`, named `<market>-<source>-<time>`, and saves its metadata. */
@@ -201,7 +229,9 @@ export function createRecordingFolder(root: string, opts: NewRecording): Recordi
   const source = opts.source?.trim() || new URL(opts.url).hostname.replace(/^www\./, "");
   const folder = openRecordingFolder(join(resolve(root), `${country.toLowerCase()}-${slug(source)}-${stamp(at)}`));
   folder.prepareForCapture();
-  save(folder.dir, FILES.metadata, { url: opts.url, country, source, schema: opts.schema, createdAt: at.toISOString() });
+  const metadata: RecordingMetadata = { url: opts.url, country, source, schema: opts.schema, createdAt: at.toISOString() };
+  if (opts.agent) metadata.agent = opts.agent;
+  save(folder.dir, FILES.metadata, metadata);
   return folder;
 }
 
@@ -238,6 +268,11 @@ function saveRequestIdentity(abs: string, identity: RequestIdentity | undefined)
   write(abs, FILES.recording, recording);
 }
 
+function isApproved(abs: string): boolean {
+  const workflow = readOptional(abs, FILES.workflow);
+  return !!workflow && readOptional(abs, FILES.approval)?.workflowHash === hashWorkflow(workflow);
+}
+
 /** The Recording folder at `dir`. Nothing is read until asked for. */
 export function openRecordingFolder(dir: string): RecordingFolder {
   const abs = resolve(dir);
@@ -246,6 +281,8 @@ export function openRecordingFolder(dir: string): RecordingFolder {
   return {
     id: basename(abs),
     dir: abs,
+    workflowFile: join(abs, FILES.workflow.name),
+    itemsFile: join(abs, FILES.items.name),
     hasRecording: () => existsSync(join(abs, FILES.recording.name)),
     recording: () => read(abs, FILES.recording),
     saveRecording: (recording) => void save(abs, FILES.recording, recording),
@@ -258,6 +295,8 @@ export function openRecordingFolder(dir: string): RecordingFolder {
     saveUnattendedTest: (result) => void save(abs, FILES.unattendedTest, result),
     replay: () => optional(FILES.replay),
     saveReplay: (result) => void save(abs, FILES.replay, result),
+    isApproved: () => isApproved(abs),
+    saveApproval: (workflow) => void save(abs, FILES.approval, { workflowHash: hashWorkflow(workflow), at: new Date().toISOString() }),
     items: () => optional(FILES.items) ?? [],
     saveItems: (items) => void save(abs, FILES.items, items),
     prepareForCapture() {

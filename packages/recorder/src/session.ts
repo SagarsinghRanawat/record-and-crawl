@@ -5,6 +5,7 @@
  * An optional `coach` (the guided tutorial) can watch actions, refuse marks with a message, replace "Finish recording",
  * and show its own panel above the toolbar (`setCoach`). Without a coach the recorder behaves as before.
  */
+import { setTimeout as sleep } from "node:timers/promises";
 import { readFileSync } from "node:fs";
 import { assertNever, fieldRules, type FieldSchema, type RequestIdentity } from "@webcrawler/dsl";
 import { readSettings, type Settings } from "@webcrawler/settings";
@@ -20,7 +21,10 @@ import {
   type RecordedAction,
   type RecordedStep,
 } from "@webcrawler/recordings";
-import { CHANNEL_BINDING, channelReader, newChannelToken, type MarkPayload, type PageMessage } from "./channel.js";
+import { z } from "zod";
+import { checkAgentMark, toToolbarRequest, websiteOf, type AgentMark, type AgentMarkResult } from "./agent-marks.js";
+import { CHANNEL_NAME, channelReader, newChannelToken, type MarkPayload, type PageMessage } from "./channel.js";
+import { openToolbarWorld, type ToolbarWorld } from "./world.js";
 
 export interface RecordingOptions {
   url: string;
@@ -42,6 +46,11 @@ export interface RecordingOptions {
    * Recording the root is closed, so the website's own scripts cannot reach the toolbar.
    */
   openToolbarForTests?: boolean;
+  /**
+   * Asks the person whether an agent may mark a Next-page control that leads to another website. The answer has to come
+   * from the person, never from the agent. Without it, such a mark is refused.
+   */
+  approveOtherWebsite?: (move: { from: string; to: string }) => Promise<boolean>;
 }
 
 export interface RecordingResult {
@@ -103,8 +112,10 @@ export interface RecordingSession {
   page: Page;
   /** Resolves when the recording is saved (Finish clicked, stop() called, or browser closed). */
   finished: Promise<RecordingResult>;
-  /** Saves what was captured so far and closes the browser. */
+  /** Saves what was captured so far, as a Recording that was stopped early, and closes the browser. */
   stop(): Promise<RecordingResult>;
+  /** Saves the Recording as finished and closes the browser, as the toolbar's "Finish recording" does. */
+  finish(): Promise<RecordingResult>;
   /** The Recording as it stands, without stopping (no HAR or trace yet). */
   current(): Promise<Recording>;
   /** Forgets all actions and marks and starts over at `url` (tutorial lessons). */
@@ -113,19 +124,26 @@ export interface RecordingSession {
   focus(): Promise<void>;
   /** Shows (or with null hides) the coach panel above the toolbar. */
   setCoach(view: CoachView | null): Promise<void>;
+  /**
+   * Makes a mark for an agent, as if a person had clicked: same code, same highlight, same saved mark. It is checked
+   * against the page first, and nothing is kept when a check fails. `page`: default the recorded page; or a pop-up.
+   */
+  mark(request: AgentMark, page?: Page): Promise<AgentMarkResult>;
 }
 
 const INJECTED = new URL("../injected/recorder.js", import.meta.url);
 /** Navigation this soon after an action is attributed to that action. */
 const NAV_ATTRIBUTION_MS = 2_000;
+/** A screenshot can wait forever on some pages, such as a PDF shown in the browser: the Recording must still save. */
+const SCREENSHOT_TIMEOUT_MS = 5_000;
+/** How long saving waits for the network log before the browser is closed anyway. */
+const CONTEXT_CLOSE_TIMEOUT_MS = 10_000;
 
 /** Bytes as megabytes for a note, e.g. 2, 0.5, 3.14. */
 const megabytes = (bytes: number) => String(Number((bytes / (1024 * 1024)).toPrecision(3)));
 
-interface Viewport {
-  width: number;
-  height: number;
-}
+const Viewport = z.object({ width: z.int(), height: z.int() });
+type Viewport = z.infer<typeof Viewport>;
 type RecordingStatus = "finished" | "aborted";
 type ActionMessage = Extract<PageMessage, { kind: "action" }>["payload"];
 
@@ -137,10 +155,13 @@ interface Session {
   browser: Browser;
   context: BrowserContext;
   page: Page;
+  world: ToolbarWorld;
   headless: boolean;
   fitWindow: boolean;
   viewport: Viewport;
   selectorAttribute: string;
+  /** Set while an agent's mark is being made: checks it against the page, and returns why it must not be kept. */
+  checkMark: ((mark: MarkEvent) => Promise<string | undefined>) | undefined;
   actions: RecordedAction[];
   annotations: Annotations;
   pendingWork: Promise<unknown>[];
@@ -185,12 +206,13 @@ export async function startRecording(opts: RecordingOptions): Promise<RecordingS
 
   const started: { session?: Session } = {};
   // A message before the session exists (the blank first page) is not from a page the person uses: ignore it.
-  await installToolbar(context, { opts, selectorAttribute, schema }, (page, msg) =>
+  const world = installToolbar(context, { opts, selectorAttribute, schema }, async (page, msg) =>
     started.session ? handleChannelMessage(started.session, page, msg) : undefined,
   );
 
   const page = await context.newPage();
-  const browserParts = { browser, context, page, headless, fitWindow, viewport };
+  await world.attach(page); // before the first address opens, so the toolbar is there from the start
+  const browserParts = { browser, context, page, world, headless, fitWindow, viewport };
   const session = newSession({ opts, settings, folder, selectorAttribute, schema, settle, ...browserParts });
   started.session = session;
   page.on("framenavigated", (frame) => onFrameNavigated(session, frame));
@@ -202,45 +224,48 @@ export async function startRecording(opts: RecordingOptions): Promise<RecordingS
   // Opened by a background process, the window would otherwise stay behind the user's browser.
   await focus(session);
 
+  return sessionHandle(session, finished);
+}
+
+function sessionHandle(session: Session, finished: Promise<RecordingResult>): RecordingSession {
   return {
-    page,
+    page: session.page,
     finished,
     stop: () => finalize(session, "aborted"),
+    finish: () => finalize(session, "finished"),
     current: () => current(session),
     restart: (url) => restart(session, url),
     setCoach: (view) => setCoach(session, view),
     focus: () => focus(session),
+    mark: (request, markedPage) => markForAgent(session, request, markedPage ?? session.page),
   };
 }
 
-/**
- * One checked channel (see channel.ts). The binding is set up before the toolbar script, which runs before any page
- * script and keeps its own reference to it; the configuration and the token live only in the toolbar's closure.
- */
-async function installToolbar(
+/** Puts the toolbar on every page of the Recording, in a world the website cannot reach, with its one checked channel. */
+function installToolbar(
   context: BrowserContext,
   toolbar: { opts: RecordingOptions; selectorAttribute: string; schema: FieldSchema },
-  onMessage: (page: Page, msg: PageMessage | undefined) => unknown,
-): Promise<void> {
+  onMessage: (page: Page, msg: PageMessage | undefined) => Promise<unknown>,
+): ToolbarWorld {
   const token = newChannelToken();
   const read = channelReader(token);
-  await context.exposeBinding(CHANNEL_BINDING, ({ page }, raw: unknown) => onMessage(page, read(raw)));
   const { selectorAttribute, schema, opts } = toolbar;
   const openToolbar = opts.openToolbarForTests === true;
-  const config = { selectorAttribute, schema, fields: fieldRules(), token, channel: CHANNEL_BINDING, openToolbar };
-  // One script, so nothing runs between setting the configuration and the toolbar taking it off the page.
-  await context.addInitScript({ content: `window.__wcConfig = ${JSON.stringify(config)};\n${readFileSync(INJECTED, "utf8")}` });
+  const config = { selectorAttribute, schema, fields: fieldRules(), token, channel: CHANNEL_NAME, openToolbar };
+  const script = `window.__wcConfig = ${JSON.stringify(config)};\n${readFileSync(INJECTED, "utf8")}`;
+  return openToolbarWorld(context, { script, onMessage: (page, raw) => onMessage(page, read(raw)) });
 }
 
 type SessionStart = Pick<
   Session,
-  "opts" | "settings" | "folder" | "browser" | "context" | "page" | "headless" | "fitWindow" | "viewport" | "selectorAttribute" | "settle"
+  "opts" | "settings" | "folder" | "browser" | "context" | "page" | "world" | "headless" | "fitWindow" | "viewport" | "selectorAttribute" | "settle"
 > & { schema: FieldSchema };
 
 function newSession(start: SessionStart): Session {
   const { schema, ...given } = start;
   return {
     ...given,
+    checkMark: undefined,
     actions: [],
     annotations: { schema, list: null, fields: [], nextPage: null, dedupeKey: null },
     pendingWork: [],
@@ -365,10 +390,40 @@ function applyMark(s: Session, mark: MarkEvent): void {
 
 async function storeMark(s: Session, payload: MarkPayload) {
   const mark = toMarkEvent(payload);
-  const refusal = s.opts.coach?.onMark ? await s.opts.coach.onMark(mark, s.annotations) : undefined;
+  const refusal = (await s.checkMark?.(mark)) ?? (await s.opts.coach?.onMark?.(mark, s.annotations));
   if (refusal) return { rejected: refusal };
   applyMark(s, mark);
   return { ok: true };
+}
+
+async function markForAgent(s: Session, request: AgentMark, page: Page): Promise<AgentMarkResult> {
+  if (s.done) return { ok: false, reason: "the Recording has ended" };
+  if (s.checkMark) return { ok: false, reason: "another mark is still being made" };
+  let kept: AgentMarkResult = { ok: false, reason: "the toolbar made no mark" };
+  s.checkMark = async (mark) => {
+    if (mark.kind !== request.kind) return undefined; // the dedupe key the toolbar picks after a Field
+    const checked = await checkAgentMark(mark, { request, inspect: (look) => s.world.ask(page, "inspect", look) });
+    if (!checked.ok) return checked.reason;
+    const refusal = await otherWebsiteRefusal(s, checked.leadsTo, page);
+    if (!refusal) kept = checked;
+    return refusal;
+  };
+  try {
+    const made = z.object({ error: z.string().optional() }).parse(await s.world.ask(page, "agentMark", toToolbarRequest(request)));
+    return made.error ? { ok: false, reason: made.error } : kept;
+  } catch (e) {
+    return { ok: false, reason: (e as Error).message }; // the page is loading or has moved on, or it broke the toolbar's code
+  } finally {
+    s.checkMark = undefined;
+  }
+}
+
+/** Why a Next-page control that leads to `leadsTo` must not be kept: it leaves the website and the person has not allowed it. */
+async function otherWebsiteRefusal(s: Session, leadsTo: string | null | undefined, page: Page): Promise<string | undefined> {
+  if (!leadsTo) return undefined;
+  const move = { from: websiteOf(page.url()), to: websiteOf(leadsTo) };
+  if (move.from === move.to || (await s.opts.approveOtherWebsite?.(move))) return undefined;
+  return `this control leads to another website (${move.to}), and the person has not approved leaving ${move.from}`;
 }
 
 /** Writes the action's page snapshot, unless a snapshot limit says to skip it and leave a note instead. */
@@ -399,7 +454,7 @@ function addAction(s: Session, step: RecordedStep, origin: ActionOrigin): Record
   // Screenshot shortly after the action so it shows the action's effect; best effort.
   s.pendingWork.push(
     new Promise((r) => setTimeout(r, 300))
-      .then(() => origin.page.screenshot({ path: screenshot.file }))
+      .then(() => origin.page.screenshot({ path: screenshot.file, timeout: SCREENSHOT_TIMEOUT_MS }))
       .catch(() => {
         delete action.screenshot;
       }),
@@ -472,7 +527,8 @@ async function finalize(s: Session, status: RecordingStatus): Promise<RecordingR
     const { finalUrl, title } = await pageUrlAndTitle(s);
     const files: Recording["files"] = { har: s.folder.har.path };
     await stopTrace(s, files);
-    await s.context.close().catch(() => undefined); // flushes network.har
+    // Flushes network.har. It can wait forever on a response that never ends, such as a PDF shown in the browser.
+    await Promise.race([s.context.close().catch(() => undefined), sleep(CONTEXT_CLOSE_TIMEOUT_MS)]);
     const recording = buildRecording(s, status, { finalUrl, title, files });
     await s.browser.close().catch(() => undefined); // already closed
     s.folder.saveRecording(recording);
@@ -491,10 +547,7 @@ async function begin(s: Session, url: string): Promise<void> {
   try {
     await s.page.goto(url, { waitUntil: "domcontentloaded" });
     s.firstTitle = await s.page.title();
-    if (s.fitWindow) s.viewport = await s.page.evaluate(() => {
-        const w = globalThis as unknown as { innerWidth: number; innerHeight: number };
-        return { width: w.innerWidth, height: w.innerHeight };
-      });
+    if (s.fitWindow) s.viewport = Viewport.parse(await s.world.ask(s.page, "viewport"));
     start.url = s.page.url();
     saveSnapshot(s, start, await s.page.content());
   } finally {
@@ -514,12 +567,8 @@ async function restart(s: Session, url: string): Promise<void> {
 
 async function setCoach(s: Session, view: CoachView | null): Promise<void> {
   s.coachView = view;
-  // Only a nudge goes into the page: the toolbar fetches the view over the channel, so page scripts never see it.
-  await s.page
-    .evaluate(() => {
-      const w = globalThis as unknown as { __wcCoachRefresh?: () => void };
-      w.__wcCoachRefresh?.();
-    })
+  await s.world
+    .ask(s.page, "refreshCoach")
     .catch(() => undefined); // navigating: the overlay fetches the view when it loads
 }
 

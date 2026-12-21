@@ -1,0 +1,71 @@
+/** A chat app without an LLM: the tools as a chat app calls them, and a person who answers on the approval page. */
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { launchBrowser } from "@webcrawler/executor";
+import { createChatTools, personAt, type ChatTools } from "../src/index.js";
+
+export interface Answer {
+  text: string;
+  isError: boolean;
+}
+
+export interface Chat {
+  call(tool: string, args?: Record<string, unknown>): Promise<Answer>;
+  /** Like `call`, and fails the test when the tool refuses. */
+  ok(tool: string, args?: Record<string, unknown>): Promise<string>;
+  toolNames(): Promise<string[]>;
+  /** What the person was shown, one entry for each question. */
+  questions: string[];
+  /** What the person presses next, and writes to the agent at a check-in. "nothing" leaves the page open. */
+  person: { presses: "Approve" | "Do not approve" | "Let it go on" | "Stop the agent" | "nothing"; writes?: string };
+  close(): Promise<void>;
+}
+
+export async function openChat(recordingsDir: string, opts: { answerWithinMs?: number; checkInEvery?: number } = {}): Promise<Chat> {
+  const browser = await launchBrowser({ headless: true });
+  const questions: string[] = [];
+  const person: Chat["person"] = { presses: "Approve" };
+  const answerQuestion = async (url: string) => {
+    const page = await browser.newPage();
+    await page.goto(url);
+    questions.push(await page.locator("body").innerText());
+    if (person.presses === "nothing") return;
+    if (person.writes) await page.getByLabel("Tell the agent").fill(person.writes);
+    await page.getByRole("button", { name: person.presses, exact: true }).click();
+    await page.close();
+  };
+  const tools: ChatTools = createChatTools({ recordingsDir, headless: true, person: personAt((url) => void answerQuestion(url)), ...opts });
+  const [appSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await tools.server().connect(serverSide);
+  const client = new Client({ name: "test", version: "1" });
+  await client.connect(appSide);
+
+  const call = async (name: string, args: Record<string, unknown> = {}): Promise<Answer> => {
+    const result = await client.callTool({ name, arguments: args }, { timeout: 120_000 });
+    const text = result.content.map((part) => (part.type === "text" ? part.text : `(${part.type})`)).join("\n");
+    return { text, isError: result.isError === true };
+  };
+  return {
+    call,
+    async ok(tool, args) {
+      const answer = await call(tool, args);
+      if (answer.isError) throw new Error(`${tool} was refused: ${answer.text}`);
+      return answer.text;
+    },
+    toolNames: async () => (await client.listTools()).tools.map((tool) => tool.name),
+    questions,
+    person,
+    async close() {
+      await client.close();
+      await tools.close();
+      await browser.close();
+    },
+  };
+}
+
+/** The reference of the first outline line that matches. */
+export function refOf(outline: string, line: RegExp): string {
+  const found = outline.split("\n").find((text) => line.test(text));
+  const ref = found && /\[(e\d+)\]/.exec(found)?.[1];
+  if (!ref) throw new Error(`No line matches ${line} in:\n${outline}`);
+  return ref;
+}

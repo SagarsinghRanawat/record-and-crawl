@@ -78,7 +78,14 @@ export const FieldAnnotation = z.object({
 });
 export type FieldAnnotation = z.infer<typeof FieldAnnotation>;
 
-export const NextPageAnnotation = z.object({ selectors: Selectors, fingerprint: Fingerprint, text: z.string().optional(), at: z.number() });
+export const NextPageAnnotation = z.object({
+  selectors: Selectors,
+  fingerprint: Fingerprint,
+  text: z.string().optional(),
+  /** Address the control leads to. Absent when only the page's own script knows, and in Recordings from before it. */
+  leadsTo: z.string().optional(),
+  at: z.number(),
+});
 
 export const Annotations = z.object({
   /** Field schema of the Recording (ADR 0002). Recordings from before it are filings. */

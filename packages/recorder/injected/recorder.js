@@ -1,5 +1,6 @@
 /*
- * Injected into every page of a recording session (Playwright addInitScript). Plain browser JS, no build step.
+ * Injected into every page of a recording session, in a JavaScript world of its own (see src/world.ts): it shares the
+ * page's elements with the website, but none of its JavaScript. Plain browser JS, no build step.
  *
  * - Record mode: reports click / change / Enter actions with several locator candidates + a fingerprint + a trimmed DOM snapshot.
  * - Annotation modes (toolbar, bottom-right): mark 2 list items, mark fields (with "parent" to widen the selection),
@@ -8,12 +9,11 @@
  * - Optional coach panel (guided tutorial), rendered from views Node pushes. It sits beside what to click next, with an
  *   arrow and a pulsing ring (view.point), or above the toolbar when there is nothing to point at.
  * Node side: one channel taking { token, kind, payload }; kinds action, mark (may be refused), state, finish, stop,
- * coach (see src/channel.ts and src/session.ts). Recording state (marks, mode) lives in Node so it survives navigations.
+ * coach (see src/channel.ts and src/session.ts). Node calls the functions in `__wcToolbar` (end of this file). Recording state (marks, mode) lives in Node so it survives navigations.
  */
 (() => {
-  // This script runs before any page script, in every frame. It takes the configuration (with the Recording's token)
-  // and the channel into its closure and removes both from the page first, so the website can neither sign messages
-  // nor call the recorder.
+  // The configuration (with the Recording's token) and the channel exist only in this world, out of the website's
+  // reach. They still go into the closure and off the window, so nothing else in this world uses them by accident.
   const CFG = window.__wcConfig || { selectorAttribute: "data-testid" };
   delete window.__wcConfig;
   const TOKEN = CFG.token;
@@ -39,6 +39,18 @@
   const MAX_TEXT = 80;
 
   // ── Utilities ──────────────────────────────────────────────────────────────
+
+  // An input named "id" or "children" stands in for that property on its form. These read the element's own.
+  const ownGetter = (proto, name) => {
+    const { get } = Object.getOwnPropertyDescriptor(proto, name);
+    return (el) => get.call(el);
+  };
+  const idOf = ownGetter(Element.prototype, "id");
+  const tagOf = ownGetter(Element.prototype, "tagName");
+  const classesOf = ownGetter(Element.prototype, "classList");
+  const childrenOf = ownGetter(Element.prototype, "children");
+  const parentOf = ownGetter(Node.prototype, "parentElement");
+  const attributeOf = (el, name) => Element.prototype.getAttribute.call(el, name);
 
   const isOverlay = (el) => !!el && (el.id === HOST_ID || (el.getRootNode && el.getRootNode().host && el.getRootNode().host.id === HOST_ID));
   const eventTarget = (e) => {
@@ -143,17 +155,17 @@
 
   /** One step of a CSS path: tag + stable id/classes/attributes, plus :nth-of-type if needed among siblings. */
   function cssStep(el, preferUniqueIn) {
-    const tag = el.tagName.toLowerCase();
-    if (el.id && stableToken(el.id) && unique(document, `#${cssEscape(el.id)}`)) return { sel: `#${cssEscape(el.id)}`, anchored: true };
-    const classes = Array.from(el.classList).filter(stableToken).slice(0, 3).map((c) => `.${cssEscape(c)}`).join("");
+    const tag = tagOf(el).toLowerCase();
+    if (idOf(el) && stableToken(idOf(el)) && unique(document, `#${cssEscape(idOf(el))}`)) return { sel: `#${cssEscape(idOf(el))}`, anchored: true };
+    const classes = Array.from(classesOf(el)).filter(stableToken).slice(0, 3).map((c) => `.${cssEscape(c)}`).join("");
     let sel = tag + classes;
-    const attr = CFG.selectorAttribute && el.getAttribute(CFG.selectorAttribute);
+    const attr = CFG.selectorAttribute && attributeOf(el, CFG.selectorAttribute);
     if (attr) sel = `${tag}[${CFG.selectorAttribute}="${attrValue(attr)}"]`;
     if (preferUniqueIn && unique(preferUniqueIn, sel)) return { sel, anchored: false };
-    const parent = el.parentElement;
+    const parent = parentOf(el);
     if (parent) {
-      const sameTag = Array.from(parent.children).filter((c) => c.tagName === el.tagName);
-      const sameSel = Array.from(parent.children).filter((c) => c.matches(sel));
+      const sameTag = Array.from(childrenOf(parent)).filter((c) => tagOf(c) === tagOf(el));
+      const sameSel = Array.from(childrenOf(parent)).filter((c) => Element.prototype.matches.call(c, sel));
       if (sameSel.length > 1) sel += `:nth-of-type(${sameTag.indexOf(el) + 1})`;
     }
     return { sel, anchored: false };
@@ -164,7 +176,7 @@
     const scope = root || document;
     const parts = [];
     let cur = el;
-    while (cur && cur !== scope && cur.nodeType === 1 && cur !== document.documentElement) {
+    while (cur && cur !== scope && cur instanceof Element && cur !== document.documentElement) {
       const step = cssStep(cur, scope);
       parts.unshift(step.sel);
       const candidate = parts.join(" > ");
@@ -173,7 +185,7 @@
         if (parts.length > 1 && unique(scope, `${parts[0]} ${parts[parts.length - 1]}`)) return `${parts[0]} ${parts[parts.length - 1]}`;
         return candidate;
       }
-      cur = cur.parentElement;
+      cur = parentOf(cur);
     }
     return parts.join(" > ") || null;
   }
@@ -181,20 +193,20 @@
   function xpath(el) {
     const parts = [];
     let cur = el;
-    while (cur && cur.nodeType === 1) {
-      const attr = CFG.selectorAttribute && cur.getAttribute(CFG.selectorAttribute);
-      const tag = cur.tagName.toLowerCase();
+    while (cur && cur instanceof Element) {
+      const attr = CFG.selectorAttribute && attributeOf(cur, CFG.selectorAttribute);
+      const tag = tagOf(cur).toLowerCase();
       if (attr) {
         parts.unshift(`//${tag}[@${CFG.selectorAttribute}="${attr}"]`);
         break;
       }
-      if (cur.id && stableToken(cur.id)) {
-        parts.unshift(`//*[@id="${cur.id}"]`);
+      if (idOf(cur) && stableToken(idOf(cur))) {
+        parts.unshift(`//*[@id="${idOf(cur)}"]`);
         break;
       }
-      const sibs = cur.parentElement ? Array.from(cur.parentElement.children).filter((c) => c.tagName === cur.tagName) : [cur];
+      const sibs = parentOf(cur) ? Array.from(childrenOf(parentOf(cur))).filter((c) => tagOf(c) === tagOf(cur)) : [cur];
       parts.unshift(`/${tag}${sibs.length > 1 ? `[${sibs.indexOf(cur) + 1}]` : ""}`);
-      cur = cur.parentElement;
+      cur = parentOf(cur);
     }
     return `xpath/${parts.join("")}`;
   }
@@ -334,7 +346,7 @@
     // The page as it is after this action is the starting point for the next one.
     setTimeout(takeRest, 0);
   }
-  document.addEventListener(
+  window.addEventListener(
     "mouseover",
     (e) => {
       if (mode !== "record") return;
@@ -345,7 +357,7 @@
     },
     true,
   );
-  document.addEventListener(
+  window.addEventListener(
     "mousemove",
     () => {
       if (mode !== "record") return;
@@ -402,7 +414,15 @@
   }
   setTimeout(takeRest, 0);
 
-  document.addEventListener(
+  /**
+   * The text box Enter was last pressed in. The browser then commits its text and clicks the form's submit button by
+   * itself; both events are trusted, but the person only pressed Enter, and replaying them would submit twice.
+   */
+  let lastEnter = null;
+  const followsEnter = () => !!lastEnter && Date.now() - lastEnter.at < 300;
+
+  // On window, and this script runs before the website's: a page cannot swallow an event before the toolbar sees it.
+  window.addEventListener(
     "click",
     (e) => {
       // Only what the person did: page scripts also fire clicks and changes (e.g. sgx.com clicks a menu link again,
@@ -416,6 +436,8 @@
         onMarkClick(el);
         return;
       }
+      if (e.detail === 0 && followsEnter()) return; // no pointer: the browser submitting the form
+      if (el.closest("select")) return; // opening a drop-down or choosing in it: the change that follows says it all
       // Report the interactive element the user meant (the link, not the <span> inside it).
       const clickable = el.closest(INTERACTIVE);
       const target = clickable || el;
@@ -447,7 +469,7 @@
     true,
   );
   for (const type of ["mousedown", "mouseup", "pointerdown", "pointerup"]) {
-    document.addEventListener(
+    window.addEventListener(
       type,
       (e) => {
         if (mode !== "record" && eventTarget(e)) {
@@ -458,24 +480,26 @@
       true,
     );
   }
-  document.addEventListener(
+  window.addEventListener(
     "change",
     (e) => {
       if (!e.isTrusted) return;
       const el = eventTarget(e);
       if (!el || mode !== "record" || !("value" in el)) return;
       if (el.type === "checkbox" || el.type === "radio") return; // captured as clicks
+      if (followsEnter() && lastEnter.el === el) return; // already reported when Enter was pressed
       reportAction({ type: "change", selectors: selectorsFor(el), fingerprint: fingerprint(el), value: String(el.value) }, el);
     },
     true,
   );
-  document.addEventListener(
+  window.addEventListener(
     "keydown",
     (e) => {
       if (!e.isTrusted) return;
       const el = eventTarget(e);
       if (!el || mode !== "record" || e.key !== "Enter") return;
       if (!el.matches("input, textarea, [contenteditable]")) return;
+      lastEnter = { el, at: Date.now() };
       // Commit the field value first so replay types before pressing Enter.
       reportAction({ type: "change", selectors: selectorsFor(el), fingerprint: fingerprint(el), value: String(el.value || "") }, el);
       reportAction({ type: "keyDown", key: "Enter" }, el);
@@ -491,16 +515,16 @@
   let state = { marks: { list: null, fields: [], nextPage: null }, dedupeKey: null };
 
   /** Tag + stable classes: siblings with the same signature are items of the same list. */
-  const signature = (el) => el.tagName + "|" + Array.from(el.classList).filter(stableToken).sort().join(".");
+  const signature = (el) => tagOf(el) + "|" + Array.from(classesOf(el)).filter(stableToken).sort().join(".");
   /** A table cell stands for its row. */
   const liftCell = (el) => (el.closest && el.closest("td, th") ? el.closest("td, th").parentElement : el);
   const isHeaderRow = (el) => el.tagName === "TR" && !el.querySelector(":scope > td");
 
   /** Nearest ancestor-or-self that repeats among its siblings (a row, a list item, a card). */
   function repeatedAncestor(el) {
-    for (let cur = el; cur && cur.parentElement && cur !== document.body; cur = cur.parentElement) {
+    for (let cur = el; cur && parentOf(cur) && cur !== document.body; cur = parentOf(cur)) {
       const sig = signature(cur);
-      const same = Array.from(cur.parentElement.children).filter((c) => signature(c) === sig && !isHeaderRow(c));
+      const same = Array.from(childrenOf(parentOf(cur))).filter((c) => signature(c) === sig && !isHeaderRow(c));
       if (same.length >= 2 && !isHeaderRow(cur)) return cur;
     }
     return null;
@@ -894,7 +918,7 @@
     renderCoach(state.coach || null);
   }
 
-  /** Sends a mark to Node, which may refuse it (tutorial). Returns true when the mark was kept. */
+  /** Sends a mark to Node, which may refuse it (tutorial, or an agent's mark that fails its checks). Returns the refusal. */
   async function commit(kind, value, extra) {
     let r;
     try {
@@ -904,9 +928,9 @@
     }
     if (r && r.rejected) {
       setStatus(r.rejected, "error");
-      return false;
+      return r.rejected;
     }
-    return true;
+    return undefined;
   }
 
   /** Toolbar status line. tone: info (default), ok, warn, error. */
@@ -1202,15 +1226,6 @@
       Object.assign(arrow.style, { display: "block", left: `${pos[0]}px`, top: `${pos[1]}px` });
     }
   }
-  // Node nudges the toolbar when the coach view changes; the view itself comes over the channel, out of the page's
-  // sight. Fixed in place so the page cannot swap it out.
-  Object.defineProperty(window, "__wcCoachRefresh", {
-    value: async () => {
-      const s = await send("state");
-      if (s) renderCoach(s.coach || null);
-    },
-  });
-
   const stopLabel = () => (state.coach ? "Stop tutorial" : "Stop recording");
 
   function setMode(m) {
@@ -1228,6 +1243,62 @@
     setStatus(help[m]);
   }
 
+  // The three marks. Each saves one the same way for a person's clicks and for an agent (agentMark), and says why when
+  // it cannot: { error }. An error the toolbar already shows (Node refused the mark) comes back with `shown`.
+
+  /** Marks the List that holds both elements. */
+  async function markList(a, b) {
+    listItems.length = 0;
+    const g = generalize(a, b);
+    if (g.error) return { error: g.error };
+    listItems.push(g.itemA, g.itemB);
+    const list = {
+      itemSelectors: g.itemSelectors,
+      count: g.count,
+      items: [g.itemA, g.itemB].map((it) => ({ selectors: selectorsFor(it), fingerprint: fingerprint(it) })),
+      pageUrl: location.href,
+      at: Date.now(),
+    };
+    const refusal = await commit("list", list, { meta: { sameItem: !!g.note } });
+    if (refusal) {
+      listItems.length = 0;
+      return { error: refusal, shown: true };
+    }
+    state.marks.list = list;
+    renderMarks();
+    drawOutlines();
+    return { note: g.note, count: g.count, item: g.itemA };
+  }
+
+  /** Where a control leads, as an address: a link's target, or the form a button sends. Null when only a script knows. */
+  function leadsTo(target) {
+    const link = target.closest("a[href]");
+    const submits = target.matches("button, input") && ["submit", "image"].includes(target.type) && target.form;
+    if (!link && !submits) return null;
+    // A page can name an element "getAttribute" or "baseURI", which then stands in for the form's or the document's own.
+    const formAction = () => target.getAttribute("formaction") || attributeOf(target.form, "action") || location.href;
+    try {
+      const url = new URL(link ? link.getAttribute("href") : formAction(), target.baseURI);
+      return /^https?:$/.test(url.protocol) ? url.href : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function markNextPage(el) {
+    const target = el.closest(INTERACTIVE) || el;
+    const text = controlText(target);
+    if (/^\d+$/.test(text)) return { error: `“${text}” is a page number. Click the “Next” control instead (the arrow or “Next page” link).` };
+    const next = { selectors: selectorsFor(target), fingerprint: fingerprint(target), text: text.slice(0, MAX_TEXT), at: Date.now() };
+    const address = leadsTo(target);
+    if (address) next.leadsTo = address;
+    const refusal = await commit("nextPage", next);
+    if (refusal) return { error: refusal, shown: true };
+    state.marks.nextPage = next;
+    renderMarks();
+    return {};
+  }
+
   async function onMarkClick(el) {
     if (mode === "list") {
       if (listItems.length >= 2) listItems.length = 0; // re-marking the list
@@ -1237,51 +1308,31 @@
         setStatus("Now click the same value in another row.");
         return;
       }
-      const g = generalize(listItems[0], listItems[1]);
-      if (g.error) {
-        listItems.length = 0;
-        scheduleLayout();
-        setStatus(g.error, "error");
-        return;
-      }
-      listItems[0] = g.itemA;
-      listItems[1] = g.itemB;
-      const list = {
-        itemSelectors: g.itemSelectors,
-        count: g.count,
-        items: [g.itemA, g.itemB].map((it) => ({ selectors: selectorsFor(it), fingerprint: fingerprint(it) })),
-        pageUrl: location.href,
-        at: Date.now(),
-      };
-      if (!(await commit("list", list, { meta: { sameItem: !!g.note } }))) {
-        listItems.length = 0;
-        highlight(null);
+      const marked = await markList(listItems[0], listItems[1]);
+      if (marked.error) {
+        if (marked.shown) highlight(null);
+        else setStatus(marked.error, "error");
         scheduleLayout();
         return;
       }
-      state.marks.list = list;
-      renderMarks();
-      drawOutlines();
       setMode("field");
-      setStatus(`${g.note}List marked: ${g.count} entries found (dashed boxes). Now mark fields inside row 1 or row 2.`, "ok");
-      highlight(g.itemA);
+      setStatus(`${marked.note}List marked: ${marked.count} entries found (dashed boxes). Now mark fields inside row 1 or row 2.`, "ok");
+      highlight(marked.item);
     } else if (mode === "field") {
       openFieldForm(el);
     } else if (mode === "next") {
-      const target = el.closest(INTERACTIVE) || el;
-      const text = controlText(target);
-      if (/^\d+$/.test(text)) {
-        setStatus(`“${text}” is a page number. Click the “Next” control instead (the arrow or “Next page” link).`, "error");
+      const marked = await markNextPage(el);
+      if (marked.error) {
+        if (!marked.shown) setStatus(marked.error, "error");
         return;
       }
-      const next = { selectors: selectorsFor(target), fingerprint: fingerprint(target), text: text.slice(0, MAX_TEXT), at: Date.now() };
-      if (!(await commit("nextPage", next))) return;
-      state.marks.nextPage = next;
-      renderMarks();
       setMode("record");
       setStatus("Next-page control marked.", "ok");
     }
   }
+
+  /** What is read from an element unless someone chooses: a link's address, a <time>'s date, else the text (""). */
+  const defaultAttribute = (el) => ["href", "datetime"].find((name) => el.hasAttribute(name)) || "";
 
   function openFieldForm(el) {
     pending = el;
@@ -1297,9 +1348,7 @@
         .map((a) => `<option value="${escapeHtml(a.name)}">${escapeHtml(a.name)} = ${escapeHtml(a.value.slice(0, 30))}</option>`),
     );
     attrSel.innerHTML = options.join("");
-    // Sensible defaults: links → href, <time> → datetime.
-    if (el.hasAttribute("href")) attrSel.value = "href";
-    else if (el.hasAttribute("datetime")) attrSel.value = "datetime";
+    attrSel.value = defaultAttribute(el);
     if (SCHEMA === "custom") {
       const keyInput = ui.getElementById("field-key");
       ui.getElementById("key-list").innerHTML = state.marks.fields.map((f) => `<option value="${escapeHtml(f.field)}">`).join("");
@@ -1338,18 +1387,47 @@
     if (!link) ui.getElementById("field-file").checked = false;
   }
 
+  function customKeyProblem(field) {
+    if (!CUSTOM_KEY.test(field)) return "Give this value a key: letters, digits and _, starting with a letter (e.g. headline).";
+    if (FIELDS.reserved.includes(field)) return `“${field}” is added to every Item by the crawler. Choose another key.`;
+    return "";
+  }
+
+  /** Saves a Field mark; returns { mark }, or { error } when Node refused it. */
+  async function markField(el, { field, attribute, file }) {
+    const mark = fieldMark(el, field, attribute, file);
+    const refusal = await commit("field", mark);
+    if (refusal) return { error: refusal, shown: true };
+    fieldEls.set(mark.id, el);
+    state.marks.fields = state.marks.fields.filter((f) => f.field !== field).concat(mark);
+    renderMarks();
+    return { mark };
+  }
+
+  /** Says what was saved, with the values it found, so a wrong mark is noticed at once. */
+  function reportField(mark) {
+    const { field } = mark;
+    if (mark.inItem) {
+      const [r1, r2] = rowValues(mark);
+      if (mark.otherItemRawValue == null) {
+        const other = (mark.itemIndex ?? 0) === 0 ? 2 : 1;
+        setStatus(`⚠ Saved ${field} = ${short(mark.rawValue)}, but nothing matching was found in row ${other}. ` +
+          "This rule may not work for the other rows: try “Parent ↑” or click a different element.", "warn");
+      } else setStatus(`Saved ${field}. Row 1: ${short(r1)} · Row 2: ${short(r2)}`, "ok");
+    } else if (state.marks.list) {
+      setStatus(`Saved ${field} = ${short(mark.rawValue)} as a page value (outside the marked rows): every ${SCHEMA === "filings" ? "filing" : "Item"} gets this same value.`, "ok");
+    } else setStatus(`Saved ${field} = ${short(mark.rawValue)}.`, "ok");
+  }
+
   async function saveField() {
     if (!pending) return;
     let field;
     let file = false;
     if (SCHEMA === "custom") {
       field = ui.getElementById("field-key").value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
-      if (!CUSTOM_KEY.test(field)) {
-        setStatus("Give this value a key: letters, digits and _, starting with a letter (e.g. headline).", "error");
-        return;
-      }
-      if (FIELDS.reserved.includes(field)) {
-        setStatus(`“${field}” is added to every Item by the crawler. Choose another key.`, "error");
+      const problem = customKeyProblem(field);
+      if (problem) {
+        setStatus(problem, "error");
         return;
       }
       file = ui.getElementById("field-file").checked;
@@ -1374,23 +1452,106 @@
       el = links[0];
       attribute = "href";
     }
-    const mark = fieldMark(el, field, attribute, file);
-    if (!(await commit("field", mark))) return;
-    fieldEls.set(mark.id, el);
-    state.marks.fields = state.marks.fields.filter((f) => f.field !== field).concat(mark);
+    const saved = await markField(el, { field, attribute, file });
+    if (saved.error) return;
     closeFieldForm();
-    renderMarks();
-    if (mark.inItem) {
-      const [r1, r2] = rowValues(mark);
-      if (mark.otherItemRawValue == null) {
-        const other = (mark.itemIndex ?? 0) === 0 ? 2 : 1;
-        setStatus(`⚠ Saved ${field} = ${short(mark.rawValue)}, but nothing matching was found in row ${other}. ` +
-          "This rule may not work for the other rows: try “Parent ↑” or click a different element.", "warn");
-      } else setStatus(`Saved ${field}. Row 1: ${short(r1)} · Row 2: ${short(r2)}`, "ok");
-    } else if (state.marks.list) {
-      setStatus(`Saved ${field} = ${short(mark.rawValue)} as a page value (outside the marked rows): every ${SCHEMA === "filings" ? "filing" : "Item"} gets this same value.`, "ok");
-    } else setStatus(`Saved ${field} = ${short(mark.rawValue)}.`, "ok");
+    reportField(saved.mark);
   }
+
+  // ── Called by Node, never by the website (it cannot see this world) ───────
+
+  /** Why a person looking at the page could not see this element, or "" when they could. */
+  function whyNotVisible(el) {
+    if (!isShown(el)) return "it is hidden";
+    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    const boxes = Array.from(el.getClientRects()).filter((r) => r.width >= 1 && r.height >= 1);
+    if (!boxes.length) return "it has no size on the page";
+    const inView = boxes.filter((r) => r.right > 0 && r.bottom > 0 && r.left < window.innerWidth && r.top < window.innerHeight);
+    if (!inView.length) return "it is outside the part of the page that can be seen";
+    const onTop = (x, y) => {
+      const top = document.elementsFromPoint(x, y).find((n) => !isOverlay(n));
+      return !!top && (top === el || el.contains(top) || (top.contains(el) && getComputedStyle(el).pointerEvents === "none"));
+    };
+    // The middle, then nearer each end: the middle of a wide row may be the gap between two values.
+    const isUncovered = inView.some((r) => [0.5, 0.1, 0.9].some((part) => onTop(r.left + r.width * part, r.top + r.height / 2)));
+    return isUncovered ? "" : "something else on the page covers it";
+  }
+
+  /** The one element a selector matches, or why there is none to use. */
+  function findOnly(selector) {
+    let found;
+    try {
+      found = document.querySelectorAll(selector);
+    } catch {
+      return { error: `“${selector}” is not a valid CSS selector` };
+    }
+    if (found.length !== 1) return { error: `“${selector}” matches ${found.length} elements on the page, not one` };
+    return isOverlay(found[0]) ? { error: "the recorder's own toolbar cannot be marked" } : { el: found[0] };
+  }
+
+  /** What is on the page now, for Node to check a mark against: { problem } or { value, leadsTo }. */
+  function inspect({ selector, attribute }) {
+    const { el, error } = findOnly(selector);
+    if (error) return { problem: error };
+    const hidden = whyNotVisible(el);
+    if (hidden) return { problem: `“${selector}” cannot be marked: ${hidden}` };
+    return { value: attribute ? el.getAttribute(attribute) : visibleText(el), leadsTo: leadsTo(el.closest(INTERACTIVE) || el) };
+  }
+
+  function agentFieldProblem(el, { field, attribute }) {
+    if (attribute && !el.hasAttribute(attribute)) return `the element has no “${attribute}” attribute`;
+    if (SCHEMA === "custom") return customKeyProblem(field);
+    const isFilingsField = FIELDS.filingsFields.includes(field) ||
+      (field.startsWith(FIELDS.extraInfoPrefix) && CUSTOM_KEY.test(field.slice(FIELDS.extraInfoPrefix.length)));
+    return isFilingsField ? "" : `“${field}” is not a filings Field`;
+  }
+
+  /** Makes a mark for an agent, with the same code as a person's clicks. Node checks it before keeping it. */
+  async function agentMark(request) {
+    if (!ui) return { error: "the page is still loading" };
+    const els = [];
+    for (const selector of request.targets) {
+      const { el, error } = findOnly(selector);
+      if (error) return { error };
+      els.push(el);
+    }
+    setMode("record"); // closes a half-made mark of the person's
+    if (request.kind === "list") {
+      const marked = await markList(els[0], els[1]);
+      if (!marked.error) {
+        setStatus(`List marked: ${marked.count} entries found (dashed boxes).`, "ok");
+        highlight(marked.item);
+      }
+      return marked.error ? { error: marked.error } : {};
+    }
+    if (request.kind === "nextPage") {
+      const marked = await markNextPage(els[0]);
+      if (!marked.error) {
+        setStatus("Next-page control marked.", "ok");
+        highlight(els[0]);
+      }
+      return marked;
+    }
+    const attribute = request.attribute ?? defaultAttribute(els[0]);
+    const problem = agentFieldProblem(els[0], { field: request.field, attribute });
+    if (problem) return { error: problem };
+    const saved = await markField(els[0], { field: request.field, attribute, file: request.file });
+    if (saved.error) return { error: saved.error };
+    reportField(saved.mark);
+    highlight(els[0]);
+    return {};
+  }
+
+  window.__wcToolbar = {
+    agentMark,
+    inspect,
+    viewport: () => ({ width: window.innerWidth, height: window.innerHeight }),
+    /** The coach view changed: fetch it over the channel. */
+    refreshCoach: async () => {
+      const s = await send("state");
+      if (s) renderCoach(s.coach || null);
+    },
+  };
 
   function renderMarks() {
     if (!ui) return;

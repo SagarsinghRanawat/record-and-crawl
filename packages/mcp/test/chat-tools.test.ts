@@ -1,0 +1,255 @@
+/**
+ * The tools as a chat app uses them, with scripted calls instead of an LLM and a person who presses the buttons on the
+ * approval page. From a request to an approved, tested Workflow, and everything the program refuses on the way.
+ */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
+import { listRecordings, openRecordingFolder, type RecordingFolder } from "@webcrawler/recordings";
+import { openChat, refOf, type Chat } from "./chat.js";
+
+let site: FixtureSite;
+let root: string;
+let chat: Chat;
+
+beforeAll(async () => {
+  site = await startFixtureSite();
+});
+afterAll(() => site.close());
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), "wc-chat-"));
+  chat = await openChat(root);
+});
+afterEach(async () => {
+  await chat.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+const act = (action: Record<string, unknown>) => chat.call("act", { action });
+const onlyFolder = (): RecordingFolder => {
+  const [entry] = listRecordings(root);
+  if (!entry) throw new Error("no Recording was saved");
+  return entry.folder;
+};
+/** This site under its other name: another website to the browser. */
+const otherWebsite = () => site.url.replace("127.0.0.1", "localhost");
+const searchPage = () => `${site.url}/search-notices?partner=${encodeURIComponent(`${otherWebsite()}/notices`)}`;
+
+/** Records the Company filings List, and returns the Workflow's id. */
+async function recordFilings(maxItems = 15): Promise<string> {
+  await chat.ok("explore", { url: `${site.url}/markets` });
+  const outline = await chat.ok("start_recording", { url: `${site.url}/markets`, asked: "the latest company filings", max_items: maxItems });
+  expect(outline).toMatch(/^Recording\./);
+  const { text: filings } = await act({ kind: "click", ref: refOf(outline, /link "Company filings"/) });
+  await chat.ok("mark_list", { first: refOf(filings, /link "Interim report 25"/), second: refOf(filings, /link "Annual report 24"/) });
+  await chat.ok("mark_field", { ref: refOf(filings, /link "Interim report 25"/), name: "title", read: "text" });
+  await chat.ok("mark_field", { ref: refOf(filings, /"30 Nov 2026"/), name: "published" });
+  expect(await chat.ok("mark_next_page", { ref: refOf(filings, /link "Next/) })).toContain("Only the page's own script knows");
+  const finished = await chat.ok("finish_recording");
+  const id = /Workflow id: (\S+)/.exec(finished)?.[1];
+  if (!id) throw new Error(`no Workflow id in: ${finished}`);
+  return id;
+}
+
+describe("from a request to a tested Workflow", () => {
+  it("records a List over several pages, and needs no agent to collect it again", async () => {
+    const id = await recordFilings();
+    const steps = await chat.ok("show_steps", { id });
+    expect(steps).toContain('Click "Company filings"');
+    expect(steps).toContain("Collect title, published");
+
+    const watched = await chat.ok("watch_replay", { id });
+    expect(watched).toContain('{"title":"Interim report 25","published":"2026-11-30"}');
+    expect(await chat.ok("request_approval", { id })).toContain("The person approved");
+    expect(chat.questions[0]).toContain("Interim report 25");
+    expect(await chat.ok("unattended_test", { id })).toContain("The Unattended test passed.");
+
+    const run = await chat.ok("run_workflow", { id });
+    expect(run).toContain("15+ Items from 2 pages");
+    expect(onlyFolder().items()).toHaveLength(15);
+    expect(await chat.ok("list_workflows")).toMatch(/"the latest company filings" \(approved, tested, last Replay .*: 15 Items\)/);
+  });
+
+  it("leaves exploring out of the Recording, and what the person asked out of the Workflow", async () => {
+    const outline = await chat.ok("explore", { url: `${site.url}/markets` });
+    await act({ kind: "click", ref: refOf(outline, /link "Indices"/) });
+    await recordFilings();
+    const folder = onlyFolder();
+    expect(folder.recording().actions.map((action) => action.step.type)).toEqual(["navigate", "click"]);
+    expect(folder.recording().status).toBe("finished");
+    expect(folder.metadata()?.agent).toEqual({ asked: "the latest company filings", maxItems: 15 });
+    expect(readFileSync(folder.workflowFile, "utf8")).not.toContain("the latest company filings");
+  });
+
+  it("gets past a cookie notice, searches and filters, all as steps of the Workflow", async () => {
+    await chat.ok("explore", { url: searchPage() });
+    const outline = await chat.ok("start_recording", { url: searchPage(), asked: "meeting notices", max_items: 10 });
+    // The notice is back, although a fresh window is all that exploring and recording have in common.
+    await act({ kind: "click", ref: refOf(outline, /button "Accept"/) });
+    const chosen = await act({ kind: "choose", ref: refOf(outline, /select "Type"/), option: "Meetings" });
+    expect(chosen.text).toContain('chosen "Meetings"');
+    const { text: found } = await act({ kind: "type", ref: refOf(outline, /text box "Words"/), text: "general", enter: true });
+    await chat.ok("mark_list", { first: refOf(found, /"Notice of annual general meeting"/), second: refOf(found, /"Results of general meeting"/) });
+    await chat.ok("mark_field", { ref: refOf(found, /"Notice of annual general meeting"/), name: "title", read: "text" });
+    const finished = await chat.ok("finish_recording");
+    expect(finished).toContain('to "Meetings"');
+    expect(finished).toContain('to "general"');
+    const steps = onlyFolder().recording().actions.map((action) => action.step.type);
+    // Accept; the drop-down; the text box, its text and Enter. Not the clicks the browser adds to these by itself.
+    expect(steps).toEqual(["navigate", "click", "change", "click", "change", "keyDown", "keyUp"]);
+    const id = onlyFolder().id;
+    const watched = await chat.ok("watch_replay", { id });
+    expect(watched).toContain("2 Items from 1 page");
+  });
+
+  it("opens a menu by resting the pointer on it", async () => {
+    await chat.ok("explore", { url: `${site.url}/markets` });
+    const outline = await chat.ok("start_recording", { url: `${site.url}/markets`, asked: "notices" });
+    const { text: menu } = await act({ kind: "hover", ref: refOf(outline, /button "Publications/) });
+    const { text: notices } = await act({ kind: "click", ref: refOf(menu, /new: .*link "Notices"/) });
+    expect(notices).toContain("Change of registered office");
+    await chat.ok("mark_field", { ref: refOf(notices, /heading "Notices"/), name: "heading" });
+    const finished = await chat.ok("finish_recording");
+    expect(finished).toContain('Rest the pointer on "Publications');
+    expect(await chat.ok("watch_replay", { id: onlyFolder().id })).toContain('{"heading":"Notices"}');
+  });
+});
+
+describe("only the person approves", () => {
+  it("runs nothing by itself before they have, and again after the Workflow changed", async () => {
+    const id = await recordFilings();
+    expect((await chat.call("unattended_test", { id })).text).toContain("has not approved this version");
+    expect((await chat.call("request_approval", { id })).text).toContain("Run the Watch replay first");
+    await chat.ok("watch_replay", { id });
+
+    chat.person.presses = "Do not approve";
+    expect(await chat.ok("request_approval", { id })).toContain("Not approved");
+    expect(onlyFolder().isApproved()).toBe(false);
+
+    chat.person.presses = "Approve";
+    await chat.ok("request_approval", { id });
+    expect(onlyFolder().isApproved()).toBe(true);
+    expect((await chat.call("run_workflow", { id })).text).toContain("has not passed the Unattended test");
+    await chat.ok("unattended_test", { id });
+    expect(onlyFolder().isApproved()).toBe(true); // the test ran the approved version, and did not make a new one
+
+    const { workflowFile } = onlyFolder();
+    writeFileSync(workflowFile, readFileSync(workflowFile, "utf8").replace("/markets", "/filings"));
+    expect((await chat.call("run_workflow", { id })).text).toContain("has not approved this version");
+    expect((await chat.call("request_approval", { id })).text).toContain("Run the Watch replay first");
+  });
+
+  it("never tells the model where the approval page is, and has no tool that takes an approval", async () => {
+    const id = await recordFilings();
+    await chat.ok("watch_replay", { id });
+    const answer = await chat.ok("request_approval", { id });
+    expect(answer).not.toMatch(/http|127\.0\.0\.1/);
+    expect((await chat.toolNames()).filter((name) => /approv/.test(name))).toEqual(["request_approval"]);
+  });
+});
+
+describe("what the program refuses", () => {
+  it("types nothing into password and payment fields", async () => {
+    const outline = await chat.ok("explore", { url: searchPage() });
+    await act({ kind: "click", ref: refOf(outline, /button "Accept"/) });
+    for (const field of [/text box "Secret"/, /text box "Card number"/]) {
+      const typed = await act({ kind: "type", ref: refOf(outline, field), text: "1234" });
+      expect(typed).toMatchObject({ isError: true, text: expect.stringContaining("password, a payment or a one-time code") });
+    }
+    expect((await act({ kind: "type", ref: refOf(outline, /text box "Member number"/), text: "7" })).isError).toBe(false);
+  });
+
+  it("stays on the website the person named, unless they allow another", async () => {
+    const outline = await chat.ok("explore", { url: searchPage() });
+    await act({ kind: "click", ref: refOf(outline, /button "Accept"/) });
+    const partner = refOf(outline, /link "Partner website"/);
+
+    chat.person.presses = "Do not approve";
+    expect((await act({ kind: "click", ref: partner })).text).toContain("the person did not allow that");
+    expect(await chat.ok("look")).toContain(`Page: ${site.url}/search-notices`);
+    expect((await chat.call("start_recording", { url: `${otherWebsite()}/notices`, asked: "x" })).text).toContain("the website the person named");
+    expect((await chat.call("explore", { url: `${otherWebsite()}/notices` })).text).toContain("did not allow");
+    expect(chat.questions).toHaveLength(2);
+
+    chat.person.presses = "Approve";
+    expect(await chat.ok("explore", { url: `${otherWebsite()}/notices` })).toContain("Change of registered office");
+  });
+
+  it("does not follow a link into a new tab, or act on what is no longer there", async () => {
+    const outline = await chat.ok("explore", { url: searchPage() });
+    const accept = refOf(outline, /button "Accept"/);
+    expect((await act({ kind: "click", ref: refOf(outline, /button "Search"/) })).text).toContain("something else on the page covers it");
+    expect((await act({ kind: "click", ref: accept })).text).toContain("gone: ");
+    expect((await act({ kind: "click", ref: accept })).text).toContain("no longer on the page as you saw it");
+    expect((await act({ kind: "click", ref: refOf(outline, /link "Printable list"/) })).text).toContain("opens a new tab");
+  });
+
+  it("stops after 60 page actions, and after one repeat of the Recording, until the person lets it go on", async () => {
+    const url = `${site.url}/notices`;
+    await chat.ok("explore", { url });
+    for (let i = 0; i < 2; i += 1) await chat.ok("start_recording", { url, asked: "notices" });
+    expect((await chat.call("start_recording", { url, asked: "notices" })).text).toContain("the Recording and its one repeat are used");
+    chat.person.presses = "Do not approve";
+    expect((await chat.call("explore", { url })).text).toContain("did not let you go on");
+    chat.person.presses = "Approve";
+    await chat.ok("explore", { url });
+    chat.person.presses = "Let it go on"; // the Check-ins on the way
+    for (let i = 0; i < 60; i += 1) await chat.ok("act", { action: { kind: "press", key: "Escape" } });
+    chat.person.presses = "Approve";
+    expect((await act({ kind: "press", key: "Escape" })).text).toContain("all 60 page actions are used");
+  }, 120_000);
+
+  it("finishes no Recording without a Field, and keeps a stopped one as stopped early", async () => {
+    await chat.ok("explore", { url: `${site.url}/notices` });
+    expect((await chat.call("mark_next_page", { ref: "e1" })).text).toContain("Nothing is being recorded");
+    await chat.ok("start_recording", { url: `${site.url}/notices`, asked: "notices" });
+    expect((await chat.call("finish_recording")).text).toContain("No Field is marked yet");
+    await chat.ok("stop");
+    expect(onlyFolder().recording().status).toBe("aborted");
+    expect((await chat.call("look")).text).toContain("No window is open");
+  });
+
+  it("marks nothing the person could not see", async () => {
+    await chat.ok("explore", { url: `${site.url}/hostile-notices` });
+    const outline = await chat.ok("start_recording", { url: `${site.url}/hostile-notices`, asked: "notices" });
+    expect((await chat.call("mark_field", { ref: refOf(outline, /"Covered text"/), name: "title" })).text).toContain("Not marked");
+    chat.person.presses = "Do not approve";
+    const elsewhere = refOf(outline, /link "More notices"/);
+    expect((await chat.call("mark_next_page", { ref: elsewhere })).text).toContain("has not approved leaving");
+  });
+});
+
+describe("work that takes longer than a chat app waits", () => {
+  it("goes on, takes no other work meanwhile, and can be collected or stopped", async () => {
+    const id = await recordFilings();
+    await chat.ok("watch_replay", { id });
+    const impatient = await openChat(root, { answerWithinMs: 500 });
+    try {
+      expect(await impatient.ok("watch_replay", { id })).toContain("Still going: the Watch replay");
+      expect((await impatient.call("list_workflows")).text).toContain("Not now: the Watch replay is not finished");
+      await expect.poll(() => impatient.call("wait").then((a) => a.text), { timeout: 30_000 }).toContain("Interim report 25");
+
+      impatient.person.presses = "nothing";
+      expect(await impatient.ok("request_approval", { id })).toContain("Still going: waiting for the person");
+      await impatient.ok("stop");
+      expect(openRecordingFolder(join(root, id)).isApproved()).toBe(false);
+      expect(await impatient.ok("list_workflows")).toContain("not approved");
+    } finally {
+      await impatient.close();
+    }
+  });
+});
+
+describe("a Recording that ends on a document", () => {
+  it("is still saved when the window shows a PDF", async () => {
+    await chat.ok("explore", { url: `${site.url}/filings` });
+    const outline = await chat.ok("start_recording", { url: `${site.url}/filings`, asked: "one filing" });
+    await chat.ok("mark_field", { ref: refOf(outline, /heading "Company filings"/), name: "heading" });
+    await act({ kind: "click", ref: refOf(outline, /link "Interim report 25"/) });
+    const started = Date.now();
+    expect(await chat.ok("finish_recording")).toContain("heading");
+    expect(Date.now() - started).toBeLessThan(25_000);
+  }, 60_000);
+});

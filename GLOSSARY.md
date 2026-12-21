@@ -9,7 +9,7 @@ The steps a person takes on a website to reach the data they want, saved so they
 _Avoid_: script, flow, user journey
 
 **Recording**:
-One capture of a person showing a **Workflow** once in the browser, from which the **Workflow** is made.
+One capture of a person, or an agent acting for them, showing a **Workflow** once in the browser, from which the **Workflow** is made.
 _Avoid_: bundle, session
 
 **Recording folder**:
@@ -21,7 +21,7 @@ One execution of a **Workflow** without the person, by hand or on a schedule, th
 _Avoid_: run, execution
 
 **Unattended test**:
-A one-time test made straight after a **Recording**, in a visible browser window, to confirm the **Workflow** can run without the person. It passing does not guarantee a hidden **Replay** works: some sites refuse hidden browsers.
+A one-time test of a **Workflow** in a hidden browser, as a schedule would run it, to confirm it works without the person.
 _Avoid_: check, trial replay, validation, test run
 
 **Item**:
@@ -43,6 +43,14 @@ _Avoid_: pager, pagination button
 **Watch replay**:
 A **Replay** started by hand in a browser the person can see, needed for websites that refuse hidden browsers.
 _Avoid_: headed run, visible run
+
+**Approval**:
+The person's yes, by a button on a local page, to one exact version of a **Workflow** an agent made. A changed **Workflow** needs a new one.
+_Avoid_: confirmation, sign-off
+
+**Check-in**:
+The program pausing an agent that has done several page actions without progress, to ask the person on a local page whether it may go on. The person can stop it, or let it go on with a note in their own words.
+_Avoid_: intervention, interrupt
 
 **Request identity**:
 How a **Replay** introduces itself to a website: the browser name and extra headers saved with the **Workflow**, never passwords or cookies.

@@ -12,16 +12,10 @@
       "path": "../dsl"
     },
     {
+      "path": "../executor"
+    },
+    {
       "path": "../recordings"
-    },
-    {
-      "path": "../recorder"
-    },
-    {
-      "path": "../../fixtures/site"
-    },
-    {
-      "path": "../tutorial"
     }
   ]
 }

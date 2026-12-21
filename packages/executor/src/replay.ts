@@ -19,7 +19,8 @@ export type ReplayEvent =
   | { type: "step"; id: string; stepType: string; ms: number }
   | { type: "fallback-selector"; id: string; candidate: number; selector: Selector }
   | { type: "skipped"; id: string; stepType: string; reason: string }
-  | { type: "page"; id: string; page: number }
+  /** A page of the List is about to be read. `url`: the address it is at. */
+  | { type: "page"; id: string; page: number; url: string }
   /** Pagination decided the list has ended on `page`. */
   | { type: "end"; id: string; page: number; reason: string }
   | { type: "missing-field"; id: string; field: string }
@@ -407,7 +408,14 @@ async function runHover(step: StepOf<"hover">, ctx: ReplayContext): Promise<void
 async function runChange(step: StepOf<"change">, ctx: ReplayContext): Promise<void> {
   const el = await locate(ctx, step);
   await show(ctx, el);
-  await el.fill(step.value, { timeout: timeoutFor(step, ctx) });
+  const timeout = timeoutFor(step, ctx);
+  if (await isDropDown(el)) await el.selectOption(step.value, { timeout });
+  else await el.fill(step.value, { timeout });
+}
+
+/** Read by selector, not by a function sent to the page: a website can change what the page's own functions answer. */
+async function isDropDown(el: Locator): Promise<boolean> {
+  return (await el.and(el.page().locator("select")).count()) > 0;
 }
 
 async function runKeyDown(step: StepOf<"keyDown">, ctx: ReplayContext): Promise<void> {
@@ -539,7 +547,7 @@ async function runPaginate(step: StepOf<"paginate">, ctx: ReplayContext): Promis
   const max = step.maxPages ?? 100;
   const seen = new Set<string>(); // what every page read so far looked like, so a page is never read twice
   for (let n = 1; ; n++) {
-    ctx.emit({ type: "page", id: step.id, page: n });
+    ctx.emit({ type: "page", id: step.id, page: n, url: ctx.page.url() });
     await runSteps(step.steps, ctx);
     seen.add(await pageSignature(ctx.page));
     if (n >= max) {

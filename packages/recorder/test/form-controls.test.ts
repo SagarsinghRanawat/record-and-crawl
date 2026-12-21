@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { startFixtureSite } from "@webcrawler/fixture-site";
 import { startRecording } from "../src/index.js";
 
 // Shaped like sgx.com's filter form: a label wrapping its input that opens a picker on click, and a dropdown whose
@@ -66,4 +67,25 @@ it("records one click per click on a label, no hover for what a click opened, an
   const selectors = steps.slice(1).map((s) => ("selectors" in s ? s.selectors.flat().join(" ") : ""));
   expect(selectors[0]).toMatch(/#from/);
   expect(selectors[3]).not.toMatch(/highlighted/);
+});
+
+it("records a drop-down as the chosen value, and Enter in a search box once", async () => {
+  const site = await startFixtureSite();
+  const outDir = mkdtempSync(join(tmpdir(), "wc-form-enter-"));
+  try {
+    const session = await startRecording({ url: `${site.url}/search-notices`, outDir, headless: true });
+    const { page } = session;
+    await page.getByRole("button", { name: "Accept" }).click();
+    await page.getByLabel("Type").focus();
+    for (const key of ["Alt+ArrowDown", "ArrowDown", "Enter"]) await page.keyboard.press(key);
+    await page.getByLabel("Words").click();
+    await page.keyboard.type("general");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/q=general/);
+    const { recording } = await session.stop();
+    expect(recording.actions.map((a) => a.step.type)).toEqual(["navigate", "click", "change", "click", "change", "keyDown", "keyUp"]);
+  } finally {
+    await site.close();
+    rmSync(outDir, { recursive: true, force: true });
+  }
 });
