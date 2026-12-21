@@ -21,6 +21,8 @@ export default defineConfig({
   test: {
     testTimeout: 60_000,
     hookTimeout: 60_000,
+    // Most test files drive a real browser; more at once makes them miss their time limits.
+    maxWorkers: 3,
     include: ["packages/*/test/**/*.test.ts", "fixtures/*/test/**/*.test.ts", "spikes/*/test/**/*.test.ts"],
   },
 });

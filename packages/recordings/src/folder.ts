@@ -205,11 +205,44 @@ export function createRecordingFolder(root: string, opts: NewRecording): Recordi
   return folder;
 }
 
+/** The file in the folder at `abs`, or undefined when it is not there. */
+function readOptional<T>(abs: string, spec: FileSpec<T>): T | undefined {
+  return existsSync(join(abs, spec.name)) ? read(abs, spec) : undefined;
+}
+
+/** The Workflow's Request identity when there is a Workflow, otherwise the Recording's. */
+function readRequestIdentity(abs: string): RequestIdentity | undefined {
+  const workflow = readOptional(abs, FILES.workflow);
+  return workflow ? workflow.request : read(abs, FILES.recording).request;
+}
+
+/** `value` with its Request identity replaced, or removed when there is none. */
+function withIdentity<T extends { request?: RequestIdentity | undefined }>(value: T, identity: RequestIdentity | undefined): T {
+  const edited = { ...value };
+  if (identity) edited.request = identity;
+  else delete edited.request;
+  return edited;
+}
+
+/** Sets (or with undefined removes) the Request identity in the Workflow, if there is one, and in the Recording. */
+function saveRequestIdentity(abs: string, identity: RequestIdentity | undefined): void {
+  if (identity) {
+    const checked = validateRequestIdentity(identity);
+    if (!checked.ok) throw notSaved(FILES.workflow, formatIssues(checked.issues.slice(0, 3)).replace(/\n/g, "; "));
+  }
+  const workflow = readOptional(abs, FILES.workflow);
+  const edited = workflow && check(FILES.workflow, withIdentity(workflow, identity));
+  const recording = check(FILES.recording, withIdentity(read(abs, FILES.recording), identity));
+  // Replays read the Workflow, so it goes first.
+  if (edited) write(abs, FILES.workflow, edited);
+  write(abs, FILES.recording, recording);
+}
+
 /** The Recording folder at `dir`. Nothing is read until asked for. */
 export function openRecordingFolder(dir: string): RecordingFolder {
   const abs = resolve(dir);
   const capture = (path: string): Capture => ({ path, file: join(abs, path) });
-  const optional = <T>(spec: FileSpec<T>): T | undefined => (existsSync(join(abs, spec.name)) ? read(abs, spec) : undefined);
+  const optional = <T>(spec: FileSpec<T>): T | undefined => readOptional(abs, spec);
   return {
     id: basename(abs),
     dir: abs,
@@ -219,28 +252,8 @@ export function openRecordingFolder(dir: string): RecordingFolder {
     metadata: () => optional(FILES.metadata),
     workflow: () => optional(FILES.workflow),
     saveWorkflow: (workflow) => save(abs, FILES.workflow, workflow),
-    requestIdentity() {
-      const workflow = optional(FILES.workflow);
-      return workflow ? workflow.request : read(abs, FILES.recording).request;
-    },
-    setRequestIdentity(identity) {
-      if (identity) {
-        const checked = validateRequestIdentity(identity);
-        if (!checked.ok) throw notSaved(FILES.workflow, formatIssues(checked.issues.slice(0, 3)).replace(/\n/g, "; "));
-      }
-      const withIdentity = <T extends { request?: RequestIdentity | undefined }>(value: T): T => {
-        const edited = { ...value };
-        if (identity) edited.request = identity;
-        else delete edited.request;
-        return edited;
-      };
-      const workflow = optional(FILES.workflow);
-      const edited = workflow && check(FILES.workflow, withIdentity(workflow));
-      const recording = check(FILES.recording, withIdentity(read(abs, FILES.recording)));
-      // Replays read the Workflow, so it goes first.
-      if (edited) write(abs, FILES.workflow, edited);
-      write(abs, FILES.recording, recording);
-    },
+    requestIdentity: () => readRequestIdentity(abs),
+    setRequestIdentity: (identity) => saveRequestIdentity(abs, identity),
     unattendedTest: () => optional(FILES.unattendedTest),
     saveUnattendedTest: (result) => void save(abs, FILES.unattendedTest, result),
     replay: () => optional(FILES.replay),

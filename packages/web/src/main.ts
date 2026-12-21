@@ -18,6 +18,13 @@ const { values } = parseArgs({
   },
 });
 
+/** The command that opens a page in the computer's default browser. */
+function openCommand(url: string): [string, string[]] {
+  if (process.platform === "win32") return ["cmd", ["/c", "start", "", url]];
+  if (process.platform === "darwin") return ["open", [url]];
+  return ["xdg-open", [url]];
+}
+
 const opts: Parameters<typeof startWebServer>[0] = {};
 if (values.port) opts.port = Number(values.port);
 if (values.recordings) opts.recordingsDir = values.recordings;
@@ -29,14 +36,9 @@ console.log(`Practice site: ${server.practiceUrl}`);
 console.log("Press Ctrl+C to stop.");
 
 if (!values["no-open"]) {
-  const [cmd, args] =
-    process.platform === "win32"
-      ? ["cmd", ["/c", "start", "", server.url]]
-      : process.platform === "darwin"
-        ? ["open", [server.url]]
-        : ["xdg-open", [server.url]];
-  spawn(cmd, args as string[], { detached: true, stdio: "ignore" })
-    .on("error", () => undefined)
+  const [cmd, args] = openCommand(server.url);
+  spawn(cmd, args, { detached: true, stdio: "ignore" })
+    .on("error", () => undefined) // no browser to open: the URL is printed above
     .unref();
 }
 

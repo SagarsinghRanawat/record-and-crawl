@@ -38,10 +38,10 @@ describe("compareWithGolden without a dedupe key", () => {
       { headline: "A", price: "1" },
       { headline: "B", price: "2" },
     ];
-    expect(compareWithGolden(f, records, [{ headline: "B", price: "2" }]).ok).toBe(true);
-    const off = compareWithGolden(f, records, [{ headline: "B", price: "3" }]);
+    expect(compareWithGolden(f, { items: records, golden: [{ headline: "B", price: "2" }] }).ok).toBe(true);
+    const off = compareWithGolden(f, { items: records, golden: [{ headline: "B", price: "3" }] });
     expect(off.ok).toBe(false);
     expect(off.mismatches).toEqual([{ key: "B", field: "price", expected: "3", actual: "2" }]);
-    expect(compareWithGolden(f, records, [{ headline: "C", price: "9" }]).missing).toEqual(["C"]);
+    expect(compareWithGolden(f, { items: records, golden: [{ headline: "C", price: "9" }] }).missing).toEqual(["C"]);
   });
 });

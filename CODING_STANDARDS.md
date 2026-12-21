@@ -12,6 +12,9 @@ say so in the review.
 - `tsconfig.base.json` has `strict`, `noUncheckedIndexedAccess` and `noImplicitOverride`. Keep them on.
 - Formatting follows ESLint (`eslint.config.js`); there is no Prettier. Never disable a lint rule without a comment
   saying why.
+- ESLint enforces the checkable rules below in every package's source: nesting at most 2 levels, functions at most 40 lines, at most 3
+  parameters (pass an options object instead), no nested ternaries, lines at most 140 characters, no empty blocks or
+  functions. A violation is fixed, not disabled.
 - Why: automated tools enforce the rules across the whole team, and consistency improves collaboration and reduces
   cognitive load.
 

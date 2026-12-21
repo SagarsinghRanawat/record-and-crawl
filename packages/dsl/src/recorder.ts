@@ -49,14 +49,29 @@ const dropUndefined = <T extends object>(o: T): T =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
 
 export function exportToRecorder(workflow: Workflow, strategyId?: string): Schema.UserFlow {
-  const index =
-    strategyId !== undefined
-      ? workflow.strategies.findIndex((s) => s.id === strategyId)
-      : Math.max(0, workflow.strategies.findIndex((s) => s.kind === "ui"));
+  const index = strategyIndexFor(workflow, strategyId);
   const strategy = workflow.strategies[index];
   if (!strategy) throw new RecorderFormatError(`strategy "${strategyId}" not found`);
 
-  const meta: WorkflowMeta = dropUndefined({
+  const meta = workflowMetaFor(workflow, strategy, index);
+  const steps: Schema.Step[] = [{ type: StepType.CustomStep, name: WORKFLOW_META, parameters: meta }];
+  for (const step of strategy.steps) steps.push(...recorderStepsFor(step));
+
+  return dropUndefined({
+    title: workflow.title,
+    timeout: clamp(workflow.timeout),
+    selectorAttribute: workflow.selectorAttribute,
+    steps,
+  });
+}
+
+function strategyIndexFor(workflow: Workflow, strategyId: string | undefined): number {
+  if (strategyId !== undefined) return workflow.strategies.findIndex((s) => s.id === strategyId);
+  return Math.max(0, workflow.strategies.findIndex((s) => s.kind === "ui"));
+}
+
+function workflowMetaFor(workflow: Workflow, strategy: Strategy, index: number): WorkflowMeta {
+  return dropUndefined({
     flowFormat: workflow.flowFormat,
     flowId: workflow.flowId,
     version: workflow.version,
@@ -67,30 +82,24 @@ export function exportToRecorder(workflow: Workflow, strategyId?: string): Schem
     strategy: { id: strategy.id, kind: strategy.kind, index },
     otherStrategies: workflow.strategies.filter((_, i) => i !== index),
   });
+}
 
-  const steps: Schema.Step[] = [{ type: StepType.CustomStep, name: WORKFLOW_META, parameters: meta }];
-  for (const step of strategy.steps) {
-    if (EXTENSION_TYPES.has(step.type)) {
-      steps.push({ type: StepType.CustomStep, name: `${PREFIX}${step.type}`, parameters: step });
-      continue;
-    }
-    const { id, mode, fingerprint, timeout, ...rest } = step as WorkflowStep & { fingerprint?: unknown };
-    const stepMeta: StepMeta = dropUndefined({
-      id,
-      mode,
-      fingerprint,
-      timeout: timeout !== undefined && timeout > RECORDER_MAX_TIMEOUT_MS ? timeout : undefined,
-    });
-    steps.push({ type: StepType.CustomStep, name: STEP_META, parameters: stepMeta });
-    steps.push(dropUndefined({ ...rest, timeout: clamp(timeout) }) as unknown as Schema.Step);
+/** The 1 or 2 Recorder steps a Workflow step becomes: an extension step alone, or a standard step after its meta step. */
+function recorderStepsFor(step: WorkflowStep): Schema.Step[] {
+  if (EXTENSION_TYPES.has(step.type)) {
+    return [{ type: StepType.CustomStep, name: `${PREFIX}${step.type}`, parameters: step }];
   }
-
-  return dropUndefined({
-    title: workflow.title,
-    timeout: clamp(workflow.timeout),
-    selectorAttribute: workflow.selectorAttribute,
-    steps,
+  const { id, mode, fingerprint, timeout, ...rest } = step as WorkflowStep & { fingerprint?: unknown };
+  const stepMeta: StepMeta = dropUndefined({
+    id,
+    mode,
+    fingerprint,
+    timeout: timeout !== undefined && timeout > RECORDER_MAX_TIMEOUT_MS ? timeout : undefined,
   });
+  return [
+    { type: StepType.CustomStep, name: STEP_META, parameters: stepMeta },
+    dropUndefined({ ...rest, timeout: clamp(timeout) }) as unknown as Schema.Step,
+  ];
 }
 
 export interface ImportDefaults {
@@ -105,22 +114,35 @@ export interface ImportDefaults {
  * semantic rules: a plain recording has no extract steps yet, so it is expected to fail those until annotated.
  */
 export function importFromRecorder(json: unknown, defaults?: ImportDefaults): ValidationResult {
-  let recording: Schema.UserFlow;
+  const recording = parseRecording(json);
+  const { meta, rawSteps } = splitWorkflowMeta(recording.steps);
+  const newId = idGenerator(takenIds(rawSteps, meta));
+  const steps = toWorkflowSteps(rawSteps, newId);
+
+  if (meta) return workflowFromMeta(meta, recording, steps);
+  if (!defaults) throw new RecorderFormatError("plain Recorder JSON needs ImportDefaults (flowId, source, target)");
+  return workflowFromDefaults(defaults, recording, steps);
+}
+
+function parseRecording(json: unknown): Schema.UserFlow {
   try {
-    recording = parse(json);
+    return parse(json);
   } catch (e) {
-    throw new RecorderFormatError(`not a valid Recorder recording: ${(e as Error).message}`);
+    const reason = e instanceof Error ? e.message : String(e);
+    throw new RecorderFormatError(`not a valid Recorder recording: ${reason}`, { cause: e });
   }
+}
 
-  let rawSteps = recording.steps;
-  let meta: WorkflowMeta | undefined;
-  const first = rawSteps[0];
+function splitWorkflowMeta(steps: Schema.Step[]): { meta: WorkflowMeta | undefined; rawSteps: Schema.Step[] } {
+  const first = steps[0];
   if (first?.type === StepType.CustomStep && first.name === WORKFLOW_META) {
-    meta = first.parameters as WorkflowMeta;
-    rawSteps = rawSteps.slice(1);
+    return { meta: first.parameters as WorkflowMeta, rawSteps: steps.slice(1) };
   }
+  return { meta: undefined, rawSteps: steps };
+}
 
-  // Ids already taken (from step metas and extension steps, at any depth), so generated ids never collide.
+/** Ids already taken (from step metas and extension steps, at any depth), so generated ids never collide. */
+function takenIds(rawSteps: Schema.Step[], meta: WorkflowMeta | undefined): Set<string> {
   const used = new Set<string>();
   const collect = (value: unknown): void => {
     if (Array.isArray(value)) value.forEach(collect);
@@ -132,9 +154,12 @@ export function importFromRecorder(json: unknown, defaults?: ImportDefaults): Va
   };
   for (const s of rawSteps) if (s.type === StepType.CustomStep) collect(s.parameters);
   meta?.otherStrategies.forEach(collect);
+  return used;
+}
 
+function idGenerator(used: Set<string>): (type: string) => string {
   const counters = new Map<string, number>();
-  const newId = (type: string) => {
+  return (type) => {
     let id: string;
     do {
       const n = (counters.get(type) ?? 0) + 1;
@@ -144,52 +169,53 @@ export function importFromRecorder(json: unknown, defaults?: ImportDefaults): Va
     used.add(id);
     return id;
   };
+}
 
+function toWorkflowSteps(rawSteps: Schema.Step[], newId: (type: string) => string): WorkflowStep[] {
   const steps: WorkflowStep[] = [];
   let pending: StepMeta | undefined;
-  rawSteps.forEach((raw, i) => {
-    if (raw.type === StepType.CustomStep) {
-      if (raw.name === STEP_META) {
-        if (pending) throw new RecorderFormatError(`step ${i}: two "${STEP_META}" steps in a row`);
-        pending = raw.parameters as StepMeta;
-        return;
-      }
-      if (pending) throw new RecorderFormatError(`step ${i}: "${STEP_META}" must be followed by a standard step`);
-      const type = raw.name.startsWith(PREFIX) ? raw.name.slice(PREFIX.length) : undefined;
-      if (!type || !EXTENSION_TYPES.has(type)) throw new RecorderFormatError(`step ${i}: unsupported customStep "${raw.name}"`);
-      steps.push(raw.parameters as WorkflowStep);
-      return;
-    }
-    const clean = JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
-    if (pending) {
-      steps.push({ ...clean, ...pending } as unknown as WorkflowStep);
+  for (const [i, raw] of rawSteps.entries()) {
+    if (raw.type !== StepType.CustomStep) {
+      const clean = JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
+      steps.push({ ...clean, ...(pending ?? { id: newId(raw.type) }) } as unknown as WorkflowStep);
       pending = undefined;
-    } else {
-      steps.push({ ...clean, id: newId(raw.type) } as unknown as WorkflowStep);
+      continue;
     }
-  });
-  if (pending) throw new RecorderFormatError(`"${STEP_META}" at the end of the recording has no step to attach to`);
-
-  if (meta) {
-    const strategies = [...meta.otherStrategies];
-    strategies.splice(meta.strategy.index, 0, { id: meta.strategy.id, kind: meta.strategy.kind, steps });
-    return parseWorkflow(
-      dropUndefined({
-        flowFormat: meta.flowFormat,
-        flowId: meta.flowId,
-        version: meta.version,
-        title: recording.title,
-        source: meta.source,
-        target: meta.target,
-        constants: meta.constants,
-        timeout: meta.timeout ?? recording.timeout,
-        selectorAttribute: recording.selectorAttribute,
-        strategies,
-      }),
-    );
+    const isStepMeta = raw.name === STEP_META;
+    if (isStepMeta && pending) throw new RecorderFormatError(`step ${i}: two "${STEP_META}" steps in a row`);
+    if (isStepMeta) {
+      pending = raw.parameters as StepMeta;
+      continue;
+    }
+    if (pending) throw new RecorderFormatError(`step ${i}: "${STEP_META}" must be followed by a standard step`);
+    const type = raw.name.startsWith(PREFIX) ? raw.name.slice(PREFIX.length) : undefined;
+    if (!type || !EXTENSION_TYPES.has(type)) throw new RecorderFormatError(`step ${i}: unsupported customStep "${raw.name}"`);
+    steps.push(raw.parameters as WorkflowStep);
   }
+  if (pending) throw new RecorderFormatError(`"${STEP_META}" at the end of the recording has no step to attach to`);
+  return steps;
+}
 
-  if (!defaults) throw new RecorderFormatError("plain Recorder JSON needs ImportDefaults (flowId, source, target)");
+function workflowFromMeta(meta: WorkflowMeta, recording: Schema.UserFlow, steps: WorkflowStep[]): ValidationResult {
+  const strategies = [...meta.otherStrategies];
+  strategies.splice(meta.strategy.index, 0, { id: meta.strategy.id, kind: meta.strategy.kind, steps });
+  return parseWorkflow(
+    dropUndefined({
+      flowFormat: meta.flowFormat,
+      flowId: meta.flowId,
+      version: meta.version,
+      title: recording.title,
+      source: meta.source,
+      target: meta.target,
+      constants: meta.constants,
+      timeout: meta.timeout ?? recording.timeout,
+      selectorAttribute: recording.selectorAttribute,
+      strategies,
+    }),
+  );
+}
+
+function workflowFromDefaults(defaults: ImportDefaults, recording: Schema.UserFlow, steps: WorkflowStep[]): ValidationResult {
   return parseWorkflow(
     dropUndefined({
       flowFormat: WORKFLOW_FORMAT,

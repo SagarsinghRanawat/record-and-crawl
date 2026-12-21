@@ -111,9 +111,9 @@ describe("minimal replay on the fixture site", () => {
     const workflow = fixtureWorkflow({ maxPages: 1 });
     const { items } = await replayWorkflow(workflow);
     const golden = [{ filing_id: FILINGS[1]!.id, title: ` ${FILINGS[1]!.name} `, filing_date: FILINGS[1]!.date, document_url: FILINGS[1]!.file }];
-    expect(compareWithGolden(workflow, items, golden, `${site.url}/filings`).ok).toBe(true);
+    expect(compareWithGolden(workflow, { items, golden, baseUrl: `${site.url}/filings` }).ok).toBe(true);
     golden[0]!.title = "Something else";
-    expect(compareWithGolden(workflow, items, golden, `${site.url}/filings`).mismatches).toEqual([
+    expect(compareWithGolden(workflow, { items, golden, baseUrl: `${site.url}/filings` }).mismatches).toEqual([
       { key: FILINGS[1]!.id, field: "title", expected: "Something else", actual: FILINGS[1]!.name },
     ]);
   });

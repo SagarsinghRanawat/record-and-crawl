@@ -15,6 +15,20 @@ export function toIsoDate(value: string): string | null {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+function toNumber(value: string): string | null {
+  const cleaned = value.replace(/[^0-9.eE+-]/g, "");
+  const n = Number(cleaned);
+  return /\d/.test(cleaned) && Number.isFinite(n) ? String(n) : null;
+}
+
+function absoluteUrl(value: string, baseUrl: string): string | null {
+  try {
+    return new URL(value, baseUrl).href;
+  } catch {
+    return null; // not a URL: the field has no value
+  }
+}
+
 export function applyTransforms(value: string | null, transforms: Transform[] | undefined, baseUrl: string): string | null {
   let v = value;
   for (const t of transforms ?? []) {
@@ -29,21 +43,14 @@ export function applyTransforms(value: string | null, transforms: Transform[] | 
       case "uppercase":
         v = v.toUpperCase();
         break;
-      case "number": {
-        const cleaned = v.replace(/[^0-9.eE+-]/g, "");
-        const n = Number(cleaned);
-        v = /\d/.test(cleaned) && Number.isFinite(n) ? String(n) : null;
+      case "number":
+        v = toNumber(v);
         break;
-      }
       case "date":
         v = toIsoDate(v);
         break;
       case "absoluteUrl":
-        try {
-          v = new URL(v, baseUrl).href;
-        } catch {
-          v = null;
-        }
+        v = absoluteUrl(v, baseUrl);
         break;
     }
   }

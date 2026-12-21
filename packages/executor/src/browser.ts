@@ -38,13 +38,21 @@ export async function launchBrowser(opts: LaunchBrowserOptions = {}): Promise<Br
   try {
     return await chromium.launch(launch);
   } catch (e) {
-    throw new Error(`No usable Chromium-based browser.\n${channel}: ${(e as Error).message.split("\n")[0]}\nInstall Google Chrome, or pick another browser with WEBCRAWLER_BROWSER_CHANNEL.`, { cause: e });
+    const message =
+      `No usable Chromium-based browser.\n${channel}: ${(e as Error).message.split("\n")[0]}\n` +
+      "Install Google Chrome, or pick another browser with WEBCRAWLER_BROWSER_CHANNEL.";
+    throw new Error(message, { cause: e });
   }
 }
 
+interface ContextIdentity {
+  userAgent?: string;
+  extraHTTPHeaders?: Record<string, string>;
+}
+
 /** Playwright context options for a Workflow's Request identity (User-Agent and extra headers on every request). */
-export function identityContextOptions(identity: RequestIdentity | undefined): { userAgent?: string; extraHTTPHeaders?: Record<string, string> } {
-  const out: { userAgent?: string; extraHTTPHeaders?: Record<string, string> } = {};
+export function identityContextOptions(identity: RequestIdentity | undefined): ContextIdentity {
+  const out: ContextIdentity = {};
   if (identity?.userAgent) out.userAgent = identity.userAgent;
   if (identity?.headers && Object.keys(identity.headers).length) out.extraHTTPHeaders = { ...identity.headers };
   return out;

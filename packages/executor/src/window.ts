@@ -7,18 +7,22 @@
  */
 import type { Page } from "playwright";
 
+async function restoreWindow(page: Page, state: "normal" | "maximized"): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { windowId } = (await cdp.send("Browser.getWindowForTarget")) as { windowId: number };
+    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
+    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
+    if (state === "maximized") await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "maximized" } });
+  } finally {
+    await cdp.detach().catch(() => undefined); // the session is already gone with its page
+  }
+}
+
 export async function bringWindowToFront(page: Page, state: "normal" | "maximized" = "maximized"): Promise<void> {
   try {
     await page.bringToFront();
-    const cdp = await page.context().newCDPSession(page);
-    try {
-      const { windowId } = (await cdp.send("Browser.getWindowForTarget")) as { windowId: number };
-      await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
-      await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
-      if (state === "maximized") await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "maximized" } });
-    } finally {
-      await cdp.detach().catch(() => undefined);
-    }
+    await restoreWindow(page, state);
   } catch {
     /* not Chromium, or the window is gone */
   }
