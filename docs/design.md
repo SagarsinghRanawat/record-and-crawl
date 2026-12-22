@@ -117,7 +117,7 @@ record ──► Recording bundle ──► compile (LLM) ──► Flow JSON (U
 - CLI: `record`, `compile`, `run`, `heal`, `diff`, `approve`, `rollback`.
 - Per-flow cron scheduling.
 - Webhook notifications (Slack, Teams or email) for heal events, approval requests and hard failures.
-- Development happens locally. Deployment is a Docker image on a single VM. A web dashboard is deferred to v2.
+- Development happens locally. It runs directly on Linux, Windows or macOS with Node and the installed Chrome or Edge, on a server too: no Docker image (dropped 2026-12-22). A web dashboard is deferred to v2.
 
 ### 11. Testing
 - Recording bundles double as offline CI fixtures: saved HTML and HAR, no network.

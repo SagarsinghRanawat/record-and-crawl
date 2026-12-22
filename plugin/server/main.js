@@ -1,12 +1,12 @@
 // packages/mcp/src/main.ts
 import { homedir } from "node:os";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 
 // packages/executor/src/browser.ts
-import { existsSync } from "node:fs";
+import { existsSync as existsSync2 } from "node:fs";
 import { chromium } from "playwright";
 
 // packages/settings/src/settings.ts
@@ -36,10 +36,33 @@ function readSettings(env = process.env) {
   };
 }
 
+// packages/executor/src/installed-browser.ts
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+var PREFERRED = ["chrome", "msedge"];
+var MAC = {
+  chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  msedge: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+};
+var LINUX = { chrome: "/opt/google/chrome/chrome", msedge: "/opt/microsoft/msedge/msedge" };
+var WINDOWS = {
+  chrome: join("Google", "Chrome", "Application", "chrome.exe"),
+  msedge: join("Microsoft", "Edge", "Application", "msedge.exe")
+};
+function placesOf(channel, { platform, env }) {
+  if (platform === "darwin") return [MAC[channel]];
+  if (platform !== "win32") return [LINUX[channel]];
+  const roots = [env.LOCALAPPDATA, env.PROGRAMFILES, env["PROGRAMFILES(X86)"]].filter((root) => root !== void 0);
+  return roots.map((root) => join(root, WINDOWS[channel]));
+}
+function installedChannel(computer = { platform: process.platform, env: process.env, has: existsSync }) {
+  return PREFERRED.find((channel) => placesOf(channel, computer).some((file) => computer.has(file))) ?? "chrome";
+}
+
 // packages/executor/src/browser.ts
 var CHROME_SANDBOX = !(process.platform === "linux" && process.getuid?.() === 0);
 function browserChannel() {
-  return readSettings().browserChannel ?? (existsSync(chromium.executablePath()) ? "chromium" : "chrome");
+  return readSettings().browserChannel ?? (existsSync2(chromium.executablePath()) ? "chromium" : installedChannel());
 }
 async function launchBrowser(opts = {}) {
   const channel = opts.channel ?? browserChannel();
@@ -1310,7 +1333,7 @@ function compareWithGolden(workflow, run) {
 // packages/mcp/src/chat-server.ts
 import { mkdtempSync, rmSync as rmSync2 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 import { McpServer } from "@modelcontextprotocol/server";
 
 // fixtures/site/src/data.ts
@@ -1997,9 +2020,9 @@ var Recording = z3.object({
 });
 
 // packages/recordings/src/folder.ts
-import { existsSync as existsSync2, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync as existsSync3, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join as join2, resolve } from "node:path";
 import { z as z4 } from "zod";
 var PLACEHOLDER_MARKET = "ZZ";
 var RecordingMetadata = z4.object({
@@ -2076,7 +2099,7 @@ function createRecordingFolder(root, opts) {
   const at = opts.at ?? /* @__PURE__ */ new Date();
   const country = (opts.market?.trim() || PLACEHOLDER_MARKET).toUpperCase();
   const source = opts.source?.trim() || new URL(opts.url).hostname.replace(/^www\./, "");
-  const folder = openRecordingFolder(join(resolve(root), `${country.toLowerCase()}-${slug(source)}-${stamp(at)}`));
+  const folder = openRecordingFolder(join2(resolve(root), `${country.toLowerCase()}-${slug(source)}-${stamp(at)}`));
   folder.prepareForCapture();
   const metadata = { url: opts.url, country, source, schema: opts.schema, createdAt: at.toISOString() };
   if (opts.agent) metadata.agent = opts.agent;
@@ -2084,7 +2107,7 @@ function createRecordingFolder(root, opts) {
   return folder;
 }
 function readOptional(abs, spec) {
-  return existsSync2(join(abs, spec.name)) ? read(abs, spec) : void 0;
+  return existsSync3(join2(abs, spec.name)) ? read(abs, spec) : void 0;
 }
 function readRequestIdentity(abs) {
   const workflow = readOptional(abs, FILES.workflow);
@@ -2113,14 +2136,14 @@ function isApproved(abs) {
 }
 function openRecordingFolder(dir) {
   const abs = resolve(dir);
-  const capture = (path) => ({ path, file: join(abs, path) });
+  const capture = (path) => ({ path, file: join2(abs, path) });
   const optional = (spec) => readOptional(abs, spec);
   return {
     id: basename(abs),
     dir: abs,
-    workflowFile: join(abs, FILES.workflow.name),
-    itemsFile: join(abs, FILES.items.name),
-    hasRecording: () => existsSync2(join(abs, FILES.recording.name)),
+    workflowFile: join2(abs, FILES.workflow.name),
+    itemsFile: join2(abs, FILES.items.name),
+    hasRecording: () => existsSync3(join2(abs, FILES.recording.name)),
     recording: () => read(abs, FILES.recording),
     saveRecording: (recording) => void save(abs, FILES.recording, recording),
     metadata: () => optional(FILES.metadata),
@@ -2137,8 +2160,8 @@ function openRecordingFolder(dir) {
     items: () => optional(FILES.items) ?? [],
     saveItems: (items) => void save(abs, FILES.items, items),
     prepareForCapture() {
-      mkdirSync(join(abs, "snapshots"), { recursive: true });
-      mkdirSync(join(abs, "screenshots"), { recursive: true });
+      mkdirSync(join2(abs, "snapshots"), { recursive: true });
+      mkdirSync(join2(abs, "screenshots"), { recursive: true });
     },
     saveSnapshot(seq, html) {
       const snapshot = capture(`snapshots/${pad2(seq)}.html`);
@@ -2155,7 +2178,7 @@ var listed = /* @__PURE__ */ new Map();
 var LISTED_FILES = [FILES.recording, FILES.metadata, FILES.workflow, FILES.unattendedTest, FILES.replay].map((f) => f.name);
 function fileState(dir) {
   return LISTED_FILES.map((name) => {
-    const stat = statSync(join(dir, name), { bigint: true, throwIfNoEntry: false });
+    const stat = statSync(join2(dir, name), { bigint: true, throwIfNoEntry: false });
     return stat ? `${stat.size}@${stat.mtimeNs}` : "-";
   }).join(" ");
 }
@@ -2164,7 +2187,7 @@ function forget(dir) {
 }
 function listRecordings(root) {
   const dir = resolve(root);
-  if (!existsSync2(dir)) {
+  if (!existsSync3(dir)) {
     listed.delete(dir);
     return [];
   }
@@ -2200,19 +2223,19 @@ function readEntry(name, folder) {
   if (workflow) entry.workflow = workflow;
   if (unattendedTest) entry.unattendedTest = unattendedTest;
   if (replay) entry.replay = replay;
-  const request = existsSync2(join(folder.dir, FILES.workflow.name)) ? workflow?.request : recording?.request;
+  const request = existsSync3(join2(folder.dir, FILES.workflow.name)) ? workflow?.request : recording?.request;
   if (request) entry.request = request;
   return { entry, createdAt: metadata?.createdAt ?? recording?.createdAt ?? "" };
 }
 function findRecording(root, id) {
   if (!FOLDER_NAME.test(id)) return void 0;
-  const folder = openRecordingFolder(join(resolve(root), id));
+  const folder = openRecordingFolder(join2(resolve(root), id));
   return folder.hasRecording() ? folder : void 0;
 }
 function read(dir, spec) {
   let raw;
   try {
-    raw = JSON.parse(readFileSync(join(dir, spec.name), "utf8"));
+    raw = JSON.parse(readFileSync(join2(dir, spec.name), "utf8"));
   } catch (e) {
     throw new RecordingFolderError(spec.name, `${spec.name} in ${basename(dir)} cannot be read: ${e.message}`);
   }
@@ -2232,7 +2255,7 @@ function check(spec, value) {
 }
 function write(dir, spec, value) {
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, spec.name), JSON.stringify(value, null, 2) + "\n");
+  writeFileSync(join2(dir, spec.name), JSON.stringify(value, null, 2) + "\n");
   forget(dir);
 }
 var notSaved = (spec, problem) => new RecordingFolderError(spec.name, `Not saved: ${spec.name} would not match its format: ${problem}`);
@@ -4539,7 +4562,7 @@ async function startTutorial(toolbox) {
   if (!toolbox.tutorial) {
     await stopEverything(toolbox);
     const site = await startFixtureSite();
-    const dir = mkdtempSync(join2(tmpdir(), "webcrawler-extract-data-tutorial-"));
+    const dir = mkdtempSync(join3(tmpdir(), "webcrawler-extract-data-tutorial-"));
     toolbox.tutorial = { site, dir, home: toolbox.desk };
     toolbox.desk = toolbox.makeDesk(dir, TUTORIAL_CHECK_IN_EVERY);
   }
@@ -4766,7 +4789,7 @@ function personAt(openForPerson, show2 = openForPerson) {
 
 // packages/mcp/src/main.ts
 var { values } = parseArgs({ options: { recordings: { type: "string" }, "in-home": { type: "boolean", default: false } } });
-var defaultDir = values["in-home"] ? join3(homedir(), "webcrawler", "recordings") : fileURLToPath(new URL("../../../recordings", import.meta.url));
+var defaultDir = values["in-home"] ? join4(homedir(), "webcrawler", "recordings") : fileURLToPath(new URL("../../../recordings", import.meta.url));
 console.log = console.error;
 console.info = console.error;
 var tools = createChatTools({

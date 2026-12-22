@@ -6,8 +6,8 @@ Flow format: [ADR 0001](docs/adr/0001-flow-format.md).
 
 ## Quick start
 
-Requires Node 22+ and Google Chrome. Nothing else is downloaded: `npm install` fetches no browser or driver, and the
-crawler uses the Chrome already on the computer (set `WEBCRAWLER_BROWSER_CHANNEL=msedge` to use Edge instead).
+Runs on Windows, macOS and Linux. Requires Node 22+ and Google Chrome or Microsoft Edge. Nothing else is downloaded: `npm install` fetches no browser or driver, and the
+crawler uses the Chrome already on the computer, or Edge when there is no Chrome (set `WEBCRAWLER_BROWSER_CHANNEL=msedge` to always use Edge).
 
 ```sh
 npm install
@@ -27,7 +27,7 @@ The server is a local demo: it listens on 127.0.0.1 only and runs one Replay at 
 
 ## Ask a chat agent for data
 
-Install it in Claude Code (needs Node 22 or newer, git and Google Chrome; it downloads about 100 MB of npm packages, and no browser):
+Install it in Claude Code (needs Node 22 or newer, git, and Google Chrome or Microsoft Edge; it downloads about 100 MB of npm packages, and no browser):
 
 ```
 /plugin install webcrawler --marketplace SagarsinghRanawat/record-and-crawl
@@ -82,7 +82,7 @@ All settings are optional environment variables. An invalid value stops the comm
 
 | Variable | Default | What it does |
 |---|---|---|
-| `WEBCRAWLER_BROWSER_CHANNEL` | unset | Browser to use: `chromium` (Playwright's bundled one), `chrome` or `msedge`. Unset: Playwright's bundled Chromium if it was installed, otherwise Chrome. |
+| `WEBCRAWLER_BROWSER_CHANNEL` | unset | Browser to use: `chromium` (Playwright's bundled one), `chrome` or `msedge`. Unset: Playwright's bundled Chromium if it was installed, otherwise Chrome, otherwise Edge. |
 | `WEBCRAWLER_SNAPSHOT_MAX_MB` | `2` | Largest page snapshot kept for one action. A larger one is skipped; the action is still recorded, with a note. |
 | `WEBCRAWLER_RECORDING_SNAPSHOTS_MAX_MB` | `50` | Total size of the page snapshots kept for one Recording. Past it, further snapshots are skipped and noted the same way. |
 

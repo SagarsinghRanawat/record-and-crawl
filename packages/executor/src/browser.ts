@@ -1,12 +1,13 @@
 /**
  * Which browser to use, and launching it for a Recording (a person at a live browser). Replays launch it through
  * Crawlee instead (engine.ts), with the same channel and sandbox choice.
- *   WEBCRAWLER_BROWSER_CHANNEL (if set) → Playwright's bundled Chromium (Docker/CI) when installed → installed Chrome.
+ *   WEBCRAWLER_BROWSER_CHANNEL (if set) → Playwright's bundled Chromium when installed → installed Chrome → installed Edge.
  */
 import { existsSync } from "node:fs";
 import { chromium, type Browser, type LaunchOptions } from "playwright";
 import type { RequestIdentity } from "@webcrawler/dsl";
 import { readSettings } from "@webcrawler/settings";
+import { installedChannel } from "./installed-browser.js";
 
 export interface LaunchBrowserOptions {
   headless?: boolean;
@@ -19,13 +20,13 @@ export interface LaunchBrowserOptions {
 
 /**
  * Chrome's sandbox stays on: Playwright turns it off unless asked, and Chrome then warns about "--no-sandbox" in a
- * visible window. Chrome cannot sandbox as root on Linux, so only there it is off (the Docker image runs as pwuser).
+ * visible window. Chrome cannot sandbox as root on Linux, so only there it is off.
  */
 export const CHROME_SANDBOX = !(process.platform === "linux" && process.getuid?.() === 0);
 
-/** The browser channel to launch: the setting, else the bundled Chromium when installed, else installed Chrome. */
+/** The browser channel to launch: the setting, else the bundled Chromium when installed, else the computer's own Chrome or Edge. */
 export function browserChannel(): string {
-  return readSettings().browserChannel ?? (existsSync(chromium.executablePath()) ? "chromium" : "chrome");
+  return readSettings().browserChannel ?? (existsSync(chromium.executablePath()) ? "chromium" : installedChannel());
 }
 
 export async function launchBrowser(opts: LaunchBrowserOptions = {}): Promise<Browser> {

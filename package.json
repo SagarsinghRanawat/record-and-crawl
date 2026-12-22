@@ -18,12 +18,12 @@
     "lint": "eslint .",
     "test": "vitest run",
     "license-check": "node scripts/license-check.mjs",
-    "image-check": "node scripts/check-playwright-image.mjs",
-    "check": "npm run lint && npm run typecheck && npm test && npm run license-check && npm run image-check && npm run plugin-check",
+    "check": "npm run lint && npm run typecheck && npm test && npm run license-check && npm run plugin-check",
     "wc": "tsx --conditions=source packages/cli/src/main.ts",
     "fixture-site": "tsx --conditions=source fixtures/site/src/main.ts",
     "build-plugin": "node scripts/build-plugin.mjs",
-    "plugin-check": "node scripts/build-plugin.mjs --check"
+    "plugin-check": "node scripts/build-plugin.mjs --check",
+    "try-plugin": "node scripts/try-plugin.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
