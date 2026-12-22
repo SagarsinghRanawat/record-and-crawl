@@ -39,7 +39,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/recordings"
           npm start -- --no-open --port 4310 --recordings "$RUNNER_TEMP/recordings" > "$RUNNER_TEMP/web.log" 2>&1 &
           for i in $(seq 1 60); do curl -sf http://localhost:4310/ > /dev/null && break; sleep 1; done
-          curl -sf http://localhost:4310/ | grep -q "Record a website"
+          curl -sf http://localhost:4310/ | grep -q "Make a Recording"
           curl -sf http://localhost:4310/api/state | grep -q '"recordings"'
       - if: failure()
         run: cat "$RUNNER_TEMP/web.log"

@@ -1,15 +1,15 @@
 /**
- * The one channel from the in-page toolbar to the recorder. The website being recorded runs in the same page, so
- * every message is signed with the Recording's token (which only the toolbar's closure holds) and checked against
- * its format. Anything else is dropped before it reaches the Recording.
+ * The one channel from the in-page toolbar to the recorder. It exists only in the toolbar's own world (world.ts), which
+ * the website cannot reach. Every message is also signed with the Recording's token and checked against its format;
+ * anything else is dropped before it reaches the Recording.
  */
 import { randomBytes } from "node:crypto";
 import { FieldName } from "@webcrawler/dsl";
 import { z } from "zod";
 import { FieldAnnotation, ListAnnotation, NextPageAnnotation, RecordedStep } from "@webcrawler/recordings";
 
-/** Name of the page function the toolbar calls. The toolbar keeps its own reference and removes it from the page. */
-export const CHANNEL_BINDING = "__wcChannel";
+/** Name of the function the toolbar calls, in its own world. The toolbar keeps its own reference to it. */
+export const CHANNEL_NAME = "__wcChannel";
 
 /** A fresh secret for one Recording. */
 export const newChannelToken = (): string => randomBytes(24).toString("base64url");

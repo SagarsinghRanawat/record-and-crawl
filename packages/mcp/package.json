@@ -1,0 +1,28 @@
+{
+  "name": "@webcrawler/mcp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.5.0",
+    "@webcrawler/dsl": "*",
+    "@webcrawler/executor": "*",
+    "@webcrawler/fixture-site": "*",
+    "@webcrawler/recorder": "*",
+    "@webcrawler/recordings": "*",
+    "playwright": "1.65.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.5.0"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "webcrawler": {
+      "command": "node",
+      "args": ["--import", "tsx", "--conditions=source", "packages/mcp/src/main.ts"]
+    }
+  }
+}

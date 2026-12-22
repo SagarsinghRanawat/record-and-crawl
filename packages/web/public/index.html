@@ -15,8 +15,6 @@
   header h1 { margin: 0; font-size: 26px; }
   header p { margin: 4px 0 0; color: var(--muted); }
   h2 { font-size: 17px; margin: 0 0 12px; }
-  .grid { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; margin-top: 22px; }
-  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
   label { display: block; font-weight: 600; font-size: 13px; margin: 12px 0 4px; }
   label small { font-weight: 400; color: var(--muted); }
@@ -32,7 +30,6 @@
   button.small { padding: 5px 10px; font-size: 13px; }
   button.danger { background: #fee2e2; color: #991b1b; }
   #stop { background: var(--red); color: #fff; }
-  #focus { background: var(--blue); color: #fff; margin-right: 8px; }
   button:disabled { opacity: .5; cursor: not-allowed; }
   .link { background: none; padding: 0; color: var(--blue); font-weight: 500; text-decoration: underline; }
   .actions { display: flex; gap: 10px; align-items: center; margin-top: 16px; flex-wrap: wrap; }
@@ -86,66 +83,20 @@
 <main>
   <header>
     <h1>Webcrawler</h1>
-    <p>Record a website once, then let the crawler repeat it. Everything runs on this computer.</p>
+    <p>Your Recordings, the Items they collected, and Replays. Everything runs on this computer.</p>
   </header>
 
   <div class="job" id="job">
     <div id="job-icon"></div>
     <div class="j-body"><div class="j-title" id="job-title"></div><div id="job-message" style="white-space:pre-line"></div></div>
-    <button class="small" id="focus" hidden>Show recording window</button>
     <button class="small" id="stop" hidden>Stop</button>
   </div>
 
-  <div class="grid">
-    <form class="card" id="record-form" autocomplete="off">
-      <h2>Record a website</h2>
-      <label for="url">Start page <small>where the crawler begins, e.g. a company's filing history</small></label>
-      <input id="url" name="url" type="url" placeholder="https://…" required>
-      <div class="hint">No site in mind? <button type="button" class="link" id="use-practice">Use the Practice site</button> (it runs on this computer).</div>
-      <details class="optional">
-        <summary>Optional details <small>market, source name, field names, request headers</small></summary>
-        <div class="row2">
-          <div>
-            <label for="country">Market <small>country code</small></label>
-            <input id="country" name="country" maxlength="2" placeholder="e.g. GB">
-          </div>
-          <div>
-            <label for="source">Source name</label>
-            <input id="source" name="source" maxlength="60" placeholder="e.g. Companies House">
-          </div>
-        </div>
-        <div class="hint" style="margin-top:6px">Left empty: market “ZZ” (not set) and the site’s address as the source name.</div>
-        <label for="schema">Field names</label>
-        <select id="schema" name="schema">
-          <option value="custom">My own keys: name each value as you mark it</option>
-          <option value="filings">Filings preset: title, filing_date, document_url, …</option>
-        </select>
-        <label for="ua">User-Agent <small>how the browser names itself; empty uses the crawler’s default</small></label>
-        <input id="ua" maxlength="300" placeholder="e.g. Example Research research@example.com">
-        <label for="headers">Extra headers <small>one per line, Name: value</small></label>
-        <textarea id="headers" rows="3" placeholder="From: research@example.com&#10;Accept-Language: en-GB"></textarea>
-        <div class="hint">Sent on every request of every Replay: the Recording, the Unattended test, Replays and scheduled Replays. Some sites ask automated tools to name themselves with a contact address. No passwords, tokens or cookies: recordings are shared.</div>
-      </details>
-      <div class="actions">
-        <button class="primary" id="start" type="submit">Start recording</button>
-        <span class="hint">A browser window opens next to this page.</span>
-      </div>
-      <div class="error" id="form-error"></div>
-    </form>
-
-    <div class="card">
-      <h2>How recording works</h2>
-      <ol class="how">
-        <li>Click through the site to the list you want, like a normal visitor.</li>
-        <li>In the toolbar (bottom-right of that window): for a list, mark two entries. Then mark each value you want and give it a key, like <i>headline</i> or <i>price</i>. A page that is not a list gives one Item. If the toolbar covers something, drag it by its title, or use ⇆ and – to move or shrink it.</li>
-        <li>Press <b>Finish recording</b>. The crawler makes a Workflow and replays it on its own and shows what it found below.</li>
-      </ol>
-      <div class="actions">
-        <button class="go" id="tutorial" type="button">Start the tutorial</button>
-        <span class="hint">New to this? 3 short lessons, about 10 minutes.</span>
-      </div>
-    </div>
-  </div>
+  <section class="card">
+    <h2>Make a Recording</h2>
+    <p class="hint">In a terminal in this folder: <code>npm run wc -- record &lt;start page&gt;</code>, or <code>npm run wc -- tutorial</code> to learn how first.
+      Or ask a chat agent: <code>/extract-data &lt;website&gt; &lt;what to collect&gt;</code> in Claude Code. New Recordings show up below.</p>
+  </section>
 
   <section class="card recs">
     <h2>Recordings</h2>
@@ -173,7 +124,7 @@
 <script>
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  let state = { job: null, recordings: [], practiceUrl: "" };
+  let state = { job: null, recordings: [] };
   let open = null; // recording id whose Items are shown
   let openItems = [];
   let lastListKey = "";
@@ -185,7 +136,7 @@
     return data;
   }
 
-  const busy = () => !!state.job && ["running", "checking", "replaying"].includes(state.job.phase);
+  const busy = () => state.job?.phase === "replaying";
 
   function renderJob() {
     const j = state.job;
@@ -196,12 +147,9 @@
       : `<div class="icon ${j.phase === "done" ? "ok" : "bad"}" id="job-icon">${j.phase === "done" ? "✓" : "!"}</div>`;
     $("job-title").textContent = j.title;
     $("job-message").textContent = j.message;
-    const windowed = j.phase === "running" && (j.kind === "record" || j.kind === "tutorial");
-    $("stop").hidden = !(windowed || j.phase === "replaying" || j.phase === "checking");
-    $("stop").textContent = j.kind === "tutorial" ? "Stop tutorial" : j.kind === "replay" ? "Stop replay" : j.phase === "checking" ? "Stop test" : "Stop recording";
-    $("focus").hidden = !windowed;
-    $("focus").textContent = j.kind === "tutorial" ? "Show tutorial window" : "Show recording window";
-    for (const b of document.querySelectorAll("#start, #tutorial, [data-replay], [data-watch]")) b.disabled = busy();
+    $("stop").hidden = j.phase !== "replaying";
+    $("stop").textContent = "Stop replay";
+    for (const b of document.querySelectorAll("[data-replay], [data-watch]")) b.disabled = busy();
   }
 
   function when(iso) {
@@ -229,7 +177,7 @@
     lastListKey = key;
     const list = state.recordings;
     if (!list.length) {
-      $("recordings").innerHTML = '<div class="empty">No recordings yet. Start one above, or try the tutorial first.</div>';
+      $("recordings").innerHTML = '<div class="empty">No Recordings yet. Make one as described above.</div>';
       return;
     }
     const rows = list.map((r) => {
@@ -290,23 +238,6 @@
     openItems = await api(`/api/recordings/${encodeURIComponent(id)}/items`).catch(() => []);
   }
 
-  $("record-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    $("form-error").textContent = "";
-    try {
-      state.job = await api("/api/record", { url: $("url").value, country: $("country").value, source: $("source").value, schema: $("schema").value, userAgent: $("ua").value, headers: $("headers").value });
-      renderJob();
-    } catch (err) {
-      $("form-error").textContent = err.message;
-    }
-  });
-  $("use-practice").addEventListener("click", () => {
-    $("url").value = state.practiceUrl;
-  });
-  $("tutorial").addEventListener("click", async () => {
-    try { state.job = await api("/api/tutorial", {}); renderJob(); } catch (err) { alert(err.message); }
-  });
-  $("focus").addEventListener("click", () => api("/api/focus", {}).catch((err) => alert(err.message)));
   $("stop").addEventListener("click", () => api("/api/stop", {}).catch((err) => alert(err.message)));
   $("recordings").addEventListener("click", async (e) => {
     const replay = e.target.closest("[data-replay]");

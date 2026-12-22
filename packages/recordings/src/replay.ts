@@ -1,6 +1,6 @@
 /**
  * Replay a Recording: the one place that compiles a Recording folder's Workflow, runs it, counts pages, compares the
- * Items with the values the person marked and says what happened in plain words. The CLI, the web app and the tutorial
+ * Items with the values the person marked and says what happened in plain words. The CLI, the web app, the MCP server and the tutorial
  * all call it, so they describe a Replay the same way.
  *
  * - The Unattended test, straight after a Recording: compiles the Workflow with the Recording's real market and source,
@@ -21,6 +21,11 @@ export interface ReplayRecordingOptions {
   onProgress?: (p: { page: number; items: number }) => void;
   /** Called with each thing the executor reports, such as a step skipped or a fallback selector used. */
   onEvent?: (e: ReplayEvent) => void;
+  /**
+   * Unattended test only: tests the folder's Workflow as it is, instead of compiling the Recording again first. An
+   * approval belongs to one exact version, so this is the way to test an approved Workflow.
+   */
+  savedWorkflow?: boolean;
   /** Replay only: a visible, slowed-down window a person can follow (the Watch replay). */
   watch?: boolean;
   /** False shows the browser window. Default: hidden, except for the Watch replay. */
@@ -36,6 +41,8 @@ export interface ReplaySummary {
   items: Item[];
   /** Highest page number it reached. */
   pages: number;
+  /** Address of each page of the List it read, in order: where the Next-page control really led. */
+  pageUrls: string[];
   durationMs: number;
   /** Why it ended, as the executor says it; undefined when it failed before ending. */
   endReason?: EndReason;
@@ -53,25 +60,33 @@ export interface ReplaySummary {
   workflow?: Workflow;
 }
 
+/** Compiles the folder's Recording with its real market and source and keeps the Workflow, without replaying it. */
+export function compileRecording(folder: RecordingFolder): CompiledRecording {
+  const compiled = compile(folder, folder.recording());
+  return compiled.ok ? { ...compiled, workflow: folder.saveWorkflow(compiled.workflow) } : compiled;
+}
+
 /**
- * The Unattended test: compiles the folder's Recording with its real market and source, keeps the Workflow, replays it
+ * The Unattended test: compiles the folder's Recording with its real market and source (unless `savedWorkflow`), keeps the Workflow, replays it
  * hidden, as a scheduled Replay runs, and keeps the result and its Items in the folder. `signal` stops it.
  */
 export async function runUnattendedTest(folder: RecordingFolder, opts: ReplayRecordingOptions = {}): Promise<ReplaySummary> {
   const recording = folder.recording();
-  const compiled = compile(folder, recording);
+  const saved = opts.savedWorkflow ? folder.workflow() : undefined;
+  const compiled: CompiledRecording = saved ? { ok: true, workflow: saved, warnings: [] } : compile(folder, recording);
   let summary: ReplaySummary;
   if (!compiled.ok) summary = failed(compiled.error, compiled.warnings);
   else {
-    folder.saveWorkflow(compiled.workflow);
+    if (!saved) folder.saveWorkflow(compiled.workflow);
     const maxItems = opts.maxItems ?? Math.max(20, 2 * (recording.annotations.list?.count ?? 10));
     summary = await replayAndCompare(compiled.workflow, recording, { ...opts, maxItems, watch: false });
     summary.warnings = [...compiled.warnings, ...summary.warnings];
     if (!summary.error && !summary.items.length) summary.error = "The Unattended test found no Items.";
     summary.ok = !summary.error;
   }
-  const saved = { ok: summary.ok, records: summary.items.length, pages: summary.pages, capped: summary.capped, warnings: summary.warnings };
-  folder.saveUnattendedTest(summary.error ? { ...saved, error: summary.error } : saved);
+  const { ok, pages, capped, warnings } = summary;
+  const result = { ok, records: summary.items.length, pages, capped, warnings };
+  folder.saveUnattendedTest(summary.error ? { ...result, error: summary.error } : result);
   folder.saveItems(summary.items);
   return summary;
 }
@@ -136,10 +151,10 @@ export function describeReplay(s: ReplaySummary): string[] {
 
 // ── Inside ──────────────────────────────────────────────────────────────────
 
-type Compiled = { ok: true; workflow: Workflow; warnings: string[] } | { ok: false; error: string; warnings: string[] };
+export type CompiledRecording = { ok: true; workflow: Workflow; warnings: string[] } | { ok: false; error: string; warnings: string[] };
 
 /** Compiles the Recording with the market and source the person gave; folders without them get the placeholders. */
-function compile(folder: RecordingFolder, recording: Recording): Compiled {
+function compile(folder: RecordingFolder, recording: Recording): CompiledRecording {
   const metadata = folder.metadata();
   const country = metadata?.country ?? PLACEHOLDER_MARKET;
   const sourceName = metadata?.source ?? new URL(recording.startUrl).hostname.replace(/^www\./, "");
@@ -151,12 +166,13 @@ function compile(folder: RecordingFolder, recording: Recording): Compiled {
 }
 
 function failed(error: string, warnings: string[] = []): ReplaySummary {
-  return { ok: false, items: [], pages: 0, durationMs: 0, endedText: "It did not run.", capped: false, error, warnings };
+  return { ok: false, items: [], pages: 0, pageUrls: [], durationMs: 0, endedText: "It did not run.", capped: false, error, warnings };
 }
 
 /** What the Replay has reached so far, counted from its events. */
 interface ReplayProgress {
   pages: number;
+  pageUrls: string[];
   found: number;
   lastPageWhy: string;
 }
@@ -168,8 +184,10 @@ function executorOptions(opts: ReplayRecordingOptions, progress: ReplayProgress)
     onEvent: (e) => {
       opts.onEvent?.(e);
       if (e.type === "end") progress.lastPageWhy = e.reason;
-      if (e.type === "page") progress.pages = Math.max(progress.pages, e.page);
-      else if (e.type === "item") progress.found += 1;
+      if (e.type === "page") {
+        progress.pages = Math.max(progress.pages, e.page);
+        progress.pageUrls.push(e.url);
+      } else if (e.type === "item") progress.found += 1;
       else return;
       opts.onProgress?.({ page: progress.pages, items: progress.found });
     },
@@ -212,7 +230,7 @@ async function replayAndCompare(
   recording: Recording | undefined,
   opts: ReplayRecordingOptions,
 ): Promise<ReplaySummary> {
-  const progress: ReplayProgress = { pages: 1, found: 0, lastPageWhy: "" };
+  const progress: ReplayProgress = { pages: 1, pageUrls: [], found: 0, lastPageWhy: "" };
   let result: Awaited<ReturnType<typeof replayInExecutor>>;
   try {
     result = await replayInExecutor(workflow, executorOptions(opts, progress));
@@ -223,6 +241,7 @@ async function replayAndCompare(
     ok: true,
     items: result.items,
     pages: progress.pages,
+    pageUrls: progress.pageUrls,
     durationMs: result.durationMs,
     endReason: result.ended,
     endedText: endedText(result.ended, progress.lastPageWhy, opts.maxItems),

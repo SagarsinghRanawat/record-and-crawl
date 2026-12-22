@@ -1,16 +1,14 @@
 /**
- * The web server's job runner: one job at a time (a Recording, the tutorial or a Replay), its state for the page, and a
- * Stop that works the same for every kind. A job's work runs in the background; once it has something that can be
- * stopped (a browser window, an abort signal) it hands the runner a control for it.
+ * The web server's job runner: one Replay at a time, its state for the page, and a Stop. A job's work runs in the
+ * background; once it has something that can be stopped (an abort signal) it hands the runner a control for it.
  */
-import type { Page } from "playwright";
 
 export interface Job {
-  kind: "record" | "tutorial" | "replay";
-  /** Recording folder (record, replay). */
+  kind: "replay";
+  /** Recording folder. */
   id?: string;
   title: string;
-  phase: "running" | "checking" | "replaying" | "done" | "failed";
+  phase: "replaying" | "done" | "failed";
   message: string;
   startedAt: string;
 }
@@ -18,23 +16,19 @@ export interface Job {
 /** What the runner can do to a running job once its work has set it up. */
 export interface JobControl {
   stop(): unknown;
-  /** Brings its browser window to the front, if it has one. */
-  focus?(): Promise<void>;
-  /** Its browser page, if it has one (tests drive it). */
-  page?: Page;
 }
 
 /** What a job's work can do while it runs. */
 export interface JobContext {
   update(patch: Partial<Omit<Job, "kind" | "startedAt">>): void;
-  /** Makes the job stoppable (and focusable) through `control` until `whileRunning` settles; returns its result. */
+  /** Makes the job stoppable through `control` until `whileRunning` settles; returns its result. */
   attach<T>(control: JobControl, whileRunning: Promise<T>): Promise<T>;
 }
 
-/** Why the runner refused: `busy` (a job is running), `idle` (nothing to stop), `no-window` (nothing to focus). */
+/** Why the runner refused: `busy` (a job is running), `idle` (nothing to stop). */
 export class JobRefused extends Error {
   constructor(
-    readonly reason: "busy" | "idle" | "no-window",
+    readonly reason: "busy" | "idle",
     message: string,
   ) {
     super(message);
@@ -55,9 +49,6 @@ export interface JobRunner {
   ): Job;
   /** Stops the running job, whatever its kind. Refused when there is nothing to stop. */
   stop(): Promise<Job | null>;
-  focus(): Promise<void>;
-  /** The browser page of the running job, if it has one. */
-  page(): Page | undefined;
   /** Forgets a finished job on a Recording folder that has just been deleted. */
   forget(id: string): void;
   /** Stops the running job, if any, ignoring errors (server shutdown). */
@@ -72,7 +63,7 @@ interface RunnerState {
 
 function isBusy(state: RunnerState): boolean {
   const { job } = state;
-  return !!job && (job.phase === "running" || job.phase === "checking" || job.phase === "replaying");
+  return job?.phase === "replaying";
 }
 
 function jobContextFor(state: RunnerState, mine: number): JobContext {
@@ -99,18 +90,13 @@ function startJob(state: RunnerState, j: Omit<Job, "startedAt">, work: (ctx: Job
   state.control = undefined;
   const ctx = jobContextFor(state, mine);
   work(ctx).catch((e: unknown) => ctx.update({ phase: "failed", message: (e as Error).message }));
-  return state.job ?? job; // what the work's synchronous part made of it (the Recording folder's id), as before
+  return state.job ?? job;
 }
 
 async function stopJob(state: RunnerState): Promise<Job | null> {
   if (!state.control) throw new JobRefused("idle", "Nothing to stop.");
   await state.control.stop();
   return state.job;
-}
-
-async function focusJob(state: RunnerState): Promise<void> {
-  if (!state.control?.focus) throw new JobRefused("no-window", "No Recording window is open.");
-  await state.control.focus();
 }
 
 async function closeJobs(state: RunnerState): Promise<void> {
@@ -129,8 +115,6 @@ export function createJobRunner(): JobRunner {
     inUse: (id) => isBusy(state) && state.job?.id === id,
     start: (j, work) => startJob(state, j, work),
     stop: () => stopJob(state),
-    focus: () => focusJob(state),
-    page: () => state.control?.page,
     forget(id) {
       if (state.job?.id === id && !isBusy(state)) state.job = null;
     },

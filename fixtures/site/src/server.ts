@@ -10,14 +10,18 @@
  *   /markup → text and attribute values that look like HTML; the recorder toolbar must show them as plain text
  *   /two-row-filings → sec.gov-shaped table with TWO rows per filing: a company row, then the filing row (see two-row.ts)
  *   /survey-notices?survey=1 → a list with a survey pop-up that shows only with the parameter (see survey.ts)
+ *   /hostile-notices?page=N → a list whose scripts attack the recorder, with elements an agent must not mark (see hostile.ts)
+ *   /search-notices?q=…&type=… → a cookie notice, a search form and things an agent must leave alone (see search.ts)
  * No dependencies; every automated test of the recorder/executor runs against this, never a real website.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { FILINGS, filingsPage, TOTAL_PAGES } from "./data.js";
 import { feedPage } from "./feed.js";
+import { hostilePage } from "./hostile.js";
 import { NOTICES, noticesPage } from "./notices.js";
 import { twoRowPage } from "./two-row.js";
+import { searchPage } from "./search.js";
 import { surveyPage } from "./survey.js";
 import { REGISTRY_COMPANY, REGISTRY_FILINGS, REGISTRY_TOTAL_PAGES, registryPage } from "./registry.js";
 
@@ -171,6 +175,11 @@ function send(res: ServerResponse, status: number, type: string, body: string | 
   res.end(body);
 }
 
+/** This same server under its other name: to a browser, 127.0.0.1 and localhost are two different websites. */
+function otherSiteOf(req: IncomingMessage): string {
+  return `http://localhost:${req.socket.localPort}`;
+}
+
 export async function startFixtureSite(opts: FixtureSiteOptions = {}): Promise<FixtureSite> {
   const tileDelayMs = opts.tileDelayMs ?? 400;
   const apiDelayMs = opts.apiDelayMs ?? 150;
@@ -208,7 +217,10 @@ export async function startFixtureSite(opts: FixtureSiteOptions = {}): Promise<F
     else if (path === "/filings-feed") send(res, 200, "text/html; charset=utf-8", feedPage(Number(url.searchParams.get("start") ?? 0)));
     else if (path === "/two-row-filings") send(res, 200, "text/html; charset=utf-8", twoRowPage());
     else if (path === "/survey-notices") send(res, 200, "text/html; charset=utf-8", surveyPage(url.searchParams.get("survey") === "1"));
-    else if (path === "/markup") send(res, 200, "text/html; charset=utf-8", markup());
+    else if (path === "/search-notices") send(res, 200, "text/html; charset=utf-8", searchPage(url.searchParams));
+    else if (path === "/hostile-notices") {
+      send(res, 200, "text/html; charset=utf-8", hostilePage(Number(url.searchParams.get("page") ?? 1), otherSiteOf(req)));
+    } else if (path === "/markup") send(res, 200, "text/html; charset=utf-8", markup());
     else if (/^\/docs\/notices\/N-\d{4}\.pdf$/.test(path)) {
       const id = path.slice("/docs/notices/".length, -".pdf".length);
       if (NOTICES.some((n) => n.id === id)) send(res, 200, "application/pdf", pdf(id));

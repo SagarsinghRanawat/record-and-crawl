@@ -119,7 +119,7 @@ async function record(args: string[], io: Io): Promise<number> {
   const parsed = parseRecordArgs(args, io);
   if (typeof parsed === "number") return parsed;
   const { url, schema } = parsed;
-  // Without --out, a new Recording folder under recordings/, named like the web app's: <market>-<source>-<time>.
+  // Without --out, a new Recording folder under recordings/, named <market>-<source>-<time>.
   const outDir = parsed.out ? resolve(parsed.out) : createRecordingFolder("recordings", { url, schema }).dir;
   const opts: Parameters<typeof startRecording>[0] = { url, outDir, headless: parsed.headless, schema };
   if (parsed.selectorAttribute) opts.selectorAttribute = parsed.selectorAttribute;

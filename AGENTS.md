@@ -20,8 +20,9 @@ The code uses these terms (renamed in stages 1 and 2). Only the on-disk names st
 | `packages/compiler` | Turns a Recording into a Workflow |
 | `packages/executor` | Replays a Workflow and collects Items |
 | `packages/cli` | The `npm run wc -- <command>` tool, and end-to-end tests that span packages |
-| `packages/tutorial` | The guided recorder tutorial (lessons, answer keys, coach); the CLI and the web app both start it |
-| `packages/web` | The local web app started by `npm start` |
+| `packages/tutorial` | The guided recorder tutorial (lessons, answer keys, coach); the CLI starts it |
+| `packages/web` | The local web app started by `npm start`: views Recordings and their Items, and replays them; it does not record |
+| `packages/mcp` | The MCP server a chat app's agent uses to create Workflows (`.mcp.json`, the `/extract-data` skill), and the local page where the person approves |
 | `fixtures/site` | The **Practice site** every test runs against |
 | `recordings/` | The user's own Recordings; leave them untouched unless asked |
 
@@ -44,5 +45,6 @@ Settled decisions are in [docs/adr](docs/adr); the overall design and phase plan
   etc.), and add no dependency that downloads binaries when installed. If a task truly needs one, stop and ask first:
   name what would be downloaded, from where, about how large, why it is needed, and what happens without it.
 - **The recorder saves only what the person did**: events a page fires on its own (`isTrusted === false`) are ignored.
+  An agent acting for the person uses real input too, and its marks come only from the MCP server ([ADR 0005](docs/adr/0005-chat-agent-records-workflows.md)).
 - **Licenses**: no GPL, AGPL or SSPL dependencies; LGPL and permissive licenses are fine.
 - **Commit messages** say what changed for the user, in plain English (see `git log`).

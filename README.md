@@ -11,21 +11,47 @@ crawler uses the Chrome already on the computer (set `WEBCRAWLER_BROWSER_CHANNEL
 
 ```sh
 npm install
-npm start
+npm run wc -- tutorial                 # learn recording on a practice site on this computer (about 10 minutes)
+npm run wc -- record https://example.com/filings
+npm start                              # see your Recordings and their Items, and replay them
 ```
 
-`npm start` opens <http://127.0.0.1:4310/> in your browser. From there:
+1. **Record**: a browser window opens at the start page. Click through to the list, mark it with the toolbar (two
+   entries, then each value with your own key) and press *Finish recording*. A page that is not a list gives one Item.
+   The crawler then replays it on its own (the Unattended test). Or let a chat agent record it: see below.
+2. **View and replay**: `npm start` opens <http://127.0.0.1:4310/>. It lists every Recording in
+   `recordings/<market>-<source>-<time>/` with its Unattended test, its Items, and buttons for a hidden Replay or a
+   Watch replay. It does not record.
 
-1. **Start the tutorial** to learn recording on a practice site that runs on this computer (about 10 minutes).
-2. **Record a website**: enter its start page and press *Start recording*. Mark each value you want and give it your
-   own key (a name is suggested), or pick the *Filings preset* under *Optional details*. A page that is not a list
-   gives one record. Market (country code) and source name are optional too (defaults: `ZZ` and the site's address).
-   A browser window opens: click through to the list, mark it with the toolbar and press *Finish recording*.
-   No site in mind? *Use the practice site* fills the form in for you.
-3. The crawler replays your recording on its own and lists it under **Recordings**: whether it replays, the records it
-   found, and a *Replay all* button for a full run. Files are saved in `recordings/<market>-<source>-<time>/`.
+The server is a local demo: it listens on 127.0.0.1 only and runs one Replay at a time.
 
-The server is a local demo: it listens on 127.0.0.1 only and runs one recording at a time.
+## Ask a chat agent for data
+
+In Claude Code, opened in this folder after `npm install` (it asks once whether to use the `webcrawler` server: allow it):
+
+```
+/extract-data <website address> <what to collect>
+```
+
+The agent finds the data in a browser window you can see, records the steps, replays them while you watch, and asks for
+your approval on a page in your own browser. The result is a Workflow in `recordings/`. Ask for the same data later and
+the Workflow runs without the agent browsing again. The agent stays on the website you named unless you allow another, and the
+program refuses to type into password and payment fields. When the agent goes a while without getting closer to the data,
+the program pauses it and asks you, on a page in your browser, whether to let it go on: you can stop it there, or tell it
+where to look. How and why: [ADR 0005](docs/adr/0005-chat-agent-records-workflows.md).
+
+New to it? `/extract-data tutorial` runs three short lessons on the Practice site: watch a request from start to
+approval, write one yourself, and steer an agent that goes the wrong way. Its Workflows are deleted at the end.
+
+For Codex, add this to `.codex/config.toml` in this folder (Codex reads it once the project is trusted) and ask it to use
+the `extract-data` skill. This has not been tried in Codex yet.
+
+```toml
+[mcp_servers.webcrawler]
+command = "node"
+args = ["--import", "tsx", "--conditions=source", "packages/mcp/src/main.ts"]
+startup_timeout_sec = 30
+```
 
 ## Setup
 
@@ -104,6 +130,7 @@ automation flag); a User-Agent you set on a Workflow (*Headers* in the web app, 
 | `packages/compiler` | Recording → draft flow (rule-based; LLM steps in Phase 7) |
 | `packages/executor` | Replay (grows into the full executor in Phase 4), golden-value check |
 | `packages/cli` | `record`, `compile`, `replay`, `tutorial` |
-| `packages/tutorial` | The guided recorder tutorial: lessons, answer keys and coach, used by the CLI and the web app |
-| `packages/web` | Local demo web server (`npm start`): home page to start a recording or the tutorial, recordings list, replay |
+| `packages/tutorial` | The guided recorder tutorial: lessons, answer keys and coach, started by the CLI |
+| `packages/mcp` | The MCP server a chat agent uses to make, check and replay Workflows, and the page where the person approves them |
+| `packages/web` | Local web server (`npm start`): the Recordings list, their Items, Replays and Watch replays |
 | `fixtures/site` | Local test site copying the filings pattern (tile → paginated list → PDFs, plus a JSON API), a registry-style table and a one-page notices list |

@@ -14,9 +14,11 @@
   },
   "dependencies": {
     "@webcrawler/dsl": "*",
-    "@webcrawler/recordings": "*",
+    "@webcrawler/executor": "*",
+    "@webcrawler/recordings": "*"
+  },
+  "devDependencies": {
     "@webcrawler/fixture-site": "*",
-    "@webcrawler/recorder": "*",
-    "@webcrawler/tutorial": "*"
+    "@webcrawler/recorder": "*"
   }
 }
