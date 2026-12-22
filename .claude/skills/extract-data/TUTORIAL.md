@@ -18,8 +18,9 @@ Do steps 2 to 4 of [SKILL.md](SKILL.md) on it, explaining as you go:
 - `watch_replay` repeats the steps with no LLM; that is what runs later.
 - The approval page opens in their browser: only they can approve, the chat cannot. Ask them to approve if the Items look right.
 - `unattended_test` repeats it with the window hidden, as a scheduled Replay would.
+- `open_viewer` shows them the Items in their browser: open it at the end, and say it lists real Workflows too, later on.
 
-Done when the person has approved a Workflow and seen its Unattended test.
+Done when the person has approved a Workflow, seen its Unattended test and looked at the Items.
 
 ## Lesson 2: the person writes the request
 

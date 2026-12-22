@@ -27,18 +27,32 @@ The server is a local demo: it listens on 127.0.0.1 only and runs one Replay at 
 
 ## Ask a chat agent for data
 
-In Claude Code, opened in this folder after `npm install` (it asks once whether to use the `webcrawler` server: allow it):
+Install it in Claude Code (needs Node 22 or newer, git and Google Chrome; it downloads about 100 MB of npm packages, and no browser):
 
 ```
-/extract-data <website address> <what to collect>
+/plugin install webcrawler --marketplace SagarsinghRanawat/record-and-crawl
 ```
+
+Restart Claude Code, then ask from any folder:
+
+```
+/webcrawler:extract-data <website address> <what to collect>
+```
+
+Your Workflows are kept in `webcrawler/recordings` in your home folder. Updating or uninstalling the plugin leaves them alone.
+
+**In a checkout of this project** no plugin is needed: open the folder in Claude Code after `npm install`, allow the
+`webcrawler` server when it asks, and the command is `/extract-data`. Workflows are then kept in the checkout's `recordings/`.
 
 The agent finds the data in a browser window you can see, records the steps, replays them while you watch, and asks for
-your approval on a page in your own browser. The result is a Workflow in `recordings/`. Ask for the same data later and
+your approval on a page in your own browser. The result is a saved Workflow. Ask for the same data later and
 the Workflow runs without the agent browsing again. The agent stays on the website you named unless you allow another, and the
 program refuses to type into password and payment fields. When the agent goes a while without getting closer to the data,
 the program pauses it and asks you, on a page in your browser, whether to let it go on: you can stop it there, or tell it
 where to look. How and why: [ADR 0005](docs/adr/0005-chat-agent-records-workflows.md).
+
+To look through your data, say so, or accept when the agent offers: it opens the viewer in your browser, a page with every
+Workflow and its Items, where you can also replay or delete them. The viewer closes with the chat.
 
 New to it? `/extract-data tutorial` runs three short lessons on the Practice site: watch a request from start to
 approval, write one yourself, and steer an agent that goes the wrong way. Its Workflows are deleted at the end.

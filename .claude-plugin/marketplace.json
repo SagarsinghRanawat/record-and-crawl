@@ -1,0 +1,12 @@
+{
+  "name": "record-and-crawl",
+  "description": "Collect data from a website once with a chat agent, then repeat it without one",
+  "owner": { "name": "SagarsinghRanawat" },
+  "plugins": [
+    {
+      "name": "webcrawler",
+      "source": "./plugin",
+      "description": "Name a website and the data you want: the agent finds it, you approve the steps, and they repeat without an LLM"
+    }
+  ]
+}

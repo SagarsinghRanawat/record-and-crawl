@@ -6,10 +6,12 @@ export interface Person {
   approves(question: ApprovalQuestion, signal?: AbortSignal): Promise<boolean>;
   /** Their whole answer, with a note to the agent when they wrote one. `signal` withdraws it, which counts as no. */
   answers(question: ApprovalQuestion, signal?: AbortSignal): Promise<Answer>;
+  /** Opens a page they asked to see. */
+  show(url: string): void;
 }
 
 /** `openForPerson` opens the address where the person will see it, such as their default browser. */
-export function personAt(openForPerson: (url: string) => void): Person {
+export function personAt(openForPerson: (url: string) => void, show = openForPerson): Person {
   const answers: Person["answers"] = async (question, signal) => {
     if (signal?.aborted) return { approved: false };
     const page = await openApprovalPage(question);
@@ -24,5 +26,5 @@ export function personAt(openForPerson: (url: string) => void): Person {
       setTimeout(withdraw, 3_000).unref();
     }
   };
-  return { answers, approves: async (question, signal) => (await answers(question, signal)).approved };
+  return { answers, show, approves: async (question, signal) => (await answers(question, signal)).approved };
 }

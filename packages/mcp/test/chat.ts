@@ -15,6 +15,8 @@ export interface Chat {
   toolNames(): Promise<string[]>;
   /** What the person was shown, one entry for each question. */
   questions: string[];
+  /** Addresses of the pages opened for the person to look at. */
+  shown: string[];
   /** What the person presses next, and writes to the agent at a check-in. "nothing" leaves the page open. */
   person: { presses: "Approve" | "Do not approve" | "Let it go on" | "Stop the agent" | "nothing"; writes?: string };
   close(): Promise<void>;
@@ -23,6 +25,7 @@ export interface Chat {
 export async function openChat(recordingsDir: string, opts: { answerWithinMs?: number; checkInEvery?: number } = {}): Promise<Chat> {
   const browser = await launchBrowser({ headless: true });
   const questions: string[] = [];
+  const shown: string[] = [];
   const person: Chat["person"] = { presses: "Approve" };
   const answerQuestion = async (url: string) => {
     const page = await browser.newPage();
@@ -33,7 +36,7 @@ export async function openChat(recordingsDir: string, opts: { answerWithinMs?: n
     await page.getByRole("button", { name: person.presses, exact: true }).click();
     await page.close();
   };
-  const tools: ChatTools = createChatTools({ recordingsDir, headless: true, person: personAt((url) => void answerQuestion(url)), ...opts });
+  const tools: ChatTools = createChatTools({ recordingsDir, headless: true, person: personAt((url) => void answerQuestion(url), (url) => void shown.push(url)), ...opts });
   const [appSide, serverSide] = InMemoryTransport.createLinkedPair();
   await tools.server().connect(serverSide);
   const client = new Client({ name: "test", version: "1" });
@@ -53,6 +56,7 @@ export async function openChat(recordingsDir: string, opts: { answerWithinMs?: n
     },
     toolNames: async () => (await client.listTools()).tools.map((tool) => tool.name),
     questions,
+    shown,
     person,
     async close() {
       await client.close();

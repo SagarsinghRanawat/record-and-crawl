@@ -1,0 +1,30 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["start", "--", "--no-open", "--port", "4300"],
+      "port": 4300
+    },
+    {
+      "name": "web-review",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["start", "--", "--no-open", "--port", "4310", "--recordings", ".scratch/review-recordings"],
+      "port": 4310
+    },
+    {
+      "name": "web-docker",
+      "runtimeExecutable": "docker",
+      "runtimeArgs": [
+        "run", "--rm", "--init", "--name", "webcrawler-app", "--ipc=host",
+        "--security-opt", "seccomp=docker/seccomp_profile.json",
+        "-p", "127.0.0.1:4320:4320",
+        "-v", "./.scratch/docker-recordings:/recordings",
+        "webcrawler-ci", "bash", "-c",
+        "node -e 'const n=require(\"net\");n.createServer(c=>{const u=n.connect(4310,\"127.0.0.1\");c.pipe(u).pipe(c);u.on(\"error\",()=>c.destroy());c.on(\"error\",()=>u.destroy())}).listen(4320,\"0.0.0.0\")' & exec xvfb-run -a npm start -- --no-open --recordings /recordings"
+      ],
+      "port": 4320
+    }
+  ]
+}

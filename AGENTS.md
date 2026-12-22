@@ -23,6 +23,7 @@ The code uses these terms (renamed in stages 1 and 2). Only the on-disk names st
 | `packages/tutorial` | The guided recorder tutorial (lessons, answer keys, coach); the CLI starts it |
 | `packages/web` | The local web app started by `npm start`: views Recordings and their Items, and replays them; it does not record |
 | `packages/mcp` | The MCP server a chat app's agent uses to create Workflows (`.mcp.json`, the `/extract-data` skill), and the local page where the person approves |
+| `plugin/` | What a person installs in Claude Code (`.claude-plugin/marketplace.json` offers it). Built by `npm run build-plugin` from the packages and the skill, and committed: run it after changing either; edit only `plugin.json` and `server/start.mjs` by hand |
 | `fixtures/site` | The **Practice site** every test runs against |
 | `recordings/` | The user's own Recordings; leave them untouched unless asked |
 

@@ -25,6 +25,7 @@ jobs:
       - run: npm test
       - run: npm run license-check
       - run: npm run image-check
+      - run: npm run plugin-check
 
   app:
     name: The app starts and serves

@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Webcrawler · local demo</title>
+<style>
+  :root {
+    --ink: #111827; --muted: #6b7280; --line: #e5e7eb; --bg: #f6f7f9; --card: #fff;
+    --blue: #2563eb; --green: #16a34a; --amber: #f59e0b; --red: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  main { max-width: 1100px; margin: 0 auto; padding: 28px 24px 60px; }
+  header h1 { margin: 0; font-size: 26px; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  h2 { font-size: 17px; margin: 0 0 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  label { display: block; font-weight: 600; font-size: 13px; margin: 12px 0 4px; }
+  label small { font-weight: 400; color: var(--muted); }
+  input, select, textarea { width: 100%; padding: 9px 11px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; }
+  input:focus { outline: 2px solid #bfdbfe; border-color: var(--blue); }
+  details.optional { margin-top: 14px; }
+  details.optional summary { cursor: pointer; font-weight: 600; font-size: 13px; color: #374151; }
+  details.optional summary small { font-weight: 400; color: var(--muted); }
+  .row2 { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 8px; padding: 9px 16px; cursor: pointer; background: #e5e7eb; color: var(--ink); }
+  button.primary { background: var(--blue); color: #fff; }
+  button.go { background: var(--green); color: #fff; }
+  button.small { padding: 5px 10px; font-size: 13px; }
+  button.danger { background: #fee2e2; color: #991b1b; }
+  #stop { background: var(--red); color: #fff; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .link { background: none; padding: 0; color: var(--blue); font-weight: 500; text-decoration: underline; }
+  .actions { display: flex; gap: 10px; align-items: center; margin-top: 16px; flex-wrap: wrap; }
+  .hint { color: var(--muted); font-size: 13px; }
+  .error { color: var(--red); font-size: 14px; margin-top: 10px; min-height: 1em; }
+  ol.how { margin: 0; padding-left: 20px; }
+  ol.how li { margin: 6px 0; }
+  .job { display: none; margin-top: 20px; border-radius: 12px; padding: 14px 18px; border: 1px solid; align-items: center; gap: 14px; }
+  .job.show { display: flex; }
+  .job.running, .job.checking, .job.replaying { background: #eff6ff; border-color: #bfdbfe; }
+  .job.done { background: #f0fdf4; border-color: #bbf7d0; }
+  .job.failed { background: #fef2f2; border-color: #fecaca; }
+  .job .j-body { flex: 1; }
+  .job .j-title { font-weight: 700; }
+  .spin { width: 18px; height: 18px; flex: none; border: 3px solid var(--blue); border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
+  .icon { width: 22px; height: 22px; flex: none; border-radius: 50%; color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+  .icon.ok { background: var(--green); } .icon.bad { background: var(--red); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  section.recs { margin-top: 28px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 14px; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+  td .url { color: var(--muted); font-size: 12px; word-break: break-all; }
+  .chip { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: #e0e7ff; color: #3730a3; margin-right: 6px; }
+  .ok { color: var(--green); } .bad { color: var(--red); } .warn { color: #b45309; } .muted { color: var(--muted); }
+  tr.items td { background: #fafafa; padding: 0; }
+  /* Row buttons wrap onto more lines instead of pushing the table past the card. */
+  #recordings { overflow-x: auto; }
+  .row-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 8.5rem; }
+  /* A wide Items table scrolls inside its row instead of widening the Recordings table. */
+  tr.items .items-wrap { width: 0; min-width: 100%; box-sizing: border-box; }
+  /* Narrow windows: each Recording becomes a stacked block, with the column name before each value. */
+  @media (max-width: 720px) {
+    #recordings > table, #recordings > table > tbody, #recordings > table > tbody > tr, #recordings > table > tbody > tr > td { display: block; width: auto; }
+    #recordings > table > tbody > tr:first-child { display: none; }
+    #recordings > table > tbody > tr { border-bottom: 1px solid var(--line); padding: 8px 0; }
+    #recordings > table > tbody > tr > td { border-bottom: 0; padding: 4px 0; }
+    #recordings > table > tbody > tr > td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+    .row-actions { min-width: 0; }
+  }
+  .items-wrap { max-height: 360px; overflow: auto; padding: 8px 12px 12px; }
+  .items-wrap table td, .items-wrap table th { font-size: 12px; padding: 5px 6px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .empty { color: var(--muted); padding: 20px 0; }
+  textarea { font: 13px/1.4 ui-monospace, Consolas, monospace; resize: vertical; }
+  dialog { border: 1px solid var(--line); border-radius: 12px; padding: 20px; width: min(560px, 92vw); }
+  dialog::backdrop { background: rgb(0 0 0 / .3); }
+  dialog h2 { margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Webcrawler</h1>
+    <p>Your Recordings, the Items they collected, and Replays. Everything runs on this computer.</p>
+  </header>
+
+  <div class="job" id="job">
+    <div id="job-icon"></div>
+    <div class="j-body"><div class="j-title" id="job-title"></div><div id="job-message" style="white-space:pre-line"></div></div>
+    <button class="small" id="stop" hidden>Stop</button>
+  </div>
+
+  <section class="card">
+    <h2>Make a Recording</h2>
+    <p class="hint">Ask a chat agent: <code>/extract-data &lt;website&gt; &lt;what to collect&gt;</code> in Claude Code (<code>/webcrawler:extract-data</code> when installed as a plugin).
+      Or record it yourself, in a terminal in the project's folder: <code>npm run wc -- record &lt;start page&gt;</code>. New Recordings show up below.</p>
+  </section>
+
+  <section class="card recs">
+    <h2>Recordings</h2>
+    <div id="recordings"></div>
+  </section>
+</main>
+
+<dialog id="identity">
+  <form method="dialog" id="identity-form">
+    <h2>Request headers</h2>
+    <div class="hint" id="identity-name"></div>
+    <label for="d-ua">User-Agent <small>how the browser names itself; empty uses the crawler’s default</small></label>
+        <input id="d-ua" maxlength="300" placeholder="e.g. Example Research research@example.com">
+        <label for="d-headers">Extra headers <small>one per line, Name: value</small></label>
+        <textarea id="d-headers" rows="3" placeholder="From: research@example.com&#10;Accept-Language: en-GB"></textarea>
+        <div class="hint">Sent on every request of every Replay: the Recording, the Unattended test, Replays and scheduled Replays. Some sites ask automated tools to name themselves with a contact address. No passwords, tokens or cookies: recordings are shared.</div>
+    <div class="error" id="identity-error"></div>
+    <div class="actions">
+      <button class="primary" id="identity-save" value="save">Save</button>
+      <button value="cancel" formnovalidate>Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  let state = { job: null, recordings: [] };
+  let open = null; // recording id whose Items are shown
+  let openItems = [];
+  let lastListKey = "";
+
+  async function api(path, body) {
+    const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || `Request failed (${r.status})`);
+    return data;
+  }
+
+  const busy = () => state.job?.phase === "replaying";
+
+  function renderJob() {
+    const j = state.job;
+    const box = $("job");
+    if (!j) { box.className = "job"; return; }
+    box.className = `job show ${j.phase}`;
+    $("job-icon").outerHTML = busy() ? '<div class="spin" id="job-icon"></div>'
+      : `<div class="icon ${j.phase === "done" ? "ok" : "bad"}" id="job-icon">${j.phase === "done" ? "✓" : "!"}</div>`;
+    $("job-title").textContent = j.title;
+    $("job-message").textContent = j.message;
+    $("stop").hidden = j.phase !== "replaying";
+    $("stop").textContent = "Stop replay";
+    for (const b of document.querySelectorAll("[data-replay], [data-watch]")) b.disabled = busy();
+  }
+
+  function when(iso) {
+    const d = new Date(iso);
+    return isNaN(d) ? "" : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  }
+
+  function checkCell(r) {
+    if (r.status !== "finished") return '<span class="muted">not finished</span>';
+    if (!r.check) return '<span class="muted">no Unattended test</span>';
+    if (r.check.ok) return `<span class="ok">✓ replays</span><div class="hint">${r.check.records}${r.check.capped ? "+" : ""} Items, ${r.check.pages} page(s)</div>`;
+    return `<span class="bad">✗ Unattended test failed</span><div class="hint">${esc(r.check.error || "")}</div>`;
+  }
+
+  function replayCell(r) {
+    if (!r.replay) return '<span class="muted">—</span>';
+    const warn = (r.replay.warnings || []).map((w) => `<div class="warn">⚠ ${esc(w)}</div>`).join("");
+    const cls = !r.replay.goldenOk ? "bad" : r.replay.records ? "ok" : "warn";
+    return `<span class="${cls}">${r.replay.records ? "" : "⚠ "}${r.replay.records} Items</span><div class="hint">${r.replay.pages} page(s) · ${(r.replay.durationMs / 1000).toFixed(1)} s</div>${r.replay.ended ? `<div class="hint">${esc(r.replay.ended)}</div>` : ""}${warn}`;
+  }
+
+  function renderRecordings() {
+    const key = JSON.stringify([state.recordings, open, openItems.length, busy()]);
+    if (key === lastListKey) return;
+    lastListKey = key;
+    const list = state.recordings;
+    if (!list.length) {
+      $("recordings").innerHTML = '<div class="empty">No Recordings yet. Make one as described above.</div>';
+      return;
+    }
+    const rows = list.map((r) => {
+      if (r.broken) {
+        // The Recording file cannot be read: say why, and offer only Delete.
+        return `<tr>
+        <td colspan="5"><b>${esc(r.id)}</b> <span class="chip">broken</span>${(r.problems || []).map((p) => `<div class="warn">⚠ ${esc(p)}</div>`).join("")}</td>
+        <td><div class="row-actions"><button class="small danger" data-delete="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""}>Delete</button></div></td></tr>`;
+      }
+      const marks = [
+        r.listCount ? `list of ${r.listCount}` : "no list",
+        `${r.fields.length} field${r.fields.length === 1 ? "" : "s"}`,
+        r.nextPage ? "next page" : "one page",
+      ].join(" · ");
+      const preset = (r.schema === "filings" ? ' <span class="chip">filings</span>' : "") + (r.request ? ` <span class="chip" title="${esc(identityText(r.request))}">headers</span>` : "");
+      const name = r.source ? `${r.country ? `<span class="chip">${esc(r.country)}</span>` : ""}${esc(r.source)}` : esc(r.id);
+      let html = `<tr>
+        <td><b>${name}</b>${preset}<div class="url">${esc(r.url)}</div>${(r.problems || []).map((p) => `<div class="warn">⚠ ${esc(p)}</div>`).join("")}</td>
+        <td data-label="Recording">${esc(when(r.createdAt))}</td>
+        <td data-label="Marked">${esc(marks)}<div class="hint">${esc(r.fields.join(", "))}</div></td>
+        <td data-label="Unattended test">${checkCell(r)}</td>
+        <td data-label="Last Replay">${replayCell(r)}</td>
+        <td><div class="row-actions">
+          ${r.hasWorkflow ? `<button class="small primary" data-watch="${esc(r.id)}"${busy() ? " disabled" : ""} title="Replay in a visible browser window, slowed down, highlighting each click and entry">Watch replay</button>
+          <button class="small" data-replay="${esc(r.id)}"${busy() ? " disabled" : ""} title="Replay in a hidden browser, as fast as possible">Replay all</button>` : ""}
+          ${r.check || r.replay ? `<button class="small" data-items="${esc(r.id)}">${open === r.id ? "Hide" : "Items"}</button>` : ""}
+          <button class="small" data-identity="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""} title="User-Agent and extra headers every Replay sends">Headers</button>
+          <button class="small danger" data-delete="${esc(r.id)}"${busy() && state.job.id === r.id ? " disabled" : ""}>Delete</button>
+        </div></td></tr>`;
+      if (open === r.id) html += `<tr class="items"><td colspan="6">${itemsTable(openItems)}</td></tr>`;
+      return html;
+    });
+    $("recordings").innerHTML = `<table><tr><th>Source</th><th>Recording</th><th>Marked</th><th>Unattended test</th><th>Last Replay</th><th></th></tr>${rows.join("")}</table>`;
+  }
+
+  function itemsTable(items) {
+    if (!items.length) return '<div class="items-wrap muted">No Items.</div>';
+    const cols = [...new Set(items.flatMap((r) => Object.keys(r)))];
+    const shown = items.slice(0, 100);
+    return `<div class="items-wrap"><div class="hint">${items.length} Items${items.length > shown.length ? `, first ${shown.length} shown` : ""}</div>
+      <table><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>${shown
+        .map((r) => `<tr>${cols.map((c) => `<td title="${esc(r[c])}">${esc(r[c])}</td>`).join("")}</tr>`)
+        .join("")}</table></div>`;
+  }
+
+  async function refresh() {
+    try {
+      const prev = state.job;
+      state = await api("/api/state");
+      // A job on the open recording just finished: reload its Items.
+      if (open && prev && state.job && prev.phase !== state.job.phase && state.job.id === open) await loadItems(open);
+    } catch { /* server restarting */ }
+    renderJob();
+    renderRecordings();
+  }
+
+  async function loadItems(id) {
+    openItems = await api(`/api/recordings/${encodeURIComponent(id)}/items`).catch(() => []);
+  }
+
+  $("stop").addEventListener("click", () => api("/api/stop", {}).catch((err) => alert(err.message)));
+  $("recordings").addEventListener("click", async (e) => {
+    const replay = e.target.closest("[data-replay]");
+    const watch = e.target.closest("[data-watch]");
+    const items = e.target.closest("[data-items]");
+    const del = e.target.closest("[data-delete]");
+    const identity = e.target.closest("[data-identity]");
+    if (identity) {
+      editIdentity(identity.dataset.identity);
+    } else if (del) {
+      const r = state.recordings.find((x) => x.id === del.dataset.delete);
+      const name = r && r.source ? r.source : del.dataset.delete;
+      if (!confirm(`Delete the recording “${name}” and all its files? This cannot be undone.`)) return;
+      try {
+        await api(`/api/recordings/${encodeURIComponent(del.dataset.delete)}/delete`, {});
+        if (open === del.dataset.delete) { open = null; openItems = []; }
+        await refresh();
+      } catch (err) { alert(err.message); }
+    } else if (replay || watch) {
+      const id = (replay || watch).dataset[replay ? "replay" : "watch"];
+      try { state.job = await api(`/api/recordings/${encodeURIComponent(id)}/replay`, { watch: !!watch }); renderJob(); } catch (err) { alert(err.message); }
+    } else if (items) {
+      const id = items.dataset.items;
+      if (open === id) { open = null; openItems = []; } else { open = id; await loadItems(id); }
+      renderRecordings();
+    }
+  });
+
+  function identityText(req) {
+    const lines = Object.entries(req.headers || {}).map(([k, v]) => `${k}: ${v}`);
+    return [req.userAgent ? `User-Agent: ${req.userAgent}` : "", ...lines].filter(Boolean).join("\n");
+  }
+
+  let editing = null;
+  function editIdentity(id) {
+    const r = state.recordings.find((x) => x.id === id);
+    if (!r) return;
+    editing = id;
+    $("identity-name").textContent = r.source || r.id;
+    $("d-ua").value = (r.request && r.request.userAgent) || "";
+    $("d-headers").value = Object.entries((r.request && r.request.headers) || {}).map(([k, v]) => `${k}: ${v}`).join("\n");
+    $("identity-error").textContent = "";
+    $("identity").showModal();
+  }
+  $("identity-form").addEventListener("submit", async (e) => {
+    if (e.submitter && e.submitter.value !== "save") return;
+    e.preventDefault();
+    try {
+      await api(`/api/recordings/${encodeURIComponent(editing)}/request`, { userAgent: $("d-ua").value, headers: $("d-headers").value });
+      $("identity").close();
+      await refresh();
+    } catch (err) { $("identity-error").textContent = err.message; }
+  });
+
+  refresh();
+  setInterval(refresh, 1000);
+</script>
+</body>
+</html>
