@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
 import { listRecordings, openRecordingFolder, type RecordingFolder } from "@webcrawler/recordings";
-import { openChat, refOf, type Chat } from "./chat.js";
+import { openChat, refOf, refOnceShown, type Chat } from "./chat.js";
 
 let site: FixtureSite;
 let root: string;
@@ -42,7 +42,7 @@ async function recordFilings(maxItems = 15): Promise<string> {
   await chat.ok("explore", { url: `${site.url}/markets` });
   const outline = await chat.ok("start_recording", { url: `${site.url}/markets`, asked: "the latest company filings", max_items: maxItems });
   expect(outline).toMatch(/^Recording\./);
-  const { text: filings } = await act({ kind: "click", ref: refOf(outline, /link "Company filings"/) });
+  const { text: filings } = await act({ kind: "click", ref: await refOnceShown(chat, /link "Company filings"/) });
   await chat.ok("mark_list", { first: refOf(filings, /link "Interim report 25"/), second: refOf(filings, /link "Annual report 24"/) });
   await chat.ok("mark_field", { ref: refOf(filings, /link "Interim report 25"/), name: "title", read: "text" });
   await chat.ok("mark_field", { ref: refOf(filings, /"30 Nov 2026"/), name: "published" });

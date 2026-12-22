@@ -1,6 +1,7 @@
 /** A chat app without an LLM: the tools as a chat app calls them, and a person who answers on the approval page. */
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { launchBrowser } from "@webcrawler/executor";
+import { expect } from "vitest";
 import { createChatTools, personAt, type ChatTools } from "../src/index.js";
 
 export interface Answer {
@@ -72,4 +73,10 @@ export function refOf(outline: string, line: RegExp): string {
   const ref = found && /\[(e\d+)\]/.exec(found)?.[1];
   if (!ref) throw new Error(`No line matches ${line} in:\n${outline}`);
   return ref;
+}
+
+/** The same, for a line that may show up a moment after the page: looks again until it is there, as an agent does. */
+export async function refOnceShown(chat: Chat, line: RegExp): Promise<string> {
+  await expect.poll(() => chat.ok("look"), { timeout: 10_000 }).toMatch(line);
+  return refOf(await chat.ok("look"), line);
 }
