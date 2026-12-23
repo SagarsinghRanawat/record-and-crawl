@@ -94,9 +94,14 @@ async function typeText(page: Page, element: SeenElement, { text, enter }: { tex
 async function choose(page: Page, view: PageView, { ref, option }: { ref: string; option: string }): Promise<void> {
   const element = await view.element(ref, option);
   if (element.role !== "select") throw new Refusal(`This is a ${element.role}, not a select. Click it, then click the option.`);
-  if (element.choice === "missing") throw new Refusal(`It has no option ${JSON.stringify(option)}. It has: ${JSON.stringify(element.options)}`);
+  if (element.choice === "missing") {
+    const has = `It has no option ${JSON.stringify(option)}. It has: ${JSON.stringify(element.options)}`;
+    throw new Refusal(`${has}. If it may load more when opened, click it, look at the page, then choose.`);
+  }
   if (element.choice === "chosen") return;
-  await page.locator(element.selector).focus();
+  const select = page.locator(element.selector);
+  await select.blur(); // closes the list if a click opened it: an open list would take the letter
+  await select.focus();
   await sleep(TYPED_LETTERS_FORGOTTEN_MS);
   await view.offerOnly(element, option, CHOOSING_KEY);
   await page.keyboard.press(CHOOSING_KEY);

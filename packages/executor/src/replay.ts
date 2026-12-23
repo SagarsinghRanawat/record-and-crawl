@@ -7,7 +7,7 @@
  *            forEach, extract, paginate(nextButton). Others are reported as skipped.
  */
 import { assertNever, type FieldExtraction, type Strategy, type Workflow, type WorkflowStep } from "@webcrawler/dsl";
-import type { Locator, Page } from "playwright";
+import { errors, type Locator, type Page } from "playwright";
 import { onEnginePage, type EngineOptions } from "./engine.js";
 import { bringWindowToFront } from "./window.js";
 import { resolveOnce, resolveWithin, toLocator, type Root, type Selector } from "./locators.js";
@@ -104,6 +104,8 @@ const SUPPORTED_PAGINATION = new Set(["nextButton"]);
 export const POPUP_WAIT_MS = 5_000;
 /** Pause after a hover so a menu that opens on hover has time to appear. */
 const HOVER_SETTLE_MS = 300;
+/** How long an option may take to arrive by itself before the drop-down is opened for it. */
+const OPTION_WAIT_MS = 2_000;
 
 /** Watch mode: scroll the element into view and outline it for a moment (clicks orange, list entries blue). */
 async function show(ctx: ReplayContext, el: Locator, kind: "action" | "item" = "action"): Promise<void> {
@@ -409,8 +411,20 @@ async function runChange(step: StepOf<"change">, ctx: ReplayContext): Promise<vo
   const el = await locate(ctx, step);
   await show(ctx, el);
   const timeout = timeoutFor(step, ctx);
-  if (await isDropDown(el)) await el.selectOption(step.value, { timeout });
+  if (await isDropDown(el)) await chooseOption(el, step.value, timeout);
   else await el.fill(step.value, { timeout });
+}
+
+/** Some drop-downs load their options only when a person opens them. */
+async function chooseOption(el: Locator, value: string, timeout: number): Promise<void> {
+  try {
+    await el.selectOption(value, { timeout: Math.min(OPTION_WAIT_MS, timeout) });
+  } catch (e) {
+    if (!(e instanceof errors.TimeoutError)) throw e;
+    await el.click({ timeout });
+    await el.blur({ timeout }); // closes the list again
+    await el.selectOption(value, { timeout });
+  }
 }
 
 /** Read by selector, not by a function sent to the page: a website can change what the page's own functions answer. */
