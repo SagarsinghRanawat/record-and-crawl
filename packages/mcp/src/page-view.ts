@@ -39,8 +39,8 @@ const Described = z
     isSecret: z.boolean(),
     isFile: z.boolean(),
     opensTab: z.boolean(),
-    /** For a drop-down and a wanted option: how many options further it is. Null when there is no such option. */
-    moves: z.int().nullable(),
+    /** For a drop-down and a wanted option: whether it is chosen already, can be chosen, or is not there. Else null. */
+    choice: z.enum(["chosen", "offered", "missing"]).nullable(),
     options: z.array(z.string()),
   })
   .nullable();
@@ -129,6 +129,12 @@ export class PageView {
     return { ...now, selector: seen.selector };
   }
 
+  /** Until `key` is pressed, makes this option the only one of the drop-down that the key can choose. */
+  async offerOnly(select: SeenElement, option: string, key: string): Promise<void> {
+    const isOffered = z.boolean().parse(await this.evaluate("offerOnly", { selector: select.selector, option, key }));
+    if (!isOffered) throw new Refusal(`The option ${JSON.stringify(option)} is no longer in the drop-down. Look at the page again.`);
+  }
+
   private show(line: OutlineLine): string {
     const indent = "  ".repeat(line.depth);
     if (line.selector === null) return `${indent}… ${line.text}`;
@@ -173,7 +179,7 @@ export class PageView {
     }
   }
 
-  private async evaluate(name: "read" | "describe", request: unknown): Promise<unknown> {
+  private async evaluate(name: "read" | "describe" | "offerOnly", request: unknown): Promise<unknown> {
     const { frameTree } = await this.cdp.send("Page.getFrameTree");
     const world = await this.cdp.send("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: WORLD });
     const answer = await this.cdp.send("Runtime.evaluate", {

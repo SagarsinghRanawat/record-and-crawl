@@ -32,7 +32,7 @@ Tooling: npm workspaces (pnpm/corepack not available on Node 26), TypeScript 6.0
 
 ## Phase 0: Scaffold (½ day)
 - Workspace, tsconfig, Vitest, ESLint, CI (lint, typecheck, test, license check), Dockerfile based on the Playwright base image.
-- **Exit:** `npm run check` passes. ✅ Done 2026-12-07; Docker image verified 2026-12-08 (checks + headless Chromium pass in container).
+- **Exit:** `npm run check` passes. ✅ Done 2026-12-07; Docker image verified 2026-12-08 (checks + headless Chromium pass in container). Docker was dropped 2026-12-22: CI runs the checks on Linux, Windows and macOS instead.
 
 ## Phase 1: Spike: Recorder-format superset (1–2 days)
 - Record sample flows in Chrome DevTools Recorder and parse them with `@puppeteer/replay`.

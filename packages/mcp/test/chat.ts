@@ -1,6 +1,7 @@
 /** A chat app without an LLM: the tools as a chat app calls them, and a person who answers on the approval page. */
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { launchBrowser } from "@webcrawler/executor";
+import { expect } from "vitest";
 import { createChatTools, personAt, type ChatTools } from "../src/index.js";
 
 export interface Answer {
@@ -15,6 +16,8 @@ export interface Chat {
   toolNames(): Promise<string[]>;
   /** What the person was shown, one entry for each question. */
   questions: string[];
+  /** Addresses of the pages opened for the person to look at. */
+  shown: string[];
   /** What the person presses next, and writes to the agent at a check-in. "nothing" leaves the page open. */
   person: { presses: "Approve" | "Do not approve" | "Let it go on" | "Stop the agent" | "nothing"; writes?: string };
   close(): Promise<void>;
@@ -23,6 +26,7 @@ export interface Chat {
 export async function openChat(recordingsDir: string, opts: { answerWithinMs?: number; checkInEvery?: number } = {}): Promise<Chat> {
   const browser = await launchBrowser({ headless: true });
   const questions: string[] = [];
+  const shown: string[] = [];
   const person: Chat["person"] = { presses: "Approve" };
   const answerQuestion = async (url: string) => {
     const page = await browser.newPage();
@@ -33,7 +37,9 @@ export async function openChat(recordingsDir: string, opts: { answerWithinMs?: n
     await page.getByRole("button", { name: person.presses, exact: true }).click();
     await page.close();
   };
-  const tools: ChatTools = createChatTools({ recordingsDir, headless: true, person: personAt((url) => void answerQuestion(url)), ...opts });
+  const answers: Promise<void>[] = [];
+  const atTheComputer = personAt((url) => void answers.push(answerQuestion(url)), (url) => void shown.push(url));
+  const tools: ChatTools = createChatTools({ recordingsDir, headless: true, person: atTheComputer, ...opts });
   const [appSide, serverSide] = InMemoryTransport.createLinkedPair();
   await tools.server().connect(serverSide);
   const client = new Client({ name: "test", version: "1" });
@@ -53,8 +59,11 @@ export async function openChat(recordingsDir: string, opts: { answerWithinMs?: n
     },
     toolNames: async () => (await client.listTools()).tools.map((tool) => tool.name),
     questions,
+    shown,
     person,
     async close() {
+      // The person's page may still be opening, on a slow computer: closing the browser under it would fail the run.
+      await Promise.all(answers);
       await client.close();
       await tools.close();
       await browser.close();
@@ -68,4 +77,10 @@ export function refOf(outline: string, line: RegExp): string {
   const ref = found && /\[(e\d+)\]/.exec(found)?.[1];
   if (!ref) throw new Error(`No line matches ${line} in:\n${outline}`);
   return ref;
+}
+
+/** The same, for a line that may show up a moment after the page: looks again until it is there, as an agent does. */
+export async function refOnceShown(chat: Chat, line: RegExp): Promise<string> {
+  await expect.poll(() => chat.ok("look"), { timeout: 10_000 }).toMatch(line);
+  return refOf(await chat.ok("look"), line);
 }

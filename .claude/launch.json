@@ -1,0 +1,31 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "start",
+        "--",
+        "--no-open",
+        "--port",
+        "4300"
+      ],
+      "port": 4300
+    },
+    {
+      "name": "web-review",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "start",
+        "--",
+        "--no-open",
+        "--port",
+        "4310",
+        "--recordings",
+        ".scratch/review-recordings"
+      ],
+      "port": 4310
+    }
+  ]
+}

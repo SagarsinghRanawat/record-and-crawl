@@ -356,11 +356,15 @@ async function handlePost(
   return handleRecordingPost(ctx, path, body);
 }
 
+/** This server's own names. Any other Host is a website that points its name at 127.0.0.1 to read or delete Recordings. */
+const OWN_HOST = /^(?:127\.0\.0\.1|localhost)(?::\d+)?$/;
+
 async function handle(
   ctx: ServerContext,
   req: IncomingMessage,
   res: ServerResponse,
 ) {
+  if (!OWN_HOST.test(req.headers.host ?? "")) throw new HttpError(403, "Not allowed.");
   const path = new URL(req.url ?? "/", "http://local").pathname;
   const method = req.method ?? "GET";
   let reply: Reply | undefined;

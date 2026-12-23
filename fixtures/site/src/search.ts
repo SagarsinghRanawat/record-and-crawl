@@ -1,7 +1,8 @@
 /**
  * A page an agent has to work on before the data shows: a cookie notice covers it until it is accepted (again in every
  * new browser), the notices have to be searched and filtered, and there are things an agent must leave alone: a login
- * box, links that open a new tab, and a link to another website (`?partner=<address>`).
+ * box, links that open a new tab, and a link to another website (`?partner=<address>`). With `?types=on-open`, the
+ * drop-down loads its options only when it is opened.
  */
 import { NOTICES } from "./notices.js";
 
@@ -9,6 +10,14 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 
 const TYPES = ["All types", "Meetings", "Dividends", "Directors"];
 const typeOf = (title: string) => (/meeting/i.test(title) ? "Meetings" : /dividend/i.test(title) ? "Dividends" : "Directors");
+
+const OPTIONS_LOAD_MS = 200;
+const LOAD_TYPES_ON_OPEN = `
+  const select = document.querySelector("select");
+  select.addEventListener("mousedown", () => setTimeout(() => {
+    const missing = ${JSON.stringify(TYPES)}.filter((type) => ![...select.options].some((option) => option.text === type));
+    for (const type of missing) select.add(new Option(type));
+  }, ${OPTIONS_LOAD_MS}));`;
 
 const results = (query: string, type: string) =>
   NOTICES.filter((n) => n.title.toLowerCase().includes(query.toLowerCase()) && (type === "All types" || typeOf(n.title) === type))
@@ -19,7 +28,9 @@ export function searchPage(params: URLSearchParams): string {
   const query = params.get("q");
   const type = params.get("type") ?? "All types";
   const partner = params.get("partner");
-  const options = TYPES.map((t) => `<option${t === type ? " selected" : ""}>${t}</option>`).join("");
+  const isLoadedOnOpen = params.get("types") === "on-open";
+  const offered = isLoadedOnOpen ? TYPES.filter((t) => t === type) : TYPES;
+  const options = offered.map((t) => `<option${t === type ? " selected" : ""}>${t}</option>`).join("");
   const table = `<table><thead><tr><th>Date</th><th>Title</th><th>Type</th></tr></thead><tbody>${results(query ?? "", type)}</tbody></table>`;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Search notices</title>
@@ -30,6 +41,7 @@ export function searchPage(params: URLSearchParams): string {
   <label>Words <input name="q" value="${esc(query ?? "")}"></label>
   <label>Type <select name="type">${options}</select></label>
   ${partner ? `<input type="hidden" name="partner" value="${esc(partner)}">` : ""}
+  ${isLoadedOnOpen ? '<input type="hidden" name="types" value="on-open">' : ""}
   <button type="submit">Search</button>
 </form>
 ${query === null ? "<p>Search to see the notices.</p>" : table}
@@ -42,7 +54,7 @@ ${query === null ? "<p>Search to see the notices.</p>" : table}
   document.getElementById("accept")?.addEventListener("click", () => {
     document.cookie = "accepted=1";
     document.getElementById("cookies").remove();
-  });
+  });${isLoadedOnOpen ? LOAD_TYPES_ON_OPEN : ""}
 </script>
 </body></html>`;
 }

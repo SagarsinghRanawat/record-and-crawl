@@ -120,7 +120,14 @@ it("refuses a value that changes between marking it and reading it back", async 
   await page.evaluate(() => {
     const title = document.querySelector(".notice .title")!;
     let n = 0;
-    setInterval(() => (title.textContent = `Swapped ${(n += 1)}`), 1);
+    // Again and again without a pause: a timer can be slower than the two readings.
+    const until = Date.now() + 5_000; // then let the page close
+    const next = new MessageChannel();
+    next.port1.onmessage = () => {
+      title.textContent = `Swapped ${(n += 1)}`;
+      if (Date.now() < until) next.port2.postMessage(null);
+    };
+    next.port2.postMessage(null);
   });
   expect(await session.mark(TITLE)).toMatchObject({ ok: false, reason: expect.stringContaining("changed while it was being marked") });
   expect((await session.current()).annotations.fields).toEqual([]);

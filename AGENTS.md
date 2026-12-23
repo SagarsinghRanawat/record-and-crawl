@@ -23,6 +23,7 @@ The code uses these terms (renamed in stages 1 and 2). Only the on-disk names st
 | `packages/tutorial` | The guided recorder tutorial (lessons, answer keys, coach); the CLI starts it |
 | `packages/web` | The local web app started by `npm start`: views Recordings and their Items, and replays them; it does not record |
 | `packages/mcp` | The MCP server a chat app's agent uses to create Workflows (`.mcp.json`, the `/extract-data` skill), and the local page where the person approves |
+| `plugin/` | What a person installs in Claude Code (`.claude-plugin/marketplace.json` offers it). Built by `npm run build-plugin` from the packages and the skill, and committed: run it after changing either; edit only `plugin.json` and `server/start.mjs` by hand |
 | `fixtures/site` | The **Practice site** every test runs against |
 | `recordings/` | The user's own Recordings; leave them untouched unless asked |
 
@@ -32,7 +33,7 @@ Settled decisions are in [docs/adr](docs/adr); the overall design and phase plan
 ## Working rules
 
 - **Code follows [CODING_STANDARDS.md](CODING_STANDARDS.md)**: ESLint enforces its checkable rules (see §1 there), and a violation is fixed, never disabled; `/code-review` checks the rest.
-- **Done means `npm run check` passes**: lint, typecheck, all tests, license check. One test file:
+- **Done means `npm run check` passes**: lint, typecheck, all tests, license check. (An `implementer` subagent runs its Brief's checks; its orchestrator runs this one.) One test file:
   `npx vitest run packages/executor/test/replay.test.ts`.
 - **Tests use the Practice site only**, never a real website. A new recorder or replay behaviour gets a page or control
   on the Practice site (`fixtures/site/src`) and a test against it.
@@ -40,7 +41,7 @@ Settled decisions are in [docs/adr](docs/adr); the overall design and phase plan
 - **One engine for every Replay**: a Recording uses plain Playwright (`launchBrowser`); every Replay (Unattended test,
   scheduled, Watch replay) runs the Workflow JSON through Crawlee (`packages/executor/src/engine.ts`) with its defaults,
   disguise included ([ADR 0004](docs/adr/0004-crawlee-runs-every-replay.md)). Do not add a second way to run a Workflow.
-- **No downloads the project does not need**: it runs on the Chrome already installed on the computer. Do not install
+- **No downloads the project does not need**: it runs on the Chrome (or Edge) already installed on the computer, on Windows, macOS and Linux; CI checks all three. Do not install
   browsers, browser drivers or system packages (`npx playwright install`, `install-deps`, chromedriver, Edge drivers,
   etc.), and add no dependency that downloads binaries when installed. If a task truly needs one, stop and ask first:
   name what would be downloaded, from where, about how large, why it is needed, and what happens without it.

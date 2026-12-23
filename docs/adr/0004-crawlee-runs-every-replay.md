@@ -17,7 +17,7 @@ What is set on Crawlee, so the Workflow is the only script:
 - `skipNavigation`: Crawlee opens no page itself; the Workflow's own navigate step does.
 - A failure is caught inside the request handler and reported once: Crawlee does not rerun a Workflow on its own.
 - A fresh incognito context per Replay, with the Workflow's extra headers; nothing is stored on disk.
-- Chrome's sandbox on (off only as root on Linux, where Chrome cannot use it; the Docker image runs as `pwuser`).
+- Chrome's sandbox on (off only as root on Linux, where Chrome cannot use it).
 
 ## Considered Options
 

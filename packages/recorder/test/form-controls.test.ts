@@ -69,6 +69,9 @@ it("records one click per click on a label, no hover for what a click opened, an
   expect(selectors[3]).not.toMatch(/highlighted/);
 });
 
+/** On a Mac the open list is a menu of the system's own, which Playwright's keys do not reach: there the letter chooses. */
+const CHOOSE_MEETINGS = process.platform === "darwin" ? ["m"] : ["Alt+ArrowDown", "ArrowDown", "Enter"];
+
 it("records a drop-down as the chosen value, and Enter in a search box once", async () => {
   const site = await startFixtureSite();
   const outDir = mkdtempSync(join(tmpdir(), "wc-form-enter-"));
@@ -77,7 +80,7 @@ it("records a drop-down as the chosen value, and Enter in a search box once", as
     const { page } = session;
     await page.getByRole("button", { name: "Accept" }).click();
     await page.getByLabel("Type").focus();
-    for (const key of ["Alt+ArrowDown", "ArrowDown", "Enter"]) await page.keyboard.press(key);
+    for (const key of CHOOSE_MEETINGS) await page.keyboard.press(key);
     await page.getByLabel("Words").click();
     await page.keyboard.type("general");
     await page.keyboard.press("Enter");

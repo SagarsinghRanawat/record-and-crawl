@@ -1,5 +1,6 @@
 name: ci
-# The same checks an agent runs before calling work done (AGENTS.md), on every pull request and on main.
+# The same checks an agent runs before calling work done (AGENTS.md), on every pull request and on main, on each system
+# people use. No browser is downloaded: the runners' own Google Chrome is used, as on a person's computer.
 on:
   pull_request:
   push:
@@ -8,27 +9,33 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check:
-    name: Lint, typecheck, tests, licenses
-    runs-on: ubuntu-latest
+    name: Full check on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      # No browser download: the runner's preinstalled Google Chrome is used, as on a person's computer (AGENTS.md).
-      - run: google-chrome --version
-      - run: npm run lint
-      - run: npm run typecheck
       # Includes the Replay run through tsx, the way the app runs it (packages/cli/test/app-runtime.test.ts).
-      - run: npm test
-      - run: npm run license-check
-      - run: npm run image-check
+      - run: npm run check
 
-  app:
-    name: The app starts and serves
-    runs-on: ubuntu-latest
+  start:
+    name: The app and the plugin start on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -36,20 +43,11 @@ jobs:
       - run: npm ci
       - name: Start the web app (npm start) and load its page and state
         run: |
-          mkdir -p "$RUNNER_TEMP/recordings"
-          npm start -- --no-open --port 4310 --recordings "$RUNNER_TEMP/recordings" > "$RUNNER_TEMP/web.log" 2>&1 &
+          npm start -- --no-open --port 4310 --recordings recordings-ci > web.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://localhost:4310/ > /dev/null && break; sleep 1; done
-          curl -sf http://localhost:4310/ | grep -q "Make a Recording"
-          curl -sf http://localhost:4310/api/state | grep -q '"recordings"'
+          curl -sf http://localhost:4310/ | grep "Make a Recording"
+          curl -sf http://localhost:4310/api/state | grep '"recordings"'
       - if: failure()
-        run: cat "$RUNNER_TEMP/web.log"
-
-  docker:
-    name: Full check inside the Docker image (as pwuser, Chrome sandbox on)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: docker build -t webcrawler-ci .
-      # Docker's default seccomp profile blocks the namespaces Chrome's sandbox needs; this is Playwright's
-      # documented profile that allows them (docker/seccomp_profile.json, from microsoft/playwright).
-      - run: docker run --rm --ipc=host --security-opt seccomp=docker/seccomp_profile.json webcrawler-ci
+        run: cat web.log
+      - name: Install the plugin on its own and start it from another folder
+        run: npm run try-plugin

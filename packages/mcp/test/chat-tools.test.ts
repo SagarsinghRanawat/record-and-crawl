@@ -5,10 +5,13 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
 import { listRecordings, openRecordingFolder, type RecordingFolder } from "@webcrawler/recordings";
-import { openChat, refOf, type Chat } from "./chat.js";
+import { openChat, refOf, refOnceShown, type Chat } from "./chat.js";
+
+// The longest of these records a Workflow and replays it three times: over a minute on a busy Windows or Mac.
+vi.setConfig({ testTimeout: 180_000 });
 
 let site: FixtureSite;
 let root: string;
@@ -42,7 +45,7 @@ async function recordFilings(maxItems = 15): Promise<string> {
   await chat.ok("explore", { url: `${site.url}/markets` });
   const outline = await chat.ok("start_recording", { url: `${site.url}/markets`, asked: "the latest company filings", max_items: maxItems });
   expect(outline).toMatch(/^Recording\./);
-  const { text: filings } = await act({ kind: "click", ref: refOf(outline, /link "Company filings"/) });
+  const { text: filings } = await act({ kind: "click", ref: await refOnceShown(chat, /link "Company filings"/) });
   await chat.ok("mark_list", { first: refOf(filings, /link "Interim report 25"/), second: refOf(filings, /link "Annual report 24"/) });
   await chat.ok("mark_field", { ref: refOf(filings, /link "Interim report 25"/), name: "title", read: "text" });
   await chat.ok("mark_field", { ref: refOf(filings, /"30 Nov 2026"/), name: "published" });
@@ -233,12 +236,54 @@ describe("work that takes longer than a chat app waits", () => {
 
       impatient.person.presses = "nothing";
       expect(await impatient.ok("request_approval", { id })).toContain("Still going: waiting for the person");
+      // Stopping takes the person's page away, so on a slow computer let it open first.
+      await expect.poll(() => impatient.questions, { timeout: 30_000 }).toHaveLength(1);
       await impatient.ok("stop");
       expect(openRecordingFolder(join(root, id)).isApproved()).toBe(false);
       expect(await impatient.ok("list_workflows")).toContain("not approved");
     } finally {
       await impatient.close();
     }
+  });
+});
+
+describe("choosing in a drop-down", () => {
+  it("chooses only the option asked for, past one that starts the same, and leaves the drop-down as it was", async () => {
+    await chat.ok("explore", { url: searchPage() });
+    const outline = await chat.ok("start_recording", { url: searchPage(), asked: "director notices" });
+    await act({ kind: "click", ref: refOf(outline, /button "Accept"/) });
+    const type = refOf(outline, /select "Type"/);
+    const options = 'options "All types | Meetings | Dividends | Directors"';
+    const choose = async (option: string) => (await act({ kind: "choose", ref: type, option })).text;
+    expect(await choose("Directors")).toContain(`chosen "Directors", ${options}`);
+    expect(await choose("All types")).toContain(`chosen "All types", ${options}`);
+    expect(await choose("Bonds")).toContain('It has no option "Bonds"');
+    await chat.ok("mark_field", { ref: refOf(outline, /heading "Search notices"/), name: "heading" });
+    await chat.ok("finish_recording");
+    const steps = onlyFolder().recording().actions.map((action) => action.step);
+    expect(steps.flatMap((step) => (step.type === "change" ? [step.value] : []))).toEqual(["Directors", "All types"]);
+  });
+});
+
+describe("a drop-down that loads its options when it is opened", () => {
+  it("is opened by the agent to choose, and by the Replay as well", async () => {
+    const url = `${site.url}/search-notices?types=on-open`;
+    await chat.ok("explore", { url });
+    const outline = await chat.ok("start_recording", { url, asked: "meeting notices", max_items: 10 });
+    await act({ kind: "click", ref: refOf(outline, /button "Accept"/) });
+    const type = refOf(outline, /select "Type"/);
+    expect((await act({ kind: "choose", ref: type, option: "Meetings" })).text).toContain("click it, look at the page, then choose");
+    await act({ kind: "click", ref: type });
+    await expect.poll(() => chat.ok("look"), { timeout: 10_000 }).toContain("Meetings");
+    expect((await act({ kind: "choose", ref: type, option: "Meetings" })).text).toContain('chosen "Meetings"');
+    const { text: found } = await act({ kind: "type", ref: refOf(outline, /text box "Words"/), text: "general", enter: true });
+    const firstTitle = refOf(found, /"Notice of annual general meeting"/);
+    await chat.ok("mark_list", { first: firstTitle, second: refOf(found, /"Results of general meeting"/) });
+    await chat.ok("mark_field", { ref: firstTitle, name: "title", read: "text" });
+    await chat.ok("finish_recording");
+    const steps = onlyFolder().recording().actions.map((action) => action.step.type);
+    expect(steps).toEqual(["navigate", "click", "change", "click", "change", "keyDown", "keyUp"]);
+    expect(await chat.ok("watch_replay", { id: onlyFolder().id })).toContain("2 Items from 1 page");
   });
 });
 
