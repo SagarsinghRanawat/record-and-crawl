@@ -233,6 +233,8 @@ describe("work that takes longer than a chat app waits", () => {
 
       impatient.person.presses = "nothing";
       expect(await impatient.ok("request_approval", { id })).toContain("Still going: waiting for the person");
+      // Stopping takes the person's page away, so on a slow computer let it open first.
+      await expect.poll(() => impatient.questions, { timeout: 30_000 }).toHaveLength(1);
       await impatient.ok("stop");
       expect(openRecordingFolder(join(root, id)).isApproved()).toBe(false);
       expect(await impatient.ok("list_workflows")).toContain("not approved");
