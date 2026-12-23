@@ -28,6 +28,9 @@ export type PageAction = z.infer<typeof PageAction>;
 /** Longer than the recorder waits before it counts the pointer as resting. */
 const POINTER_REST_MS = 300;
 const KEY_DELAY_MS = 25;
+const CHOOSING_KEY = "x";
+/** The browser reads letters typed into a drop-down within a second of each other as one word. */
+const TYPED_LETTERS_FORGOTTEN_MS = 1_100;
 const REACH_TIMEOUT_MS = 5_000;
 
 /** Rests the pointer in the page's corner, away from anything that reacts to it. */
@@ -84,17 +87,17 @@ async function typeText(page: Page, element: SeenElement, { text, enter }: { tex
   if (enter) await page.keyboard.press("Enter");
 }
 
-/** Opens the drop-down and walks to the option, as a person does with the keyboard: the page gets one real change. */
+/**
+ * Chooses by typing a letter, as a person can with the drop-down closed: the page gets one real change. Not through the
+ * open list: on a Mac that is a menu of the system's own, which Playwright's keys do not reach.
+ */
 async function choose(page: Page, view: PageView, { ref, option }: { ref: string; option: string }): Promise<void> {
   const element = await view.element(ref, option);
   if (element.role !== "select") throw new Refusal(`This is a ${element.role}, not a select. Click it, then click the option.`);
-  if (element.moves === null) throw new Refusal(`It has no option ${JSON.stringify(option)}. It has: ${JSON.stringify(element.options)}`);
-  if (element.moves === 0) return;
-  const select = page.locator(element.selector);
-  await select.focus();
-  await page.keyboard.press("Alt+ArrowDown");
-  await sleep(POINTER_REST_MS);
-  const key = element.moves > 0 ? "ArrowDown" : "ArrowUp";
-  for (let i = 0; i < Math.abs(element.moves); i += 1) await page.keyboard.press(key);
-  await page.keyboard.press("Enter");
+  if (element.choice === "missing") throw new Refusal(`It has no option ${JSON.stringify(option)}. It has: ${JSON.stringify(element.options)}`);
+  if (element.choice === "chosen") return;
+  await page.locator(element.selector).focus();
+  await sleep(TYPED_LETTERS_FORGOTTEN_MS);
+  await view.offerOnly(element, option, CHOOSING_KEY);
+  await page.keyboard.press(CHOOSING_KEY);
 }

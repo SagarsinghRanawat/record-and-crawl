@@ -3530,6 +3530,8 @@ var PageAction = z9.discriminatedUnion("kind", [
 ]);
 var POINTER_REST_MS = 300;
 var KEY_DELAY_MS = 25;
+var CHOOSING_KEY = "x";
+var TYPED_LETTERS_FORGOTTEN_MS = 1100;
 var REACH_TIMEOUT_MS = 5e3;
 async function restPointer(page2) {
   await page2.mouse.move(1, 1);
@@ -3580,15 +3582,12 @@ async function typeText(page2, element, { text: text2, enter }) {
 async function choose(page2, view, { ref, option }) {
   const element = await view.element(ref, option);
   if (element.role !== "select") throw new Refusal(`This is a ${element.role}, not a select. Click it, then click the option.`);
-  if (element.moves === null) throw new Refusal(`It has no option ${JSON.stringify(option)}. It has: ${JSON.stringify(element.options)}`);
-  if (element.moves === 0) return;
-  const select = page2.locator(element.selector);
-  await select.focus();
-  await page2.keyboard.press("Alt+ArrowDown");
-  await sleep2(POINTER_REST_MS);
-  const key = element.moves > 0 ? "ArrowDown" : "ArrowUp";
-  for (let i = 0; i < Math.abs(element.moves); i += 1) await page2.keyboard.press(key);
-  await page2.keyboard.press("Enter");
+  if (element.choice === "missing") throw new Refusal(`It has no option ${JSON.stringify(option)}. It has: ${JSON.stringify(element.options)}`);
+  if (element.choice === "chosen") return;
+  await page2.locator(element.selector).focus();
+  await sleep2(TYPED_LETTERS_FORGOTTEN_MS);
+  await view.offerOnly(element, option, CHOOSING_KEY);
+  await page2.keyboard.press(CHOOSING_KEY);
 }
 
 // packages/mcp/src/page-view.ts
@@ -3615,8 +3614,8 @@ var Described = z10.object({
   isSecret: z10.boolean(),
   isFile: z10.boolean(),
   opensTab: z10.boolean(),
-  /** For a drop-down and a wanted option: how many options further it is. Null when there is no such option. */
-  moves: z10.int().nullable(),
+  /** For a drop-down and a wanted option: whether it is chosen already, can be chosen, or is not there. Else null. */
+  choice: z10.enum(["chosen", "offered", "missing"]).nullable(),
   options: z10.array(z10.string())
 }).nullable();
 var References = class {
@@ -3683,6 +3682,10 @@ ${this.asWebsiteData(changes.join("\n"))}`;
     const isSame = now && now.role === seen.role && (now.text === seen.text || seen.role === "entry");
     if (!isSame) throw new Refusal(`${ref} is no longer on the page as you saw it. Look at the page again.`);
     return { ...now, selector: seen.selector };
+  }
+  /** Until `key` is pressed, makes this option the only one of the drop-down that the key can choose. */
+  async offerOnly(select, option, key) {
+    await this.evaluate("offerOnly", { selector: select.selector, option, key });
   }
   show(line) {
     const indent = "  ".repeat(line.depth);

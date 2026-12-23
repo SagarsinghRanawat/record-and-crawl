@@ -1,8 +1,9 @@
 /**
- * Describes the page to an agent as lines: what is on it, and which element each line stands for. It only reads, and runs
- * in a JavaScript world of its own (page-view.ts), so the website cannot change what it says or call it.
+ * Describes the page to an agent as lines: what is on it, and which element each line stands for. It runs in a JavaScript
+ * world of its own (page-view.ts), so the website cannot change what it says or call it. It only reads, except for
+ * `offerOnly`, which prepares a drop-down for one key press.
  *
- * Evaluates to { read, describe }. A line: { depth, selector, role, text, notes }.
+ * Evaluates to { read, describe, offerOnly }. A line: { depth, selector, role, text, notes }.
  */
 (() => {
   const MAX_TEXT = 160;
@@ -196,17 +197,43 @@
     return { lines: wanted.slice(0, MAX_LINES), cut: wanted.length > MAX_LINES };
   }
 
-  /** What a line's element is now, to check it is still the one the agent saw. `selected`: the options before the one wanted. */
+  /** The options a person could choose. */
+  const choicesOf = (select) => Array.from(select.options).filter((o) => !o.disabled && !(parentOf(o).disabled && parentOf(o) !== select));
+  const isNamed = (name) => (o) => clean(o.text) === clean(name);
+
+  /** What a line's element is now, to check it is still the one the agent saw. `choice`: how the wanted option stands. */
   function describe({ selector, option }) {
     const el = document.querySelector(selector);
     if (!el || visibility(el) === "gone") return null;
     const line = lineFor(el) || { role: "entry", text: "" };
-    const about = { role: line.role, text: line.text, isSecret: isSecret(el), isFile: el.type === "file", opensTab: opensTab(el), moves: null, options: [] };
+    const about = { role: line.role, text: line.text, isSecret: isSecret(el), isFile: el.type === "file", opensTab: opensTab(el), choice: null, options: [] };
     if (option === undefined || tagOf(el) !== "SELECT") return about;
-    const options = Array.from(el.options).filter((o) => !o.disabled && !(parentOf(o).disabled && parentOf(o) !== el));
-    const wanted = options.findIndex((o) => clean(o.text) === clean(option));
-    const moves = wanted < 0 ? null : wanted - options.indexOf(el.options[el.selectedIndex]);
-    return { ...about, moves, options: options.slice(0, 60).map((o) => clean(o.text)) };
+    const options = choicesOf(el);
+    const wanted = options.find(isNamed(option));
+    const choice = wanted ? (wanted === el.options[el.selectedIndex] ? "chosen" : "offered") : "missing";
+    return { ...about, choice, options: options.slice(0, 60).map((o) => clean(o.text)) };
+  }
+
+  /**
+   * Makes the wanted option the only one that pressing `key` can choose: the others are disabled and it is labelled with
+   * the key. All of it is undone as the choice is made, before the website is told of it, or else when the key comes up.
+   */
+  function offerOnly({ selector, option, key }) {
+    const select = document.querySelector(selector);
+    const choices = choicesOf(select);
+    const wanted = choices.find(isNamed(option));
+    const others = choices.filter((o) => o !== wanted);
+    const label = attr(wanted, "label");
+    const done = new AbortController();
+    const undo = () => {
+      done.abort();
+      for (const other of others) other.disabled = false;
+      if (label === null) wanted.removeAttribute("label");
+      else wanted.label = label;
+    };
+    for (const other of others) other.disabled = true;
+    wanted.label = key;
+    for (const type of ["input", "keyup"]) window.addEventListener(type, undo, { capture: true, signal: done.signal });
   }
 
   function opensTab(el) {
@@ -214,5 +241,5 @@
     return !!link && link.target === "_blank";
   }
 
-  return { read, describe };
+  return { read, describe, offerOnly };
 })()
