@@ -261,6 +261,27 @@ describe("choosing in a drop-down", () => {
   });
 });
 
+describe("a drop-down that loads its options when it is opened", () => {
+  it("is opened by the agent to choose, and by the Replay as well", async () => {
+    const url = `${site.url}/search-notices?types=on-open`;
+    await chat.ok("explore", { url });
+    const outline = await chat.ok("start_recording", { url, asked: "meeting notices", max_items: 10 });
+    await act({ kind: "click", ref: refOf(outline, /button "Accept"/) });
+    const type = refOf(outline, /select "Type"/);
+    expect((await act({ kind: "choose", ref: type, option: "Meetings" })).text).toContain("click it, look at the page, then choose");
+    await act({ kind: "click", ref: type });
+    await expect.poll(() => chat.ok("look"), { timeout: 10_000 }).toContain("Meetings");
+    expect((await act({ kind: "choose", ref: type, option: "Meetings" })).text).toContain('chosen "Meetings"');
+    const { text: found } = await act({ kind: "type", ref: refOf(outline, /text box "Words"/), text: "general", enter: true });
+    await chat.ok("mark_list", { first: refOf(found, /"Notice of annual general meeting"/), second: refOf(found, /"Results of general meeting"/) });
+    await chat.ok("mark_field", { ref: refOf(found, /"Notice of annual general meeting"/), name: "title", read: "text" });
+    await chat.ok("finish_recording");
+    const steps = onlyFolder().recording().actions.map((action) => action.step.type);
+    expect(steps).toEqual(["navigate", "click", "change", "click", "change", "keyDown", "keyUp"]);
+    expect(await chat.ok("watch_replay", { id: onlyFolder().id })).toContain("2 Items from 1 page");
+  });
+});
+
 describe("a Recording that ends on a document", () => {
   it("is still saved when the window shows a PDF", async () => {
     await chat.ok("explore", { url: `${site.url}/filings` });

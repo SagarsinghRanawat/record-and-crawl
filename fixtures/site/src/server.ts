@@ -12,6 +12,7 @@
  *   /survey-notices?survey=1 → a list with a survey pop-up that shows only with the parameter (see survey.ts)
  *   /hostile-notices?page=N → a list whose scripts attack the recorder, with elements an agent must not mark (see hostile.ts)
  *   /search-notices?q=…&type=… → a cookie notice, a search form and things an agent must leave alone (see search.ts)
+ *   /search-notices?types=on-open → the same, with a drop-down that loads its options when it is opened
  * No dependencies; every automated test of the recorder/executor runs against this, never a real website.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";

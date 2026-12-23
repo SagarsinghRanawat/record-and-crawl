@@ -738,6 +738,9 @@ function assertNever(value) {
   throw new Error(`Unhandled case: ${JSON.stringify(value)}`);
 }
 
+// packages/executor/src/replay.ts
+import { errors } from "playwright";
+
 // packages/executor/src/engine.ts
 import { Configuration, PlaywrightCrawler, log, playwrightBrowserPool } from "crawlee";
 import { chromium as chromium2 } from "playwright";
@@ -839,6 +842,7 @@ var SETTLE_MAX_MS = 5e3;
 var SUPPORTED_PAGINATION = /* @__PURE__ */ new Set(["nextButton"]);
 var POPUP_WAIT_MS = 5e3;
 var HOVER_SETTLE_MS = 300;
+var OPTION_WAIT_MS = 2e3;
 async function show(ctx, el, kind = "action") {
   if (!ctx.opts.watch) return;
   await el.evaluate(
@@ -1084,8 +1088,18 @@ async function runChange(step, ctx) {
   const el = await locate(ctx, step);
   await show(ctx, el);
   const timeout = timeoutFor(step, ctx);
-  if (await isDropDown(el)) await el.selectOption(step.value, { timeout });
+  if (await isDropDown(el)) await chooseOption(el, step.value, timeout);
   else await el.fill(step.value, { timeout });
+}
+async function chooseOption(el, value, timeout) {
+  try {
+    await el.selectOption(value, { timeout: Math.min(OPTION_WAIT_MS, timeout) });
+  } catch (e) {
+    if (!(e instanceof errors.TimeoutError)) throw e;
+    await el.click({ timeout });
+    await el.blur({ timeout });
+    await el.selectOption(value, { timeout });
+  }
 }
 async function isDropDown(el) {
   return await el.and(el.page().locator("select")).count() > 0;
@@ -1667,12 +1681,20 @@ import { createServer } from "node:http";
 var esc3 = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 var TYPES2 = ["All types", "Meetings", "Dividends", "Directors"];
 var typeOf = (title) => /meeting/i.test(title) ? "Meetings" : /dividend/i.test(title) ? "Dividends" : "Directors";
+var OPTIONS_LOAD_MS = 200;
+var LOAD_TYPES_ON_OPEN = `
+  const select = document.querySelector("select");
+  select.addEventListener("mousedown", () => setTimeout(() => {
+    const missing = ${JSON.stringify(TYPES2)}.filter((type) => ![...select.options].some((option) => option.text === type));
+    for (const type of missing) select.add(new Option(type));
+  }, ${OPTIONS_LOAD_MS}));`;
 var results = (query, type) => NOTICES.filter((n) => n.title.toLowerCase().includes(query.toLowerCase()) && (type === "All types" || typeOf(n.title) === type)).map((n) => `<tr><td>${n.displayDate}</td><td><a href="${n.file}">${esc3(n.title)}</a></td><td>${typeOf(n.title)}</td></tr>`).join("\n");
 function searchPage(params) {
   const query = params.get("q");
   const type = params.get("type") ?? "All types";
   const partner = params.get("partner");
-  const options = TYPES2.map((t) => `<option${t === type ? " selected" : ""}>${t}</option>`).join("");
+  const isLoadedOnOpen = params.get("types") === "on-open";
+  const options = TYPES2.filter((t) => !isLoadedOnOpen || t === type).map((t) => `<option${t === type ? " selected" : ""}>${t}</option>`).join("");
   const table = `<table><thead><tr><th>Date</th><th>Title</th><th>Type</th></tr></thead><tbody>${results(query ?? "", type)}</tbody></table>`;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Search notices</title>
@@ -1683,6 +1705,7 @@ function searchPage(params) {
   <label>Words <input name="q" value="${esc3(query ?? "")}"></label>
   <label>Type <select name="type">${options}</select></label>
   ${partner ? `<input type="hidden" name="partner" value="${esc3(partner)}">` : ""}
+  ${isLoadedOnOpen ? '<input type="hidden" name="types" value="on-open">' : ""}
   <button type="submit">Search</button>
 </form>
 ${query === null ? "<p>Search to see the notices.</p>" : table}
@@ -1695,7 +1718,7 @@ ${query === null ? "<p>Search to see the notices.</p>" : table}
   document.getElementById("accept")?.addEventListener("click", () => {
     document.cookie = "accepted=1";
     document.getElementById("cookies").remove();
-  });
+  });${isLoadedOnOpen ? LOAD_TYPES_ON_OPEN : ""}
 </script>
 </body></html>`;
 }
@@ -3582,9 +3605,14 @@ async function typeText(page2, element, { text: text2, enter }) {
 async function choose(page2, view, { ref, option }) {
   const element = await view.element(ref, option);
   if (element.role !== "select") throw new Refusal(`This is a ${element.role}, not a select. Click it, then click the option.`);
-  if (element.choice === "missing") throw new Refusal(`It has no option ${JSON.stringify(option)}. It has: ${JSON.stringify(element.options)}`);
+  if (element.choice === "missing") {
+    const has = `It has no option ${JSON.stringify(option)}. It has: ${JSON.stringify(element.options)}`;
+    throw new Refusal(`${has}. If it may load more when opened, click it, look at the page, then choose.`);
+  }
   if (element.choice === "chosen") return;
-  await page2.locator(element.selector).focus();
+  const select = page2.locator(element.selector);
+  await select.blur();
+  await select.focus();
   await sleep2(TYPED_LETTERS_FORGOTTEN_MS);
   await view.offerOnly(element, option, CHOOSING_KEY);
   await page2.keyboard.press(CHOOSING_KEY);
