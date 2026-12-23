@@ -29,7 +29,8 @@ export function searchPage(params: URLSearchParams): string {
   const type = params.get("type") ?? "All types";
   const partner = params.get("partner");
   const isLoadedOnOpen = params.get("types") === "on-open";
-  const options = TYPES.filter((t) => !isLoadedOnOpen || t === type).map((t) => `<option${t === type ? " selected" : ""}>${t}</option>`).join("");
+  const offered = isLoadedOnOpen ? TYPES.filter((t) => t === type) : TYPES;
+  const options = offered.map((t) => `<option${t === type ? " selected" : ""}>${t}</option>`).join("");
   const table = `<table><thead><tr><th>Date</th><th>Title</th><th>Type</th></tr></thead><tbody>${results(query ?? "", type)}</tbody></table>`;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Search notices</title>

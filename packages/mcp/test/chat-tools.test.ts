@@ -254,9 +254,10 @@ describe("choosing in a drop-down", () => {
     await act({ kind: "click", ref: refOf(outline, /button "Accept"/) });
     const type = refOf(outline, /select "Type"/);
     const options = 'options "All types | Meetings | Dividends | Directors"';
-    expect((await act({ kind: "choose", ref: type, option: "Directors" })).text).toContain(`chosen "Directors", ${options}`);
-    expect((await act({ kind: "choose", ref: type, option: "All types" })).text).toContain(`chosen "All types", ${options}`);
-    expect((await act({ kind: "choose", ref: type, option: "Bonds" })).text).toContain('It has no option "Bonds"');
+    const choose = async (option: string) => (await act({ kind: "choose", ref: type, option })).text;
+    expect(await choose("Directors")).toContain(`chosen "Directors", ${options}`);
+    expect(await choose("All types")).toContain(`chosen "All types", ${options}`);
+    expect(await choose("Bonds")).toContain('It has no option "Bonds"');
     await chat.ok("mark_field", { ref: refOf(outline, /heading "Search notices"/), name: "heading" });
     await chat.ok("finish_recording");
     const steps = onlyFolder().recording().actions.map((action) => action.step);
@@ -276,8 +277,9 @@ describe("a drop-down that loads its options when it is opened", () => {
     await expect.poll(() => chat.ok("look"), { timeout: 10_000 }).toContain("Meetings");
     expect((await act({ kind: "choose", ref: type, option: "Meetings" })).text).toContain('chosen "Meetings"');
     const { text: found } = await act({ kind: "type", ref: refOf(outline, /text box "Words"/), text: "general", enter: true });
-    await chat.ok("mark_list", { first: refOf(found, /"Notice of annual general meeting"/), second: refOf(found, /"Results of general meeting"/) });
-    await chat.ok("mark_field", { ref: refOf(found, /"Notice of annual general meeting"/), name: "title", read: "text" });
+    const firstTitle = refOf(found, /"Notice of annual general meeting"/);
+    await chat.ok("mark_list", { first: firstTitle, second: refOf(found, /"Results of general meeting"/) });
+    await chat.ok("mark_field", { ref: firstTitle, name: "title", read: "text" });
     await chat.ok("finish_recording");
     const steps = onlyFolder().recording().actions.map((action) => action.step.type);
     expect(steps).toEqual(["navigate", "click", "change", "click", "change", "keyDown", "keyUp"]);

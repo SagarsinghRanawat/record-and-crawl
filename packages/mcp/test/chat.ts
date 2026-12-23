@@ -38,7 +38,8 @@ export async function openChat(recordingsDir: string, opts: { answerWithinMs?: n
     await page.close();
   };
   const answers: Promise<void>[] = [];
-  const tools: ChatTools = createChatTools({ recordingsDir, headless: true, person: personAt((url) => void answers.push(answerQuestion(url)), (url) => void shown.push(url)), ...opts });
+  const atTheComputer = personAt((url) => void answers.push(answerQuestion(url)), (url) => void shown.push(url));
+  const tools: ChatTools = createChatTools({ recordingsDir, headless: true, person: atTheComputer, ...opts });
   const [appSide, serverSide] = InMemoryTransport.createLinkedPair();
   await tools.server().connect(serverSide);
   const client = new Client({ name: "test", version: "1" });
