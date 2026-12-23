@@ -242,6 +242,23 @@ describe("work that takes longer than a chat app waits", () => {
   });
 });
 
+describe("choosing in a drop-down", () => {
+  it("chooses only the option asked for, past one that starts the same, and leaves the drop-down as it was", async () => {
+    await chat.ok("explore", { url: searchPage() });
+    const outline = await chat.ok("start_recording", { url: searchPage(), asked: "director notices" });
+    await act({ kind: "click", ref: refOf(outline, /button "Accept"/) });
+    const type = refOf(outline, /select "Type"/);
+    const options = 'options "All types | Meetings | Dividends | Directors"';
+    expect((await act({ kind: "choose", ref: type, option: "Directors" })).text).toContain(`chosen "Directors", ${options}`);
+    expect((await act({ kind: "choose", ref: type, option: "All types" })).text).toContain(`chosen "All types", ${options}`);
+    expect((await act({ kind: "choose", ref: type, option: "Bonds" })).text).toContain('It has no option "Bonds"');
+    await chat.ok("mark_field", { ref: refOf(outline, /heading "Search notices"/), name: "heading" });
+    await chat.ok("finish_recording");
+    const steps = onlyFolder().recording().actions.map((action) => action.step);
+    expect(steps.flatMap((step) => (step.type === "change" ? [step.value] : []))).toEqual(["Directors", "All types"]);
+  });
+});
+
 describe("a Recording that ends on a document", () => {
   it("is still saved when the window shows a PDF", async () => {
     await chat.ok("explore", { url: `${site.url}/filings` });

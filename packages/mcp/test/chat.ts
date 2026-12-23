@@ -37,7 +37,8 @@ export async function openChat(recordingsDir: string, opts: { answerWithinMs?: n
     await page.getByRole("button", { name: person.presses, exact: true }).click();
     await page.close();
   };
-  const tools: ChatTools = createChatTools({ recordingsDir, headless: true, person: personAt((url) => void answerQuestion(url), (url) => void shown.push(url)), ...opts });
+  const answers: Promise<void>[] = [];
+  const tools: ChatTools = createChatTools({ recordingsDir, headless: true, person: personAt((url) => void answers.push(answerQuestion(url)), (url) => void shown.push(url)), ...opts });
   const [appSide, serverSide] = InMemoryTransport.createLinkedPair();
   await tools.server().connect(serverSide);
   const client = new Client({ name: "test", version: "1" });
@@ -60,6 +61,8 @@ export async function openChat(recordingsDir: string, opts: { answerWithinMs?: n
     shown,
     person,
     async close() {
+      // The person's page may still be opening, on a slow computer: closing the browser under it would fail the run.
+      await Promise.all(answers);
       await client.close();
       await tools.close();
       await browser.close();
