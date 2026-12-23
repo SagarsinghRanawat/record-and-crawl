@@ -95,8 +95,8 @@ async function choose(page: Page, view: PageView, { ref, option }: { ref: string
   const element = await view.element(ref, option);
   if (element.role !== "select") throw new Refusal(`This is a ${element.role}, not a select. Click it, then click the option.`);
   if (element.choice === "missing") {
-    const has = `It has no option ${JSON.stringify(option)}. It has: ${JSON.stringify(element.options)}`;
-    throw new Refusal(`${has}. If it may load more when opened, click it, look at the page, then choose.`);
+    const whatItHas = `It has no option ${JSON.stringify(option)}. It has: ${JSON.stringify(element.options)}`;
+    throw new Refusal(`${whatItHas}. If it may load more when opened, click it, look at the page, then choose.`);
   }
   if (element.choice === "chosen") return;
   const select = page.locator(element.selector);

@@ -131,7 +131,8 @@ export class PageView {
 
   /** Until `key` is pressed, makes this option the only one of the drop-down that the key can choose. */
   async offerOnly(select: SeenElement, option: string, key: string): Promise<void> {
-    await this.evaluate("offerOnly", { selector: select.selector, option, key });
+    const isOffered = z.boolean().parse(await this.evaluate("offerOnly", { selector: select.selector, option, key }));
+    if (!isOffered) throw new Refusal(`The option ${JSON.stringify(option)} is no longer in the drop-down. Look at the page again.`);
   }
 
   private show(line: OutlineLine): string {

@@ -197,8 +197,11 @@
     return { lines: wanted.slice(0, MAX_LINES), cut: wanted.length > MAX_LINES };
   }
 
-  /** The options a person could choose. */
-  const choicesOf = (select) => Array.from(select.options).filter((o) => !o.disabled && !(parentOf(o).disabled && parentOf(o) !== select));
+  /** The options a person could choose: not one that is disabled, by itself or with its group. */
+  function choicesOf(select) {
+    const isInDisabledGroup = (o) => parentOf(o) !== select && parentOf(o).disabled;
+    return Array.from(select.options).filter((o) => !o.disabled && !isInDisabledGroup(o));
+  }
   const isNamed = (name) => (o) => clean(o.text) === clean(name);
 
   /** What a line's element is now, to check it is still the one the agent saw. `choice`: how the wanted option stands. */
@@ -206,22 +209,29 @@
     const el = document.querySelector(selector);
     if (!el || visibility(el) === "gone") return null;
     const line = lineFor(el) || { role: "entry", text: "" };
-    const about = { role: line.role, text: line.text, isSecret: isSecret(el), isFile: el.type === "file", opensTab: opensTab(el), choice: null, options: [] };
+    const { role, text } = line;
+    const about = { role, text, isSecret: isSecret(el), isFile: el.type === "file", opensTab: opensTab(el), choice: null, options: [] };
     if (option === undefined || tagOf(el) !== "SELECT") return about;
     const options = choicesOf(el);
     const wanted = options.find(isNamed(option));
-    const choice = wanted ? (wanted === el.options[el.selectedIndex] ? "chosen" : "offered") : "missing";
-    return { ...about, choice, options: options.slice(0, 60).map((o) => clean(o.text)) };
+    return { ...about, choice: standingOf(wanted, el), options: options.slice(0, 60).map((o) => clean(o.text)) };
+  }
+
+  function standingOf(wanted, select) {
+    if (!wanted) return "missing";
+    return wanted === select.options[select.selectedIndex] ? "chosen" : "offered";
   }
 
   /**
    * Makes the wanted option the only one that pressing `key` can choose: the others are disabled and it is labelled with
    * the key. All of it is undone as the choice is made, before the website is told of it, or else when the key comes up.
+   * False when the option is no longer there.
    */
   function offerOnly({ selector, option, key }) {
     const select = document.querySelector(selector);
-    const choices = choicesOf(select);
+    const choices = select ? choicesOf(select) : [];
     const wanted = choices.find(isNamed(option));
+    if (!wanted) return false;
     const others = choices.filter((o) => o !== wanted);
     const label = attr(wanted, "label");
     const done = new AbortController();
@@ -234,6 +244,7 @@
     for (const other of others) other.disabled = true;
     wanted.label = key;
     for (const type of ["input", "keyup"]) window.addEventListener(type, undo, { capture: true, signal: done.signal });
+    return true;
   }
 
   function opensTab(el) {

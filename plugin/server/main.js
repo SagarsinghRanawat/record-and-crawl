@@ -1694,7 +1694,8 @@ function searchPage(params) {
   const type = params.get("type") ?? "All types";
   const partner = params.get("partner");
   const isLoadedOnOpen = params.get("types") === "on-open";
-  const options = TYPES2.filter((t) => !isLoadedOnOpen || t === type).map((t) => `<option${t === type ? " selected" : ""}>${t}</option>`).join("");
+  const offered = isLoadedOnOpen ? TYPES2.filter((t) => t === type) : TYPES2;
+  const options = offered.map((t) => `<option${t === type ? " selected" : ""}>${t}</option>`).join("");
   const table = `<table><thead><tr><th>Date</th><th>Title</th><th>Type</th></tr></thead><tbody>${results(query ?? "", type)}</tbody></table>`;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Search notices</title>
@@ -3606,8 +3607,8 @@ async function choose(page2, view, { ref, option }) {
   const element = await view.element(ref, option);
   if (element.role !== "select") throw new Refusal(`This is a ${element.role}, not a select. Click it, then click the option.`);
   if (element.choice === "missing") {
-    const has = `It has no option ${JSON.stringify(option)}. It has: ${JSON.stringify(element.options)}`;
-    throw new Refusal(`${has}. If it may load more when opened, click it, look at the page, then choose.`);
+    const whatItHas = `It has no option ${JSON.stringify(option)}. It has: ${JSON.stringify(element.options)}`;
+    throw new Refusal(`${whatItHas}. If it may load more when opened, click it, look at the page, then choose.`);
   }
   if (element.choice === "chosen") return;
   const select = page2.locator(element.selector);
@@ -3713,7 +3714,8 @@ ${this.asWebsiteData(changes.join("\n"))}`;
   }
   /** Until `key` is pressed, makes this option the only one of the drop-down that the key can choose. */
   async offerOnly(select, option, key) {
-    await this.evaluate("offerOnly", { selector: select.selector, option, key });
+    const isOffered = z10.boolean().parse(await this.evaluate("offerOnly", { selector: select.selector, option, key }));
+    if (!isOffered) throw new Refusal(`The option ${JSON.stringify(option)} is no longer in the drop-down. Look at the page again.`);
   }
   show(line) {
     const indent = "  ".repeat(line.depth);
