@@ -5,10 +5,13 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
 import { listRecordings, openRecordingFolder, type RecordingFolder } from "@webcrawler/recordings";
 import { openChat, refOf, refOnceShown, type Chat } from "./chat.js";
+
+// The longest of these records a Workflow and replays it three times: over a minute on a busy Windows or Mac.
+vi.setConfig({ testTimeout: 180_000 });
 
 let site: FixtureSite;
 let root: string;
