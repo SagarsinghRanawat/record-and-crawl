@@ -77,8 +77,11 @@ describe("another list with the marked values", () => {
   });
 });
 
-/** Longer than a browser takes to close, and far shorter than the 30 s that a search for something missing goes on. */
-const PROMPT_MS = 6000;
+/**
+ * A browser that is starting is let start, then closed: up to 9 s while other test files keep the computer busy. The 30 s
+ * that a search for something missing goes on is far longer.
+ */
+const PROMPT_MS = 15_000;
 const PROPOSAL = { list: "#all > li", fields: [{ name: "subject", selector: "h3" }] };
 
 describe("stopping", () => {
