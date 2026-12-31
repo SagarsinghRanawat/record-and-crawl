@@ -1,11 +1,13 @@
 /**
  * Compares replayed Items with the golden values captured during the Recording. Golden values are raw page values, so the
  * Workflow's own regex + transforms are applied to them first; then each golden Item is found by its dedupe key, or,
- * when the Workflow has none (custom schema), as the replayed Item that agrees with it on the most fields.
+ * when the Workflow has none (custom schema), as the replayed Item that agrees with it on the most fields. When the
+ * Replay noted where it read, every other entry is then held against the entries of those Items.
  */
 import { createHash } from "node:crypto";
 import type { FieldExtraction, Workflow, WorkflowStep } from "@webcrawler/dsl";
-import type { ItemValues } from "./replay.js";
+import { findInEntries, type EntryFinding } from "./entry-findings.js";
+import type { ItemValues, ReplayResult } from "./replay.js";
 import { applyRegex, applyTransforms } from "./transforms.js";
 
 export interface GoldenMismatch {
@@ -21,6 +23,8 @@ export interface GoldenReport {
   /** Golden Items whose dedupe key was not found among the replayed Items. */
   missing: (string | null)[];
   mismatches: GoldenMismatch[];
+  /** What stands out in all the entries. Only when the golden Items were found and the Replay noted where it read. */
+  findings?: EntryFinding[];
 }
 
 function addFields(fields: FieldExtraction[], out: Map<string, FieldExtraction>): void {
@@ -77,6 +81,7 @@ export interface GoldenComparison {
   items: ItemValues[];
   golden: ItemValues[];
   baseUrl?: string;
+  paths?: ReplayResult["paths"];
 }
 
 /** One golden Item (as expected) and the replayed Item it was matched with, if any. */
@@ -102,11 +107,17 @@ function mismatchesOf(match: Match, actual: ItemValues): GoldenMismatch[] {
 
 export function compareWithGolden(workflow: Workflow, run: GoldenComparison): GoldenReport {
   const report: GoldenReport = { ok: true, checked: run.golden.length, missing: [], mismatches: [] };
+  const matches: Match[] = [];
   for (const g of run.golden) {
     const match = compareOne(workflow, expectedFromGolden(workflow, g, run.baseUrl), run.items);
+    matches.push(match);
     if (match.actual) report.mismatches.push(...mismatchesOf(match, match.actual));
     else report.missing.push(match.label);
   }
   report.ok = report.missing.length === 0 && report.mismatches.length === 0;
+  if (!report.ok || !run.paths?.size) return report;
+  const entries = [...run.paths].map(([item, paths]) => ({ item, paths }));
+  const candidates = matches.map((match) => entries.filter(({ item }) => mismatchesOf(match, item).length === 0));
+  report.findings = findInEntries(entries, candidates);
   return report;
 }

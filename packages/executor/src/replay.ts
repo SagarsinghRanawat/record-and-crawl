@@ -7,7 +7,8 @@
  *            forEach, extract, paginate(nextButton). Others are reported as skipped.
  */
 import { assertNever, type FieldExtraction, type Strategy, type Workflow, type WorkflowStep } from "@webcrawler/dsl";
-import { errors, type Locator, type Page } from "playwright";
+import { errors, type ElementHandle, type Locator, type Page } from "playwright";
+import { readPath, type EntryPaths } from "./entry-path.js";
 import { onEnginePage, type EngineOptions } from "./engine.js";
 import { bringWindowToFront } from "./window.js";
 import { resolveOnce, resolveWithin, toLocator, type Root, type Selector } from "./locators.js";
@@ -43,6 +44,8 @@ export interface ReplayOptions {
    * and each list entry as it is read, so a person can follow the replay.
    */
   watch?: boolean;
+  /** Also notes where each entry and its Fields were read, to check them all (golden.ts). A normal Replay does not need it. */
+  readPaths?: boolean;
   /** Stops the replay; the Items found so far are returned. */
   signal?: AbortSignal;
 }
@@ -65,6 +68,8 @@ export interface ReplayResult {
   warnings: string[];
   /** Selectors of steps that found nothing on any page, where a later candidate of the same step did. */
   staleSelectors: Selector[];
+  /** Where the Items that came from an entry of a List were read. Empty unless `readPaths` asked for it. */
+  paths: ReadonlyMap<ItemValues, EntryPaths>;
 }
 
 /** A replay that finds no items still finishes: a quiet day can be genuine, so the person decides. */
@@ -88,12 +93,20 @@ export class SiteRefusedError extends StepError {}
 
 class StopReplay extends Error {}
 
+interface OpenEntry {
+  element: ElementHandle<Element>;
+  paths: EntryPaths;
+}
+
 interface ReplayContext {
   page: Page;
   workflow: Workflow;
   vars: Map<string, Locator>;
   item: ItemValues | null;
   items: ItemValues[];
+  /** The entry being read, when its paths are asked for. */
+  entry: OpenEntry | null;
+  paths: Map<ItemValues, EntryPaths>;
   events: ReplayEvent[];
   opts: ReplayOptions;
   emit: (e: ReplayEvent) => void;
@@ -275,6 +288,7 @@ async function settle(page: Page): Promise<void> {
 function emitItem(ctx: ReplayContext, item: ItemValues) {
   const full = { ...(ctx.workflow.constants ?? {}), ...item };
   ctx.items.push(full);
+  if (ctx.entry) ctx.paths.set(full, ctx.entry.paths);
   ctx.emit({ type: "item", item: full });
   if (ctx.opts.maxItems !== undefined && ctx.items.length >= ctx.opts.maxItems) {
     ctx.ended = "max-items";
@@ -482,16 +496,25 @@ async function runScroll(step: StepOf<"scroll">, ctx: ReplayContext): Promise<vo
   await ctx.page.evaluate(([x, y]) => window.scrollTo(x ?? 0, y ?? 0), [step.x, step.y]);
 }
 
+async function openEntry(ctx: ReplayContext, entry: Locator): Promise<OpenEntry | null> {
+  if (!ctx.opts.readPaths) return null;
+  const element = (await entry.elementHandle()) as ElementHandle<Element>;
+  return { element, paths: { entry: (await readPath(entry, null)) ?? [], fields: new Map() } };
+}
+
 /** Reads one list entry: runs the step's own steps with a fresh Item, and emits the Item if it has any fields. */
 async function readListEntry(step: StepOf<"forEach">, ctx: ReplayContext, entry: Locator): Promise<void> {
   ctx.vars.set(step.as, entry);
   await show(ctx, entry, "item");
-  const outer = ctx.item;
+  const outer = { item: ctx.item, entry: ctx.entry };
   ctx.item = {};
+  ctx.entry = await openEntry(ctx, entry);
   await runSteps(step.steps, ctx);
   const found = ctx.item;
-  ctx.item = outer;
+  ctx.item = outer.item;
   if (Object.keys(found).length) emitItem(ctx, found);
+  await ctx.entry?.element.dispose();
+  ctx.entry = outer.entry;
 }
 
 async function runForEach(step: StepOf<"forEach">, ctx: ReplayContext): Promise<void> {
@@ -538,7 +561,8 @@ async function runExtract(step: StepOf<"extract">, ctx: ReplayContext): Promise<
     const el = await fieldElement({ step, ctx, scope, field });
     let raw: string | null = null;
     if (el) raw = field.attribute ? await el.getAttribute(field.attribute) : await el.innerText();
-    else ctx.emit({ type: "missing-field", id: step.id, field: field.field });
+    if (el && ctx.entry && scope !== ctx.page) ctx.entry.paths.fields.set(field.field, await readPath(el, ctx.entry.element));
+    if (!el) ctx.emit({ type: "missing-field", id: step.id, field: field.field });
     item[field.field] = applyTransforms(applyRegex(raw, field.regex), field.transforms, ctx.page.url());
   }
   if (standalone) emitItem(ctx, item);
@@ -662,6 +686,8 @@ async function replayOnPage(page: Page, run: PageRun): Promise<ReplayContext> {
     vars: new Map(),
     item: null,
     items: [],
+    entry: null,
+    paths: new Map(),
     events,
     opts,
     skipped: new Set(),
@@ -696,8 +722,8 @@ export async function replayWorkflow(workflow: Workflow, opts: ReplayOptions = {
   const ctx = await runOnEngine(workflow, opts, async (_page, finished) => finished);
   const ended = ctx.ended ?? "complete";
   const warnings = ctx.items.length === 0 && ended !== "stopped" ? [NO_ITEMS_WARNING] : [];
-  const { items, events } = ctx;
-  return { items, events, durationMs: Date.now() - started, ended, warnings, staleSelectors: findStaleSelectors(ctx) };
+  const { items, events, paths } = ctx;
+  return { items, events, paths, durationMs: Date.now() - started, ended, warnings, staleSelectors: findStaleSelectors(ctx) };
 }
 
 /** Runs a Workflow's steps as a Replay does, then hands the page they lead to over to `use`. */

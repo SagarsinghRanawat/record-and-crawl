@@ -1,16 +1,17 @@
 /**
  * An agent's Proposal: which selectors find the List and the Fields that were marked, and nothing else (ADR 0006). The
- * check replays the Workflow with them in a fresh session, and keeps them only when the marked values come back. Until
- * then the Workflow stays as it is. The Proposals a Recording had turned down are counted: after a few, none is taken.
+ * check replays the Workflow with them in a fresh session, and keeps them only when the marked values come back and nothing
+ * stands out in the other entries, or the agent confirms that the website is like that. Until then the Workflow stays as it
+ * is. The Proposals a Recording had turned down are counted: after a few, none is taken.
  */
 import type { Workflow } from "@webcrawler/dsl";
-import { findNonStandardSelectors, type ReplayEvent } from "@webcrawler/executor";
+import { findNonStandardSelectors, isWorthAsking, type EntryFinding, type ReplayEvent } from "@webcrawler/executor";
 import { z } from "zod";
 import { hashWorkflow, type RecordingFolder } from "./folder.js";
 import { inWindowIfRefused } from "./in-window.js";
 import { listWaitId, withSelectors } from "./proposed-workflow.js";
 import type { Annotations, Recording } from "./recording.js";
-import { replayWorkflow, unattendedItemLimit, type ReplaySummary } from "./replay.js";
+import { acceptedProposal, replayWorkflow, unattendedItemLimit, type ReplaySummary } from "./replay.js";
 
 const ProposedSelector = z.string().min(1).max(1000);
 
@@ -26,9 +27,22 @@ export type Proposal = z.infer<typeof Proposal>;
 /** After this many failed Proposals for one Recording, no more are taken. */
 export const MAX_FAILED_PROPOSALS = 3;
 
+/** Names one finding the agent was asked about, as its answer that the website is like that. */
+export const Confirmation = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("empty-field"), field: z.string() }),
+  z.strictObject({ kind: z.literal("other-part"), field: z.string() }),
+  z.strictObject({ kind: z.literal("outside-list") }),
+]);
+export type Confirmation = z.infer<typeof Confirmation>;
+
 type Checked =
-  /** Saved in the Workflow. `entries`: what the List selector found on the first page, beside the count while recording. */
-  | { status: "accepted"; replay: ReplaySummary; entries?: { found: number; counted: number } }
+  /** Saved in the Workflow. `confirmed`: what stands out in its entries, as the agent confirmed. `entries`: what the List selector found on the first page, beside the count while recording. */
+  | { status: "accepted"; replay: ReplaySummary; confirmed: EntryFinding[]; entries?: { found: number; counted: number } }
+  /**
+   * The marked values came back, but this stands out in the other entries. A question, not a failure: the same Proposal is
+   * accepted when the agent confirms all of it.
+   */
+  | { status: "unconfirmed"; findings: EntryFinding[] }
   /** It does not have exactly one selector for each mark. */
   | { status: "not-the-marks"; problems: string[] }
   | { status: "not-standard"; selectors: string[] }
@@ -52,11 +66,13 @@ export type ProposalOutcome = Checked & { openedWindow?: true };
 
 type Refused = Exclude<Checked, { status: "accepted" }>;
 /** The marked values came back. Nothing is saved yet. */
-type Passed = Omit<Extract<Checked, { status: "accepted" }>, "status"> & { status: "passed" };
+type Passed = Omit<Extract<Checked, { status: "accepted" }>, "status" | "confirmed"> & { status: "passed" };
 
 const STOPPED: Refused = { status: "replay-failed", error: "It was stopped." };
 
 export interface CheckProposalOptions {
+  /** Counts only for what the agent was asked about these same selectors. */
+  confirmed?: readonly Confirmation[] | undefined;
   signal?: AbortSignal;
   /** Called with each thing the Replay reports. */
   onEvent?: (e: ReplayEvent) => void;
@@ -106,8 +122,7 @@ export async function checkProposal(
     if (isFailedProposal(checked)) folder.saveFailedProposal();
     return checked;
   }
-  folder.saveAcceptedProposal(folder.saveWorkflow(proposed));
-  return { ...checked, status: "accepted" };
+  return { ...keepOrAsk(checked, { folder, proposed, confirmed: opts.confirmed ?? [] }), ...opened };
 }
 
 /** Why the Proposal is not checked against the page at all, if it is not. */
@@ -123,6 +138,49 @@ async function refusalBeforeCheck({ folder, recording, proposal, opts }: CheckCo
   });
   if (opts.signal?.aborted) return STOPPED;
   return nonStandard.length ? { status: "not-standard", selectors: nonStandard } : undefined;
+}
+
+interface ToKeep {
+  folder: RecordingFolder;
+  proposed: Workflow;
+  confirmed: readonly Confirmation[];
+}
+
+/** Saves the Workflow with the selectors that passed, unless something stands out that the agent has not confirmed. */
+function keepOrAsk(passed: Passed, { folder, proposed, confirmed }: ToKeep): Checked {
+  const findings = passed.replay.comparison?.findings?.filter(isWorthAsking) ?? [];
+  if (!isConfirmed(findings, { folder, proposed, confirmed })) {
+    folder.saveProposalQuestion(proposed, findings);
+    return { status: "unconfirmed", findings };
+  }
+  folder.saveAcceptedProposal(folder.saveWorkflow(proposed), findings);
+  return { ...passed, status: "accepted", confirmed: findings };
+}
+
+/** True when the agent was asked about each finding, for these selectors, and has confirmed it. */
+function isConfirmed(findings: readonly EntryFinding[], { folder, proposed, confirmed }: ToKeep): boolean {
+  const asked = folder.proposal()?.asked;
+  const askedNow = asked?.workflowHash === hashWorkflow(proposed) ? asked.findings : [];
+  return findings.every((finding) => [askedNow, confirmed].every((all) => all.some((other) => isSameFinding(finding, other))));
+}
+
+const isSameFinding = (a: Confirmation, b: Confirmation): boolean =>
+  a.kind === b.kind && ("field" in a ? a.field : undefined) === ("field" in b ? b.field : undefined);
+
+/**
+ * What the person should know before approving, with the counts of the Watch replay they saw: all that the agent confirmed,
+ * and anything else that would have been asked about.
+ */
+export function findingsToApprove(folder: RecordingFolder, watched: ReplaySummary): EntryFinding[] {
+  const workflow = folder.workflow();
+  const confirmed = (workflow && acceptedProposal(folder, workflow)?.confirmed) ?? [];
+  const found = watched.comparison?.findings ?? [];
+  const isKnown = (finding: EntryFinding) => confirmed.some((other) => isSameFinding(finding, other));
+  const gone = confirmed.filter((finding) => !found.some((other) => isSameFinding(finding, other)));
+  return [
+    ...found.filter((finding) => isKnown(finding) || isWorthAsking(finding)),
+    ...gone.map((finding) => ({ ...finding, count: 0, of: watched.items.length })),
+  ];
 }
 
 /** A marked Field whose selector gave nothing: in every Item, or in the Item that agrees with a marked one on other Fields. */
@@ -160,6 +218,7 @@ async function replayProposed(proposed: Workflow, { folder, recording, proposal,
   let found: number | undefined;
   const replay = await replayWorkflow(proposed, {
     ...opts,
+    readPaths: true,
     comparedWith: recording,
     maxItems: folder.metadata()?.agent?.maxItems ?? unattendedItemLimit(recording),
     onEvent: (e) => {

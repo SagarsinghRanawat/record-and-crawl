@@ -57,6 +57,10 @@ const [first, second] = ANNOUNCEMENTS as unknown as [(typeof ANNOUNCEMENTS)[numb
 const TABLE: ToRecord = { path: "/announcements", list: [first.subject, second.subject], fields: { subject: first.subject, date: first.date } };
 const CARDS: ToRecord = { ...TABLE, path: "/announcement-cards?class=stable" };
 const SELECTORS = {
+  table: {
+    list: '.tab-pane.active[role="tabpanel"] tr:has(td)',
+    fields: [{ name: "subject", selector: "td:nth-child(1)" }, { name: "date", selector: "td:nth-child(2)" }],
+  },
   cards: { list: "ul.announcement-list > li", fields: [{ name: "subject", selector: "h3" }, { name: "date", selector: "p" }] },
 };
 
@@ -173,6 +177,24 @@ describe("from marks to selectors the agent chose", () => {
   });
 });
 
+describe("a Proposal that fits the marked entries better than the others", () => {
+  it.each([
+    ["a table", TABLE, { ...SELECTORS.table, fields: [{ name: "subject", selector: "span[data-teams]" }, SELECTORS.table.fields[1]!] }, 4],
+    ["a List of cards", CARDS, { ...SELECTORS.cards, fields: [{ name: "subject", selector: ":scope:nth-child(-n + 2) h3" }, SELECTORS.cards.fields[1]!] }, 4],
+  ])("is asked about once, and the person sees what the agent confirmed: %s", async (_name, toRecord, selectors, empty) => {
+    const { id } = await record(toRecord);
+    const finding = `The Field subject is empty in ${empty} of ${ANNOUNCEMENTS.length} entries.`;
+    const asked = await chat.call("propose_selectors", { id, ...selectors });
+    expect(asked.isError).toBe(true);
+    expect(asked.text).toContain(finding);
+    const confirmed: unknown = JSON.parse(/"confirmed": (\[.*\])/.exec(asked.text)![1]!);
+    expect(await chat.ok("propose_selectors", { id, ...selectors, confirmed })).toContain(finding);
+    await chat.ok("watch_replay", { id });
+    await chat.ok("request_approval", { id });
+    expect(chat.questions.at(-1)).toContain(finding);
+  });
+});
+
 describe("entries that are gone on a later visit", () => {
   it.each([
     [1, ["First visit: The marked entries were found", "Second visit: the marked values are not on the page"], [2, 0]],
@@ -252,6 +274,7 @@ describe("what a Proposal cannot do", () => {
       { steps: [{ type: "click", selector: "a" }] },
       { url: site.url },
       { script: "return []" },
+      { confirmed: [{ kind: "empty-field", field: "subject", value: "Made up" }] },
       { items: [{ subject: "Made up" }] },
       { fields: [{ ...subject, value: "Made up" }, date] },
       { fields: [{ ...subject, attribute: "title" }, date] },

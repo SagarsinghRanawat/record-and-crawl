@@ -74,7 +74,10 @@ it("compares entries and checks a Proposal when run the way the app runs, for a 
     expect(await call("compare_entries", {})).toContain(`<h3>${ANNOUNCEMENTS[0]!.subject}</h3>`);
     const proposal = { list: "ul.announcement-list > li", fields: [{ name: "subject", selector: "h3" }] };
     expect(await call("propose_selectors", proposal)).toContain("Accepted");
-    expect(folder.proposal()).toBeDefined();
+    expect(folder.proposal()?.accepted).toBeDefined();
+    // The check of every entry runs a function in the page.
+    const markedCardsOnly = { ...proposal, fields: [{ name: "subject", selector: ":scope:nth-child(-n + 2) h3" }] };
+    expect(await call("propose_selectors", markedCardsOnly)).toContain(`empty in ${ANNOUNCEMENTS.length - 2} of ${ANNOUNCEMENTS.length} entries`);
   } finally {
     await client.close();
     await site.close();
