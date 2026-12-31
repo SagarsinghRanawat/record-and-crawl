@@ -4,6 +4,9 @@ import { launchBrowser } from "@webcrawler/executor";
 import { expect } from "vitest";
 import { createChatTools, personAt, type ChatTools } from "../src/index.js";
 
+/** Long enough for any tool on a slow computer: an answer is "Still going" only in the tests that ask for that. */
+const SLOW_COMPUTER_MS = 110_000;
+
 export interface Answer {
   text: string;
   isError: boolean;
@@ -39,7 +42,7 @@ export async function openChat(recordingsDir: string, opts: { answerWithinMs?: n
   };
   const answers: Promise<void>[] = [];
   const atTheComputer = personAt((url) => void answers.push(answerQuestion(url)), (url) => void shown.push(url));
-  const tools: ChatTools = createChatTools({ recordingsDir, headless: true, person: atTheComputer, ...opts });
+  const tools: ChatTools = createChatTools({ recordingsDir, headless: true, person: atTheComputer, answerWithinMs: SLOW_COMPUTER_MS, ...opts });
   const [appSide, serverSide] = InMemoryTransport.createLinkedPair();
   await tools.server().connect(serverSide);
   const client = new Client({ name: "test", version: "1" });

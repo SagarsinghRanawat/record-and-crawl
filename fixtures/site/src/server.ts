@@ -15,6 +15,7 @@
  *   /search-notices?types=on-open → the same, with a drop-down that loads its options when it is opened
  *   /announcements → tables in tabs whose ids change for every new session, with rows marked up differently (see announcements.ts)
  *   /announcement-cards?class=stable → the same announcements as cards, whose id (and, without `class`, class) changes
+ *   /announcement-cards?until=N → the announcements are on the first N visits to such an address only
  *   /untidy-notices → entries whose markup is hard to quote: line breaks, scripts and very long texts (see untidy.ts)
  *   /untidy-notices?around=heavy → the same, inside elements that are just as hard
  *   /refused → 403, with a title that is hard to quote
@@ -195,6 +196,7 @@ function otherSiteOf(req: IncomingMessage): string {
 /** Serves the announcement pages, counting their sessions: a browser with the page's cookie is a session seen before. */
 function announcementsServer(): (req: IncomingMessage, res: ServerResponse) => void {
   let sessions = 0;
+  let limitedVisits = 0;
   return (req, res) => {
     const { pathname, searchParams: query } = new URL(req.url ?? "/", "http://fixture.local");
     const knownSession = /announcements=(\d+)/.exec(req.headers.cookie ?? "")?.[1];
@@ -202,9 +204,10 @@ function announcementsServer(): (req: IncomingMessage, res: ServerResponse) => v
     const sessionsPerEdition = Number(query.get("shared") ?? 1);
     res.setHeader("set-cookie", `announcements=${session}`);
     const edition = Math.floor(session / sessionsPerEdition);
+    const isWithdrawn = query.has("until") && ++limitedVisits > Number(query.get("until"));
     const html =
       pathname === "/announcement-cards"
-        ? announcementCardsPage(edition, query.get("class") === "stable")
+        ? announcementCardsPage(edition, { hasStableClass: query.get("class") === "stable", isWithdrawn })
         : announcementsPage(edition, Number(query.get("older") ?? 0));
     send(res, 200, "text/html; charset=utf-8", html);
   };

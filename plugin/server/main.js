@@ -838,12 +838,15 @@ async function bringWindowToFront(page2, state = "maximized") {
 // packages/executor/src/replay.ts
 var NO_ITEMS_WARNING = "No items extracted. Ignore it if there was nothing new; otherwise the site may have changed.";
 var StepError = class extends Error {
-  constructor(stepId, message) {
-    super(`step "${stepId}": ${message}`);
+  constructor(stepId, message, options) {
+    super(`step "${stepId}": ${message}`, options);
     this.stepId = stepId;
   }
   stepId;
   name = "StepError";
+};
+var firstLine = (e) => e.message.split("\n")[0] ?? String(e);
+var SiteRefusedError = class extends StepError {
 };
 var StopReplay = class extends Error {
 };
@@ -973,7 +976,7 @@ function emitItem(ctx, item) {
 }
 function stepFailure(e, step) {
   if (e instanceof StepError || e instanceof StopReplay) return e;
-  return new StepError(step.id, e.message.split("\n")[0] ?? String(e));
+  return new StepError(step.id, firstLine(e));
 }
 async function runSteps(steps, ctx) {
   for (const step of steps) {
@@ -1027,17 +1030,21 @@ async function runStep(step, ctx) {
 async function runSetViewport(step, ctx) {
   await ctx.page.setViewportSize({ width: step.width, height: step.height });
 }
-function navigateRefusal(status, title, watch) {
+function navigateRefusal(status, title, isVisible) {
   let named = "";
   if (title) named = ` (\u201C${title}\u201D)`;
-  const advice = watch ? "It may be refusing automated browsers or limiting requests." : "Some sites refuse hidden (headless) browsers: try watching the replay in a visible browser.";
+  const advice = isVisible ? "It may be refusing automated browsers or limiting requests." : "Some sites refuse hidden (headless) browsers: try watching the replay in a visible browser.";
   return `the site answered ${status}${named} instead of the page. ${advice}`;
 }
 async function runNavigate(step, ctx) {
-  const res = await ctx.page.goto(step.url, { waitUntil: "domcontentloaded", timeout: timeoutFor(step, ctx) });
+  const options = { waitUntil: "domcontentloaded", timeout: timeoutFor(step, ctx) };
+  const res = await ctx.page.goto(step.url, options).catch((e) => {
+    throw new SiteRefusedError(step.id, firstLine(e), { cause: e });
+  });
   if (!res || res.status() < 400) return;
   const title = await ctx.page.title().catch(() => "");
-  throw new StepError(step.id, navigateRefusal(res.status(), title, ctx.opts.watch === true));
+  const isVisible = ctx.opts.headless === false || ctx.opts.watch === true;
+  throw new SiteRefusedError(step.id, navigateRefusal(res.status(), title, isVisible));
 }
 var COUNT_CHECKS = {
   "==": (n, want) => n === want,
@@ -1454,9 +1461,9 @@ ${edition % 2 ? CONTACTS_TAB : ""}
 </div></body></html>`;
 }
 var OFFICES = "<div><ul><li><h3>North office</h3></li><li><h3>South office</h3></li></ul></div>";
-function announcementCardsPage(edition, hasStableClass) {
+function announcementCardsPage(edition, { hasStableClass, isWithdrawn }) {
   const id = generatedId(edition);
-  const cards = ANNOUNCEMENTS.map(({ subject, date }) => `<li><h3>${subject}</h3><p>${date}</p></li>`).join("\n");
+  const cards = (isWithdrawn ? [] : ANNOUNCEMENTS).map(({ subject, date }) => `<li><h3>${subject}</h3><p>${date}</p></li>`).join("\n");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Announcements</title></head>
 <body><h1>Announcements</h1>
@@ -2051,6 +2058,7 @@ function otherSiteOf(req) {
 }
 function announcementsServer() {
   let sessions = 0;
+  let limitedVisits = 0;
   return (req, res) => {
     const { pathname, searchParams: query } = new URL(req.url ?? "/", "http://fixture.local");
     const knownSession = /announcements=(\d+)/.exec(req.headers.cookie ?? "")?.[1];
@@ -2058,14 +2066,25 @@ function announcementsServer() {
     const sessionsPerEdition = Number(query.get("shared") ?? 1);
     res.setHeader("set-cookie", `announcements=${session}`);
     const edition = Math.floor(session / sessionsPerEdition);
-    const html = pathname === "/announcement-cards" ? announcementCardsPage(edition, query.get("class") === "stable") : announcementsPage(edition, Number(query.get("older") ?? 0));
+    const isWithdrawn = query.has("until") && ++limitedVisits > Number(query.get("until"));
+    const html = pathname === "/announcement-cards" ? announcementCardsPage(edition, { hasStableClass: query.get("class") === "stable", isWithdrawn }) : announcementsPage(edition, Number(query.get("older") ?? 0));
     send(res, 200, "text/html; charset=utf-8", html);
+  };
+}
+function refusingOnceServer() {
+  const visited = /* @__PURE__ */ new Set();
+  return (req, res) => {
+    const visit = new URL(req.url ?? "/", "http://fixture.local").searchParams.get("visit") ?? "";
+    if (visited.has(visit)) send(res, 200, "text/html; charset=utf-8", noticesPage());
+    else send(res, 403, "text/html; charset=utf-8", refusalPage());
+    visited.add(visit);
   };
 }
 async function startFixtureSite(opts = {}) {
   const tileDelayMs = opts.tileDelayMs ?? 400;
   const apiDelayMs = opts.apiDelayMs ?? 150;
   const serveAnnouncements = announcementsServer();
+  const serveRefusingOnce = refusingOnceServer();
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://fixture.local");
     const path = url.pathname;
@@ -2100,6 +2119,7 @@ async function startFixtureSite(opts = {}) {
     else if (path === "/announcements" || path === "/announcement-cards") serveAnnouncements(req, res);
     else if (path === "/untidy-notices") send(res, 200, "text/html; charset=utf-8", untidyPage(url.searchParams.get("around") === "heavy"));
     else if (path === "/refused") send(res, 403, "text/html; charset=utf-8", refusalPage());
+    else if (path === "/refused-once") serveRefusingOnce(req, res);
     else if (path === "/notice-copies") {
       send(res, 200, "text/html; charset=utf-8", copiesPage(url.searchParams.get("above"), url.searchParams.has("late")));
     } else if (path === "/two-row-filings") send(res, 200, "text/html; charset=utf-8", twoRowPage());
@@ -2277,7 +2297,7 @@ var ReplayResult = z4.object({
 });
 var VersionStamp = z4.object({ workflowHash: z4.string(), at: z4.string() });
 var Approval = VersionStamp;
-var ProposalRecord = z4.object({ accepted: VersionStamp });
+var ProposalRecord = z4.object({ accepted: VersionStamp.optional(), failed: z4.int().min(0).default(0) });
 var hashWorkflow = (workflow) => createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 var Item = z4.record(z4.string(), z4.string().nullable());
 var RecordingFolderError = class extends Error {
@@ -2351,6 +2371,10 @@ function isApproved(abs) {
   return !!workflow && readOptional(abs, FILES.approval)?.workflowHash === hashWorkflow(workflow);
 }
 var stampOf = (workflow) => ({ workflowHash: hashWorkflow(workflow), at: (/* @__PURE__ */ new Date()).toISOString() });
+function saveFailedProposal(abs) {
+  const record = readOptional(abs, FILES.proposal);
+  save(abs, FILES.proposal, { ...record, failed: (record?.failed ?? 0) + 1 });
+}
 function makeCaptureFolders(abs) {
   mkdirSync(join2(abs, "snapshots"), { recursive: true });
   mkdirSync(join2(abs, "screenshots"), { recursive: true });
@@ -2379,7 +2403,8 @@ function openRecordingFolder(dir) {
     isApproved: () => isApproved(abs),
     saveApproval: (workflow) => void save(abs, FILES.approval, stampOf(workflow)),
     proposal: () => optional(FILES.proposal),
-    saveAcceptedProposal: (workflow) => void save(abs, FILES.proposal, { accepted: stampOf(workflow) }),
+    saveAcceptedProposal: (workflow) => void save(abs, FILES.proposal, { accepted: stampOf(workflow), failed: 0 }),
+    saveFailedProposal: () => saveFailedProposal(abs),
     items: () => optional(FILES.items) ?? [],
     saveItems: (items) => void save(abs, FILES.items, items),
     prepareForCapture: () => makeCaptureFolders(abs),
@@ -2875,7 +2900,8 @@ async function replayAndCompare(workflow, recording, opts) {
     result = await replayWorkflow(workflow, executorOptions(opts, progress));
   } catch (e) {
     const summary2 = { ...failed(`Replaying the Recording failed: ${e.message}`), workflow };
-    return e instanceof StepError ? { ...summary2, failedStep: e.stepId } : summary2;
+    if (!(e instanceof StepError)) return summary2;
+    return { ...summary2, failedStep: e.stepId, refusedByWebsite: e instanceof SiteRefusedError };
   }
   const summary = {
     ok: true,
@@ -2898,6 +2924,13 @@ async function replayAndCompare(workflow, recording, opts) {
 import { readFileSync as readFileSync2 } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z as z5 } from "zod";
+
+// packages/recordings/src/in-window.ts
+async function inWindowIfRefused(visit, keepHidden = false) {
+  const hidden = await visit(true);
+  if (hidden.status !== "refused-by-website") return hidden;
+  return { ...await visit(keepHidden), openedWindow: true };
+}
 
 // packages/recordings/src/proposed-workflow.ts
 var isReading = (step) => step.type === "forEach" || step.type === "extract" || step.type === "paginate";
@@ -2969,14 +3002,24 @@ async function compareEntries(folder, opts = {}) {
   const workflow = folder.workflow();
   if (!workflow) throw new Error(`Cannot compare the entries of ${folder.id}: it has no Workflow yet. Record it again.`);
   const expression = `(${ENTRIES_SCRIPT}).read(${JSON.stringify(whatToFind(folder.recording()))})`;
+  const visit = () => inWindowIfRefused((headless) => visitEntries(workflow, expression, { ...opts, headless }), opts.headless);
+  const first = await visit();
+  if (first.status !== "visited") return first;
+  const second = await visit();
+  const opened = (first.openedWindow || second.openedWindow) && { openedWindow: true };
+  if (second.status !== "visited") return { ...second, ...opened };
+  return { status: "compared", visits: [first.visit, second.visit], ...opened };
+}
+async function visitEntries(workflow, expression, opts) {
   try {
-    return await onWorkflowPage(stepsBeforeReading(workflow), { ...opts, headless: true }, async (page2) => {
+    return await onWorkflowPage(stepsBeforeReading(workflow), opts, async (page2) => {
       const cdp = await page2.context().newCDPSession(page2);
       const markup2 = await readOnceThere(() => evaluateIsolated(cdp, { world: WORLD, expression }), timeoutOf(workflow));
-      return markup2 ? { status: "found", url: page2.url(), markup: markup2 } : { status: "not-found", url: page2.url() };
+      return { status: "visited", visit: markup2 ? { url: page2.url(), markup: markup2 } : { url: page2.url() } };
     });
   } catch (e) {
     if (opts.signal?.aborted) return { status: "visit-failed", error: "It was stopped." };
+    if (e instanceof SiteRefusedError) return { status: "refused-by-website", error: e.message };
     if (e instanceof StepError) return { status: "visit-failed", error: e.message };
     throw e;
   }
@@ -3022,12 +3065,41 @@ var Proposal = z6.strictObject({
   /** One for each marked Field. A Field in the List is looked up inside its entry, any other in the page. */
   fields: z6.array(z6.strictObject({ name: z6.string(), selector: ProposedSelector }))
 });
+var MAX_FAILED_PROPOSALS = 3;
 var STOPPED = { status: "replay-failed", error: "It was stopped." };
+var proposalsLeft = (folder) => Math.max(0, MAX_FAILED_PROPOSALS - (folder.proposal()?.failed ?? 0));
+function hasUnresolvedFailure(folder) {
+  const record = folder.proposal();
+  const workflow = folder.workflow();
+  return !!record?.failed && !!workflow && record.accepted?.workflowHash !== hashWorkflow(workflow);
+}
+var isFailedProposal = ({ status }) => status === "no-entries" || status === "values-differ";
 async function checkProposal(folder, proposal, opts = {}) {
   const workflow = folder.workflow();
   if (!workflow) throw new Error(`Cannot check a Proposal for ${folder.id}: it has no Workflow yet. Record it again.`);
-  if (folder.isApproved()) return { status: "approved" };
   const recording = folder.recording();
+  const refused = await refusalBeforeCheck({ folder, recording, proposal, opts });
+  if (refused) return refused;
+  const fields = new Map(proposal.fields.map((field) => [field.name, field.selector]));
+  const proposed = withSelectors2(workflow, { list: proposal.list, fields });
+  const checked = await inWindowIfRefused(
+    (headless) => replayProposed(proposed, { folder, recording, proposal, opts: { ...opts, headless } }),
+    opts.headless
+  );
+  const opened = checked.openedWindow && { openedWindow: true };
+  if (folder.isApproved()) return { status: "approved", ...opened };
+  const current2 = folder.workflow();
+  if (!current2 || hashWorkflow(current2) !== hashWorkflow(workflow)) return { status: "changed", ...opened };
+  if (checked.status !== "passed") {
+    if (isFailedProposal(checked)) folder.saveFailedProposal();
+    return checked;
+  }
+  folder.saveAcceptedProposal(folder.saveWorkflow(proposed));
+  return { ...checked, status: "accepted" };
+}
+async function refusalBeforeCheck({ folder, recording, proposal, opts }) {
+  if (folder.isApproved()) return { status: "approved" };
+  if (!proposalsLeft(folder)) return { status: "no-more-proposals" };
   const problems = differencesFromMarks(proposal, recording.annotations);
   if (problems.length) return { status: "not-the-marks", problems };
   const selectors = [...proposal.list ? [proposal.list] : [], ...proposal.fields.map((field) => field.selector)];
@@ -3036,16 +3108,12 @@ async function checkProposal(folder, proposal, opts = {}) {
     return [];
   });
   if (opts.signal?.aborted) return STOPPED;
-  if (nonStandard.length) return { status: "not-standard", selectors: nonStandard };
-  const fields = new Map(proposal.fields.map((field) => [field.name, field.selector]));
-  const proposed = withSelectors2(workflow, { list: proposal.list, fields });
-  const checked = await replayProposed(proposed, { folder, recording, opts });
-  if (checked.status !== "passed") return checked;
-  if (folder.isApproved()) return { status: "approved" };
-  const current2 = folder.workflow();
-  if (!current2 || hashWorkflow(current2) !== hashWorkflow(workflow)) return { status: "changed" };
-  folder.saveAcceptedProposal(folder.saveWorkflow(proposed));
-  return { ...checked, status: "accepted" };
+  return nonStandard.length ? { status: "not-standard", selectors: nonStandard } : void 0;
+}
+function emptyFields({ fields }, { replay, recording }) {
+  const isMarked = (name) => recording.golden.some((values2) => values2[name]);
+  const isEmpty = (name) => replay.items.every((item) => !item[name]) || !!replay.comparison?.mismatches.some(({ field, actual }) => field === name && !actual);
+  return fields.filter(({ name }) => isMarked(name) && isEmpty(name));
 }
 function differencesFromMarks({ list, fields }, annotations) {
   const marked = new Set(annotations.fields.map((field) => field.field));
@@ -3060,7 +3128,7 @@ function differencesFromMarks({ list, fields }, annotations) {
   }
   return problems;
 }
-async function replayProposed(proposed, { folder, recording, opts }) {
+async function replayProposed(proposed, { folder, recording, proposal, opts }) {
   let found;
   const replay = await replayWorkflow2(proposed, {
     ...opts,
@@ -3072,10 +3140,12 @@ async function replayProposed(proposed, { folder, recording, opts }) {
     }
   });
   if (opts.signal?.aborted) return STOPPED;
-  if (replay.failedStep !== void 0 && replay.failedStep === listWaitId(proposed)) return { status: "no-entries" };
+  if (replay.refusedByWebsite) return { status: "refused-by-website", error: replay.error ?? replay.endedText };
+  const noEntries = { status: "no-entries", selector: proposal.list };
+  if (replay.failedStep !== void 0 && replay.failedStep === listWaitId(proposed)) return noEntries;
   if (!replay.endReason) return { status: "replay-failed", error: replay.error ?? replay.endedText };
-  if (!replay.items.length) return { status: "no-entries" };
-  if (!replay.comparison?.ok) return { status: "values-differ", replay };
+  if (!replay.items.length) return noEntries;
+  if (!replay.comparison?.ok) return { status: "values-differ", replay, empty: emptyFields(proposal, { replay, recording }) };
   const { list } = recording.annotations;
   return list && found !== void 0 ? { status: "passed", replay, entries: { found, counted: list.count } } : { status: "passed", replay };
 }
@@ -4052,13 +4122,13 @@ import { z as z12 } from "zod";
 var LINE_BREAKS = /[\r\n\v\f\u0085\u2028\u2029]+/g;
 var MAX_LINE = 5e3;
 var MAX_QUOTE = 6e4;
-function withinSize(lines) {
+function withinSize(lines, maxSize = MAX_QUOTE) {
   const kept = [];
   let size = 0;
   for (const line of lines) {
     const short = line.length > MAX_LINE ? `${line.slice(0, MAX_LINE)}\u2026 (cut here: ${line.length - MAX_LINE} more characters left out)` : line;
     size += short.length + 1;
-    if (size > MAX_QUOTE) return [...kept, `(${lines.length - kept.length} more lines left out: the answer is full)`];
+    if (size > maxSize) return [...kept, `(${lines.length - kept.length} more lines left out: the answer is full)`];
     kept.push(short);
   }
   return kept;
@@ -4647,23 +4717,42 @@ var StillRunning = class extends Error {
 
 // packages/mcp/src/describe-proposal.ts
 var UNCHANGED = "The Workflow stays as it was.";
-function describeVisitFailure(error) {
-  return `The visit did not get to the entries, so there is nothing to compare.
+var STOP = "No more proposals are accepted for this Recording. Stop, and tell the person what you tried and that they can record again or show the steps themselves.";
+var WINDOW_OPENED = "The website refused the hidden browser, so this was tried again in a window that opened on the person's computer. Let them know.";
+var noteWindow = ({ openedWindow }, answer2) => openedWindow ? `${WINDOW_OPENED}
+${answer2}` : answer2;
+function describeVisitFailure({ status, error }) {
+  const what = status === "refused-by-website" ? "The website refused the visit, so there is nothing to compare." : "The visit did not get to the entries, so there is nothing to compare.";
+  return `${what}
 ${asWebsiteData([`problem: ${error}`])}`;
 }
-function describeComparison(recording, comparison) {
-  const marks = [`page: ${comparison.url}`, ...readsLines(recording), ...markedLines(recording)];
-  if (comparison.status === "not-found") {
-    const quoted = asWebsiteData(withinSize(marks));
-    return `The marked values are not on the page in this fresh session: the website may have changed since the Recording. They were:
-${quoted}`;
-  }
-  const { list, fields } = comparison.markup;
+function describeComparison(recording, { visits }) {
+  const recorded = asWebsiteData(withinSize(recordingLines(recording), MAX_QUOTE / 3));
+  const room = (MAX_QUOTE - recorded.length) / visits.length;
+  const [first, second] = visits;
   return [
-    `Scripts and styles are left out. Long texts and attributes are shortened, an element is cut after at most ${MAX_MARKUP} characters, and the whole quote after ${MAX_QUOTE}; a note stands where that happened.`,
-    ...list ? [howSure(list), "The entries are all elements of the same kind beside each other, so a heading can be among them."] : [],
-    asWebsiteData(withinSize([...marks, ...list ? listLines(list) : [], ...fields.flatMap(fieldLines)]))
+    `Scripts and styles are left out. Long texts and attributes are shortened, an element is cut after at most ${MAX_MARKUP} characters, and all the quotes together after ${MAX_QUOTE}; a note stands where that happened.`,
+    "The page was visited twice, each time in a fresh session. A name that differs cannot be used, but two visits with the same id do not prove that it is stable.",
+    ...recording.annotations.list ? ["The entries are all elements of the same kind beside each other, so a heading can be among them."] : [],
+    "What the Recording has. Its List selectors were made by the recorder while recording: an older, third sighting of the names, not a proposal.",
+    recorded,
+    ...visitLines(first, { name: "First visit", room }),
+    ...visitLines(second, { name: "Second visit", room })
   ].join("\n");
+}
+var recordingLines = (recording) => [
+  ...readsLines(recording),
+  ...markedLines(recording),
+  ...(recording.annotations.list?.itemSelectors ?? []).map((selector) => `recorded List selector: ${JSON.stringify(selector)}`)
+];
+function visitLines({ url, markup: markup2 }, { name, room }) {
+  const page2 = `page: ${url}`;
+  if (!markup2) {
+    return [`${name}: the marked values are not on the page: the website may have changed since the Recording.`, asWebsiteData([page2])];
+  }
+  const { list, fields } = markup2;
+  const lines = [page2, ...list ? listLines(list) : [], ...fields.flatMap(fieldLines)];
+  return [`${name}: ${list ? howSure(list) : "what holds the marked values."}`, asWebsiteData(withinSize(lines, room))];
 }
 function howSure({ fits, hasRecordedText, places }) {
   if (fits > 1) {
@@ -4707,7 +4796,17 @@ function describeAccepted({ replay, entries: entries2 }) {
   }
   return [...lines, `Items read for the check: ${replay.items.length}. Next: watch_replay.`].join("\n");
 }
-function describeRefusal(outcome) {
+function describeValuesDiffer({ replay, empty }) {
+  const lines = empty.map(
+    ({ name, selector }) => `In a fresh session the selector ${JSON.stringify(selector)} of the Field ${name} found nothing where its marked value was expected.`
+  );
+  return [`Refused: the marked values did not come back in a fresh session. ${UNCHANGED}`, ...lines, asWebsiteData(describeReplay(replay))].join("\n");
+}
+function describeRefusal(outcome, isLast) {
+  return isLast ? `${refusalOf(outcome)}
+${STOP}` : refusalOf(outcome);
+}
+function refusalOf(outcome) {
   switch (outcome.status) {
     case "not-the-marks":
       return `Refused: give exactly one selector for each mark, and no other.
@@ -4720,10 +4819,14 @@ ${UNCHANGED}`;
     case "changed":
       return "Refused: the Workflow changed while the selectors were being checked. Compare the entries and propose again.";
     case "no-entries":
-      return `Refused: in a fresh session the List selector found no visible entry. Names that differ from one visit to the next cannot be used. ${UNCHANGED}`;
+      return `Refused: in a fresh session the List selector ${JSON.stringify(outcome.selector)} found no visible entry. Names that differ from one visit to the next cannot be used. ${UNCHANGED}`;
     case "values-differ":
-      return `Refused: the marked values did not come back in a fresh session. ${UNCHANGED}
-${asWebsiteData(describeReplay(outcome.replay))}`;
+      return describeValuesDiffer(outcome);
+    case "refused-by-website":
+      return `The website refused the visit, so the selectors were not checked. This says nothing against them and does not count as a failed proposal. ${UNCHANGED}
+${asWebsiteData([`problem: ${outcome.error}`])}`;
+    case "no-more-proposals":
+      return `Refused: ${MAX_FAILED_PROPOSALS} proposals have failed. ${STOP}`;
     case "replay-failed":
       return `Refused: the Replay that checks the selectors did not finish. ${UNCHANGED}
 ${asWebsiteData([`problem: ${outcome.error}`])}`;
@@ -4784,6 +4887,7 @@ function describeSteps(steps, depth) {
 // packages/mcp/src/workflows.ts
 var SAMPLE_ITEMS = 10;
 var MAX_LISTED = 30;
+var AUTOMATIC_SELECTORS = "This Workflow has the automatic selectors, not ones you proposed. Get a proposal accepted, or tell the person that none was.";
 var Workflows = class {
   constructor(opts) {
     this.opts = opts;
@@ -4811,30 +4915,40 @@ Workflow file: ${folder.workflowFile}`;
   /** The markup an agent chooses selectors from. */
   async compareEntries(id, signal) {
     const { folder } = this.find(id);
-    const comparison = await compareEntries(folder, { signal });
-    if (comparison.status === "visit-failed") throw new Refusal(describeVisitFailure(comparison.error));
-    return describeComparison(folder.recording(), comparison);
+    const comparison = await compareEntries(folder, { signal, headless: this.opts.headless });
+    if (comparison.status === "visit-failed" || comparison.status === "refused-by-website") {
+      throw new Refusal(noteWindow(comparison, describeVisitFailure(comparison)));
+    }
+    return noteWindow(comparison, describeComparison(folder.recording(), comparison));
   }
   /** Checks the agent's selectors, and keeps them in the Workflow only when the marked values come back. */
   async proposeSelectors(id, proposal, signal) {
     const { folder } = this.find(id);
-    const outcome = await checkProposal(folder, proposal, { signal });
-    if (outcome.status !== "accepted") throw new Refusal(describeRefusal(outcome));
-    return `${describeAccepted(outcome)}
-${sampleOf(outcome.replay.items)}`;
+    const outcome = await checkProposal(folder, proposal, { signal, headless: this.opts.headless });
+    if (outcome.status !== "accepted") {
+      const isLast = isFailedProposal(outcome) && !proposalsLeft(folder);
+      throw new Refusal(noteWindow(outcome, describeRefusal(outcome, isLast)));
+    }
+    return noteWindow(outcome, `${describeAccepted(outcome)}
+${sampleOf(outcome.replay.items)}`);
   }
   async watchReplay(id, signal) {
     const { folder, workflow } = this.find(id);
     const opts = { ...replayOptions2(folder, signal), watch: true };
     const replay = await replayRecording(folder, this.opts.headless ? { ...opts, headless: true } : opts);
     this.watched.set(id, { version: hashWorkflow(replay.workflow ?? workflow), replay });
-    return describeResult(folder, replay);
+    const result = describeResult(folder, replay);
+    return hasUnresolvedFailure(folder) ? `${AUTOMATIC_SELECTORS}
+${result}` : result;
   }
   /** Asks the person, showing them the Items of the Watch replay. The answer holds for this exact version only. */
   async requestApproval(id, signal) {
     const { folder, workflow } = this.find(id);
     const watched = this.watched.get(id);
     const version = hashWorkflow(workflow);
+    if (hasUnresolvedFailure(folder)) {
+      throw new Refusal(`Your last proposal failed, so the person is not asked to approve. ${AUTOMATIC_SELECTORS}`);
+    }
     if (watched?.version !== version) throw new Refusal("Run the Watch replay first: the person approves what it collected.");
     if (!watched.replay.items.length) throw new Refusal("The Watch replay collected no Items, so there is nothing to approve.");
     if (!watched.replay.ok) {
@@ -5064,7 +5178,7 @@ function addSelectorTools(server, toolbox) {
   server.registerTool(
     "compare_entries",
     {
-      description: "Visits the page again in a fresh hidden session, and returns the markup of the marked entries, of a few others of the same List and of what is around them. Compare them to choose selectors that fit every entry and do not rest on names that look generated.",
+      description: "Visits the page twice, each time in a fresh hidden session, and returns for each visit the markup of the marked entries, of a few others of the same List and of what is around them. A website that refuses a hidden session is visited in a window. Compare them to choose selectors that fit every entry and use only names that stayed the same.",
       inputSchema: WorkflowId,
       annotations: { readOnlyHint: true }
     },
@@ -5073,7 +5187,7 @@ function addSelectorTools(server, toolbox) {
   server.registerTool(
     "propose_selectors",
     {
-      description: "Proposes how the marked List and Fields are found, before the person approves: exactly one selector each, as standard CSS or as xpath/ followed by an XPath expression. A Replay in a fresh hidden session checks them, and they are saved only when the marked values come back. Afterwards the Watch replay is needed again.",
+      description: `Proposes how the marked List and Fields are found, before the person approves: exactly one selector each, as standard CSS or as xpath/ followed by an XPath expression. A Replay in a fresh hidden session checks them, and they are saved only when the marked values come back. A website that refuses the hidden session is checked in a window. After ${MAX_FAILED_PROPOSALS} failed proposals for one Recording no more are accepted. Afterwards the Watch replay is needed again.`,
       inputSchema: Proposal.extend({
         id: WorkflowId.shape.id,
         list: Proposal.shape.list.describe("Finds every entry of the List and nothing else. Leave it out when no List was marked"),

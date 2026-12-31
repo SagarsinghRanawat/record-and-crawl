@@ -1,7 +1,8 @@
 /**
- * What an agent needs to choose selectors: the markup of the marked entries and of others of the same List, on a fresh
- * visit. The Workflow's own steps lead to the page (ADR 0004), but its selector for the List does not decide whether the
- * entries are there, because it may already be out of date. The marked values do.
+ * What an agent needs to choose selectors: the markup of the marked entries and of others of the same List, on two visits,
+ * each in a fresh session, so it can see which names change. It does not say what differs (ADR 0006). The Workflow's own
+ * steps lead to the page (ADR 0004), but its selector for the List does not decide whether the entries are there, because it
+ * may already be out of date. The marked values do.
  */
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -34,16 +35,20 @@ const MarkedMarkup = z.object({
 });
 export type MarkedMarkup = z.infer<typeof MarkedMarkup>;
 
-type Visit =
-  | { status: "found"; url: string; markup: MarkedMarkup }
-  | { status: "not-found"; url: string }
+export interface Visit {
+  url: string;
+  /** Missing when the marked entries, or without a List the marked Fields, are not on the page. */
+  markup?: MarkedMarkup;
+}
+
+type NotVisited =
   /** The website did not serve an address the Workflow opens. */
   | { status: "refused-by-website"; error: string }
   /** The Workflow's steps did not lead to the page: a step failed, or it was stopped. */
   | { status: "visit-failed"; error: string };
 
-/** `openedWindow`: the website refused the hidden browser, so the visit was made again in a visible one. */
-export type EntriesComparison = Visit & { openedWindow?: true };
+/** `openedWindow`: the website refused the hidden browser, so a visit was made again in a visible one. */
+export type EntriesComparison = ({ status: "compared"; visits: readonly [Visit, Visit] } | NotVisited) & { openedWindow?: true };
 
 interface MarkedValue {
   name: string;
@@ -57,20 +62,28 @@ export interface CompareEntriesOptions {
   headless?: boolean;
 }
 
-/** Visits the website, hidden unless it refuses that, and reads the markup. Changes nothing in the folder. */
+/** Visits the website twice, one after the other, hidden unless it refuses that. Changes nothing in the folder. */
 export async function compareEntries(folder: RecordingFolder, opts: CompareEntriesOptions = {}): Promise<EntriesComparison> {
   const workflow = folder.workflow();
   if (!workflow) throw new Error(`Cannot compare the entries of ${folder.id}: it has no Workflow yet. Record it again.`);
   const expression = `(${ENTRIES_SCRIPT}).read(${JSON.stringify(whatToFind(folder.recording()))})`;
-  return inWindowIfRefused((headless) => visitEntries(workflow, expression, { ...opts, headless }), opts.headless);
+  const visit = () => inWindowIfRefused((headless) => visitEntries(workflow, expression, { ...opts, headless }), opts.headless);
+  const first = await visit();
+  if (first.status !== "visited") return first;
+  const second = await visit();
+  const opened = (first.openedWindow || second.openedWindow) && { openedWindow: true as const };
+  if (second.status !== "visited") return { ...second, ...opened };
+  return { status: "compared", visits: [first.visit, second.visit], ...opened };
 }
 
-async function visitEntries(workflow: Workflow, expression: string, opts: CompareEntriesOptions): Promise<Visit> {
+type Visited = { status: "visited"; visit: Visit } | NotVisited;
+
+async function visitEntries(workflow: Workflow, expression: string, opts: CompareEntriesOptions): Promise<Visited> {
   try {
     return await onWorkflowPage(stepsBeforeReading(workflow), opts, async (page) => {
       const cdp = await page.context().newCDPSession(page);
       const markup = await readOnceThere(() => evaluateIsolated(cdp, { world: WORLD, expression }), timeoutOf(workflow));
-      return markup ? { status: "found", url: page.url(), markup } : { status: "not-found", url: page.url() };
+      return { status: "visited", visit: markup ? { url: page.url(), markup } : { url: page.url() } };
     });
   } catch (e) {
     if (opts.signal?.aborted) return { status: "visit-failed", error: "It was stopped." };

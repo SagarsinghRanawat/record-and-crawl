@@ -37,8 +37,9 @@ type Checked =
   /** The Workflow was changed while the check ran. */
   | { status: "changed" }
   /** The List selector found no entry. */
-  | { status: "no-entries" }
-  | { status: "values-differ"; replay: ReplaySummary }
+  | { status: "no-entries"; selector?: string | undefined }
+  /** `empty`: the Fields whose selector gave nothing in the marked entries. */
+  | { status: "values-differ"; replay: ReplaySummary; empty: Proposal["fields"] }
   /** The website did not serve an address the Workflow opens, so the selectors were not checked. */
   | { status: "refused-by-website"; error: string }
   /** The Replay did not get to the end: a step failed, or it was stopped. */
@@ -88,13 +89,13 @@ export async function checkProposal(
   const workflow = folder.workflow();
   if (!workflow) throw new Error(`Cannot check a Proposal for ${folder.id}: it has no Workflow yet. Record it again.`);
   const recording = folder.recording();
-  const refused = await refusalBeforeCheck(proposal, { folder, recording, opts });
+  const refused = await refusalBeforeCheck({ folder, recording, proposal, opts });
   if (refused) return refused;
 
   const fields = new Map(proposal.fields.map((field) => [field.name, field.selector]));
   const proposed = withSelectors(workflow, { list: proposal.list, fields });
   const checked = await inWindowIfRefused(
-    (headless) => replayProposed(proposed, { folder, recording, opts: { ...opts, headless } }),
+    (headless) => replayProposed(proposed, { folder, recording, proposal, opts: { ...opts, headless } }),
     opts.headless,
   );
   const opened = checked.openedWindow && { openedWindow: true as const };
@@ -110,7 +111,7 @@ export async function checkProposal(
 }
 
 /** Why the Proposal is not checked against the page at all, if it is not. */
-async function refusalBeforeCheck(proposal: Proposal, { folder, recording, opts }: CheckContext): Promise<Refused | undefined> {
+async function refusalBeforeCheck({ folder, recording, proposal, opts }: CheckContext): Promise<Refused | undefined> {
   if (folder.isApproved()) return { status: "approved" };
   if (!proposalsLeft(folder)) return { status: "no-more-proposals" };
   const problems = differencesFromMarks(proposal, recording.annotations);
@@ -122,6 +123,14 @@ async function refusalBeforeCheck(proposal: Proposal, { folder, recording, opts 
   });
   if (opts.signal?.aborted) return STOPPED;
   return nonStandard.length ? { status: "not-standard", selectors: nonStandard } : undefined;
+}
+
+/** A marked Field whose selector gave nothing: in every Item, or in the Item that agrees with a marked one on other Fields. */
+function emptyFields({ fields }: Proposal, { replay, recording }: { replay: ReplaySummary; recording: Recording }): Proposal["fields"] {
+  const isMarked = (name: string): boolean => recording.golden.some((values) => values[name]);
+  const isEmpty = (name: string): boolean =>
+    replay.items.every((item) => !item[name]) || !!replay.comparison?.mismatches.some(({ field, actual }) => field === name && !actual);
+  return fields.filter(({ name }) => isMarked(name) && isEmpty(name));
 }
 
 /** What is missing from the Proposal, or in it without being marked. */
@@ -142,11 +151,12 @@ function differencesFromMarks({ list, fields }: Proposal, annotations: Annotatio
 interface CheckContext {
   folder: RecordingFolder;
   recording: Recording;
+  proposal: Proposal;
   opts: CheckProposalOptions;
 }
 
 /** Replays the proposed Workflow without saving anything. */
-async function replayProposed(proposed: Workflow, { folder, recording, opts }: CheckContext): Promise<Passed | Refused> {
+async function replayProposed(proposed: Workflow, { folder, recording, proposal, opts }: CheckContext): Promise<Passed | Refused> {
   let found: number | undefined;
   const replay = await replayWorkflow(proposed, {
     ...opts,
@@ -159,10 +169,11 @@ async function replayProposed(proposed: Workflow, { folder, recording, opts }: C
   });
   if (opts.signal?.aborted) return STOPPED;
   if (replay.refusedByWebsite) return { status: "refused-by-website", error: replay.error ?? replay.endedText };
-  if (replay.failedStep !== undefined && replay.failedStep === listWaitId(proposed)) return { status: "no-entries" };
+  const noEntries: Refused = { status: "no-entries", selector: proposal.list };
+  if (replay.failedStep !== undefined && replay.failedStep === listWaitId(proposed)) return noEntries;
   if (!replay.endReason) return { status: "replay-failed", error: replay.error ?? replay.endedText };
-  if (!replay.items.length) return { status: "no-entries" };
-  if (!replay.comparison?.ok) return { status: "values-differ", replay };
+  if (!replay.items.length) return noEntries;
+  if (!replay.comparison?.ok) return { status: "values-differ", replay, empty: emptyFields(proposal, { replay, recording }) };
   const { list } = recording.annotations;
   return list && found !== undefined ? { status: "passed", replay, entries: { found, counted: list.count } } : { status: "passed", replay };
 }

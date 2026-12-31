@@ -8,13 +8,13 @@ const MAX_LINE = 5000;
 export const MAX_QUOTE = 60_000;
 
 /** The lines that fit in an answer of limited size, in order. A note stands for what was left out. */
-export function withinSize(lines: readonly string[]): string[] {
+export function withinSize(lines: readonly string[], maxSize = MAX_QUOTE): string[] {
   const kept: string[] = [];
   let size = 0;
   for (const line of lines) {
     const short = line.length > MAX_LINE ? `${line.slice(0, MAX_LINE)}… (cut here: ${line.length - MAX_LINE} more characters left out)` : line;
     size += short.length + 1;
-    if (size > MAX_QUOTE) return [...kept, `(${lines.length - kept.length} more lines left out: the answer is full)`];
+    if (size > maxSize) return [...kept, `(${lines.length - kept.length} more lines left out: the answer is full)`];
     kept.push(short);
   }
   return kept;
