@@ -937,7 +937,7 @@ var SiteRefusedError = class extends StepError {
 var PageClosedError = class extends Error {
   name = "PageClosedError";
   constructor(cause) {
-    super("the page was closed, or it crashed, before the visit was over. Try again, and leave its window open.", { cause });
+    super("the page was closed, or it crashed, before the visit was over. Try again.", { cause });
   }
 };
 var StopReplay = class extends Error {
@@ -1406,6 +1406,7 @@ async function replayOnPage(page2, run) {
   closeOnCrash(ctx);
   try {
     await runSteps(strategy.steps, ctx);
+    if (ctx.hasCrashed) throw new Error("the page crashed");
     if (opts.watch) await new Promise((r) => setTimeout(r, 1500));
   } catch (e) {
     keepFoundItems(e, ctx, page2);
@@ -5243,7 +5244,8 @@ var Workflows = class {
   compile(folder) {
     const compiled = compileRecording(folder);
     if (!compiled.ok) throw new Refusal(`The Recording is saved, but no Workflow could be made from it. ${compiled.error}`);
-    const warnings = compiled.warnings.map((warning) => `warning: ${warning}`);
+    const warnings = compiled.warnings.length ? [`Warnings:
+${asWebsiteData(compiled.warnings)}`] : [];
     return [`Workflow id: ${folder.id}`, this.review(folder.id), ...warnings, NEXT_STEPS].join("\n");
   }
   /** The steps in plain words and the file they are in. */

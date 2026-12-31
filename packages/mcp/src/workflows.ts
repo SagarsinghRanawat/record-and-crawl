@@ -63,7 +63,8 @@ export class Workflows {
   compile(folder: RecordingFolder): string {
     const compiled = compileRecording(folder);
     if (!compiled.ok) throw new Refusal(`The Recording is saved, but no Workflow could be made from it. ${compiled.error}`);
-    const warnings = compiled.warnings.map((warning) => `warning: ${warning}`);
+    // They may name a control by its text.
+    const warnings = compiled.warnings.length ? [`Warnings:\n${asWebsiteData(compiled.warnings)}`] : [];
     return [`Workflow id: ${folder.id}`, this.review(folder.id), ...warnings, NEXT_STEPS].join("\n");
   }
 
