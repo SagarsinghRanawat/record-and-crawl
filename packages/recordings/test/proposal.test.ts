@@ -277,6 +277,9 @@ describe("failed proposals are counted in the Recording folder", () => {
   });
 });
 
+/** On Linux, Chrome does not say that a page crashed, so nothing can react to it (issue #61). */
+const isCrashReported = process.platform !== "linux";
+
 describe("a page that is gone before the visit is over", () => {
   const launch = chromium.launch.bind(chromium);
   let browser: Browser | undefined;
@@ -295,9 +298,9 @@ describe("a page that is gone before the visit is over", () => {
   const crash = async (page: Page) => (await page.context().newCDPSession(page)).send("Page.crash").catch(() => undefined);
 
   it.each([
-    ["closed", (page: Page) => page.close()],
-    ["crashed", crash],
-  ])("says nothing about the selectors, and is no failed proposal: %s", async (_name, how) => {
+    { name: "closed", how: (page: Page) => page.close(), happens: true },
+    { name: "crashed", how: crash, happens: isCrashReported },
+  ].filter(({ happens }) => happens))("says nothing about the selectors, and is no failed proposal: $name", async ({ how }) => {
     const folder = fresh();
     const elsewhere = JSON.stringify(folder.workflow()).replaceAll(`${site.url}/announcements"`, `${site.url}/notices"`);
     folder.saveWorkflow({ ...JSON.parse(elsewhere), timeout: 20_000 });
