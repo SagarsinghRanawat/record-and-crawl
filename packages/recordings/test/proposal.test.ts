@@ -119,10 +119,17 @@ describe("a Proposal that is refused leaves the Workflow as it was", () => {
   it("selectors that are not standard CSS or XPath", async () => {
     const folder = fresh();
     const before = folder.workflow();
-    const foreign = ["aria/Subject", "text/Subject", "pierce/td", "td:visible", "tr >> td", "text=Subject", "td:has-text('a')", "//td", "xpath/td[", "javascript:alert(1)"];
-    for (const selector of foreign) {
-      expect(await checkProposal(folder, withField("subject", selector))).toEqual({ status: "not-standard", selectors: [selector] });
+    // One Proposal holds five selectors: each check starts a browser, so they go together.
+    const foreign = [
+      ["aria/Subject", "text/Subject", "pierce/td", "td:visible", "tr >> td"],
+      ["text=Subject", "td:has-text('a')", "//td", "xpath/td[", "javascript:alert(1)"],
+    ];
+    for (const selectors of foreign) {
+      const [list, ...rest] = selectors;
+      const fields = GOOD.fields.map(({ name }, i) => ({ name, selector: rest[i]! }));
+      expect(await checkProposal(folder, { list, fields })).toEqual({ status: "not-standard", selectors });
     }
+    expect(await checkProposal(folder, withField("subject", "td:visible"))).toEqual({ status: "not-standard", selectors: ["td:visible"] });
     expect(folder.workflow()).toEqual(before);
   });
 
