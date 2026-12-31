@@ -1571,9 +1571,9 @@ ${edition % 2 ? CONTACTS_TAB : ""}
 </div></body></html>`;
 }
 var OFFICES = "<div><ul><li><h3>North office</h3></li><li><h3>South office</h3></li></ul></div>";
-function announcementCardsPage(edition, hasStableClass) {
+function announcementCardsPage(edition, { hasStableClass, isWithdrawn }) {
   const id = generatedId(edition);
-  const cards2 = ANNOUNCEMENTS.map(({ subject, date }) => `<li><h3>${subject}</h3><p>${date}</p></li>`).join("\n");
+  const cards2 = (isWithdrawn ? [] : ANNOUNCEMENTS).map(({ subject, date }) => `<li><h3>${subject}</h3><p>${date}</p></li>`).join("\n");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Announcements</title></head>
 <body><h1>Announcements</h1>
@@ -2216,6 +2216,7 @@ function otherSiteOf(req) {
 }
 function announcementsServer() {
   let sessions = 0;
+  let limitedVisits = 0;
   return (req, res) => {
     const { pathname, searchParams: query } = new URL(req.url ?? "/", "http://fixture.local");
     const knownSession = /announcements=(\d+)/.exec(req.headers.cookie ?? "")?.[1];
@@ -2223,7 +2224,8 @@ function announcementsServer() {
     const sessionsPerEdition = Number(query.get("shared") ?? 1);
     res.setHeader("set-cookie", `announcements=${session}`);
     const edition = Math.floor(session / sessionsPerEdition);
-    const html = pathname === "/announcement-cards" ? announcementCardsPage(edition, query.get("class") === "stable") : announcementsPage(edition, Number(query.get("older") ?? 0));
+    const isWithdrawn = query.has("until") && ++limitedVisits > Number(query.get("until"));
+    const html = pathname === "/announcement-cards" ? announcementCardsPage(edition, { hasStableClass: query.get("class") === "stable", isWithdrawn }) : announcementsPage(edition, Number(query.get("older") ?? 0));
     send(res, 200, "text/html; charset=utf-8", html);
   };
 }
@@ -3157,12 +3159,13 @@ async function compareEntries(folder, opts = {}) {
   const workflow = folder.workflow();
   if (!workflow) throw new Error(`Cannot compare the entries of ${folder.id}: it has no Workflow yet. Record it again.`);
   const expression = `(${ENTRIES_SCRIPT}).read(${JSON.stringify(whatToFind(folder.recording()))})`;
+  const visit = () => onWorkflowPage(stepsBeforeReading(workflow), { ...opts, headless: true }, async (page2) => {
+    const cdp = await page2.context().newCDPSession(page2);
+    const markup2 = await readOnceThere(() => evaluateIsolated(cdp, { world: WORLD, expression }), timeoutOf(workflow));
+    return markup2 ? { url: page2.url(), markup: markup2 } : { url: page2.url() };
+  });
   try {
-    return await onWorkflowPage(stepsBeforeReading(workflow), { ...opts, headless: true }, async (page2) => {
-      const cdp = await page2.context().newCDPSession(page2);
-      const markup2 = await readOnceThere(() => evaluateIsolated(cdp, { world: WORLD, expression }), timeoutOf(workflow));
-      return markup2 ? { status: "found", url: page2.url(), markup: markup2 } : { status: "not-found", url: page2.url() };
-    });
+    return { status: "compared", visits: [await visit(), await visit()] };
   } catch (e) {
     if (opts.signal?.aborted) return { status: "visit-failed", error: "It was stopped." };
     if (e instanceof StepError) return { status: "visit-failed", error: e.message };
@@ -3232,7 +3235,7 @@ async function checkProposal(folder, proposal, opts = {}) {
   if (nonStandard.length) return { status: "not-standard", selectors: nonStandard };
   const fields = new Map(proposal.fields.map((field) => [field.name, field.selector]));
   const proposed = withSelectors2(workflow, { list: proposal.list, fields });
-  const checked = await replayProposed(proposed, { folder, recording, opts });
+  const checked = await replayProposed(proposed, { folder, recording, proposal, opts });
   if (checked.status !== "passed") return checked;
   if (folder.isApproved()) return { status: "approved" };
   const current2 = folder.workflow();
@@ -3262,6 +3265,11 @@ function findingsToApprove(folder, watched) {
     ...gone.map((finding) => ({ ...finding, count: 0, of: watched.items.length }))
   ];
 }
+function emptyFields({ fields }, { replay, recording }) {
+  const isMarked = (name) => recording.golden.some((values2) => values2[name]);
+  const isEmpty2 = (name) => replay.items.every((item) => !item[name]) || !!replay.comparison?.mismatches.some(({ field, actual }) => field === name && !actual);
+  return fields.filter(({ name }) => isMarked(name) && isEmpty2(name));
+}
 function differencesFromMarks({ list, fields }, annotations) {
   const marked = new Set(annotations.fields.map((field) => field.field));
   const names = fields.map((field) => field.name);
@@ -3275,7 +3283,7 @@ function differencesFromMarks({ list, fields }, annotations) {
   }
   return problems;
 }
-async function replayProposed(proposed, { folder, recording, opts }) {
+async function replayProposed(proposed, { folder, recording, proposal, opts }) {
   let found;
   const replay = await replayWorkflow2(proposed, {
     ...opts,
@@ -3288,10 +3296,11 @@ async function replayProposed(proposed, { folder, recording, opts }) {
     }
   });
   if (opts.signal?.aborted) return STOPPED;
-  if (replay.failedStep !== void 0 && replay.failedStep === listWaitId(proposed)) return { status: "no-entries" };
+  const noEntries = { status: "no-entries", selector: proposal.list };
+  if (replay.failedStep !== void 0 && replay.failedStep === listWaitId(proposed)) return noEntries;
   if (!replay.endReason) return { status: "replay-failed", error: replay.error ?? replay.endedText };
-  if (!replay.items.length) return { status: "no-entries" };
-  if (!replay.comparison?.ok) return { status: "values-differ", replay };
+  if (!replay.items.length) return noEntries;
+  if (!replay.comparison?.ok) return { status: "values-differ", replay, empty: emptyFields(proposal, { replay, recording }) };
   const { list } = recording.annotations;
   return list && found !== void 0 ? { status: "passed", replay, entries: { found, counted: list.count } } : { status: "passed", replay };
 }
@@ -4268,13 +4277,13 @@ import { z as z12 } from "zod";
 var LINE_BREAKS = /[\r\n\v\f\u0085\u2028\u2029]+/g;
 var MAX_LINE = 5e3;
 var MAX_QUOTE = 6e4;
-function withinSize(lines) {
+function withinSize(lines, maxSize = MAX_QUOTE) {
   const kept = [];
   let size = 0;
   for (const line of lines) {
     const short = line.length > MAX_LINE ? `${line.slice(0, MAX_LINE)}\u2026 (cut here: ${line.length - MAX_LINE} more characters left out)` : line;
     size += short.length + 1;
-    if (size > MAX_QUOTE) return [...kept, `(${lines.length - kept.length} more lines left out: the answer is full)`];
+    if (size > maxSize) return [...kept, `(${lines.length - kept.length} more lines left out: the answer is full)`];
     kept.push(short);
   }
   return kept;
@@ -4882,19 +4891,33 @@ function describeVisitFailure(error) {
   return `The visit did not get to the entries, so there is nothing to compare.
 ${asWebsiteData([`problem: ${error}`])}`;
 }
-function describeComparison(recording, comparison) {
-  const marks = [`page: ${comparison.url}`, ...readsLines(recording), ...markedLines(recording)];
-  if (comparison.status === "not-found") {
-    const quoted = asWebsiteData(withinSize(marks));
-    return `The marked values are not on the page in this fresh session: the website may have changed since the Recording. They were:
-${quoted}`;
-  }
-  const { list, fields } = comparison.markup;
+function describeComparison(recording, { visits }) {
+  const recorded = asWebsiteData(withinSize(recordingLines(recording), MAX_QUOTE / 3));
+  const room = (MAX_QUOTE - recorded.length) / visits.length;
+  const [first, second] = visits;
   return [
-    `Scripts and styles are left out. Long texts and attributes are shortened, an element is cut after at most ${MAX_MARKUP} characters, and the whole quote after ${MAX_QUOTE}; a note stands where that happened.`,
-    ...list ? [howSure(list), "The entries are all elements of the same kind beside each other, so a heading can be among them."] : [],
-    asWebsiteData(withinSize([...marks, ...list ? listLines(list) : [], ...fields.flatMap(fieldLines)]))
+    `Scripts and styles are left out. Long texts and attributes are shortened, an element is cut after at most ${MAX_MARKUP} characters, and all the quotes together after ${MAX_QUOTE}; a note stands where that happened.`,
+    "The page was visited twice, each time in a fresh session. A name that differs cannot be used, but two visits with the same id do not prove that it is stable.",
+    ...recording.annotations.list ? ["The entries are all elements of the same kind beside each other, so a heading can be among them."] : [],
+    "What the Recording has. Its List selectors were made by the recorder while recording: an older, third sighting of the names, not a proposal.",
+    recorded,
+    ...visitLines(first, { name: "First visit", room }),
+    ...visitLines(second, { name: "Second visit", room })
   ].join("\n");
+}
+var recordingLines = (recording) => [
+  ...readsLines(recording),
+  ...markedLines(recording),
+  ...(recording.annotations.list?.itemSelectors ?? []).map((selector) => `recorded List selector: ${JSON.stringify(selector)}`)
+];
+function visitLines({ url, markup: markup2 }, { name, room }) {
+  const page2 = `page: ${url}`;
+  if (!markup2) {
+    return [`${name}: the marked values are not on the page: the website may have changed since the Recording.`, asWebsiteData([page2])];
+  }
+  const { list, fields } = markup2;
+  const lines = [page2, ...list ? listLines(list) : [], ...fields.flatMap(fieldLines)];
+  return [`${name}: ${list ? howSure(list) : "what holds the marked values."}`, asWebsiteData(withinSize(lines, room))];
 }
 function howSure({ fits, hasRecordedText, places }) {
   if (fits > 1) {
@@ -4948,6 +4971,12 @@ function describeAccepted({ replay, confirmed, entries: entries2 }) {
   if (confirmed.length) lines.push("As you confirmed, and the person will see:", ...confirmed.map((finding) => `- ${describeFinding(finding)}`));
   return [...lines, `Items read for the check: ${replay.items.length}. Next: watch_replay.`].join("\n");
 }
+function describeValuesDiffer({ replay, empty }) {
+  const lines = empty.map(
+    ({ name, selector }) => `In a fresh session the selector ${JSON.stringify(selector)} of the Field ${name} found nothing where its marked value was expected.`
+  );
+  return [`Refused: the marked values did not come back in a fresh session. ${UNCHANGED}`, ...lines, asWebsiteData(describeReplay(replay))].join("\n");
+}
 function describeRefusal(outcome) {
   switch (outcome.status) {
     case "unconfirmed":
@@ -4963,10 +4992,9 @@ ${UNCHANGED}`;
     case "changed":
       return "Refused: the Workflow changed while the selectors were being checked. Compare the entries and propose again.";
     case "no-entries":
-      return `Refused: in a fresh session the List selector found no visible entry. Names that differ from one visit to the next cannot be used. ${UNCHANGED}`;
+      return `Refused: in a fresh session the List selector ${JSON.stringify(outcome.selector)} found no visible entry. Names that differ from one visit to the next cannot be used. ${UNCHANGED}`;
     case "values-differ":
-      return `Refused: the marked values did not come back in a fresh session. ${UNCHANGED}
-${asWebsiteData(describeReplay(outcome.replay))}`;
+      return describeValuesDiffer(outcome);
     case "replay-failed":
       return `Refused: the Replay that checks the selectors did not finish. ${UNCHANGED}
 ${asWebsiteData([`problem: ${outcome.error}`])}`;
@@ -5308,7 +5336,7 @@ function addSelectorTools(server, toolbox) {
   server.registerTool(
     "compare_entries",
     {
-      description: "Visits the page again in a fresh hidden session, and returns the markup of the marked entries, of a few others of the same List and of what is around them. Compare them to choose selectors that fit every entry and do not rest on names that look generated.",
+      description: "Visits the page twice, each time in a fresh hidden session, and returns for each visit the markup of the marked entries, of a few others of the same List and of what is around them. Compare them to choose selectors that fit every entry and use only names that stayed the same.",
       inputSchema: WorkflowId,
       annotations: { readOnlyHint: true }
     },

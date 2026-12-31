@@ -242,8 +242,8 @@ describe("comparing entries", () => {
 
     const comparison = await compareEntries(folder);
 
-    if (comparison.status !== "found") throw new Error("the marked entries were not found");
-    const { fits, places } = comparison.markup.list!;
+    if (comparison.status !== "compared") throw new Error(comparison.error);
+    const { fits, places } = comparison.visits[0].markup!.list!;
     expect(fits).toBe(1);
     const { fitting: marked, others, count } = places[0]!;
     expect(marked.map((entry) => entry.place)).toEqual([2, 3]); // after the heading row
@@ -256,6 +256,14 @@ describe("comparing entries", () => {
     const folder = fresh();
     const recording = folder.recording();
     folder.saveRecording({ ...recording, golden: recording.golden.map((item) => ({ ...item, subject: "Withdrawn" })) });
-    expect(await compareEntries(folder)).toMatchObject({ status: "not-found", url: `${site.url}/announcements` });
+    const url = `${site.url}/announcements`;
+    expect(await compareEntries(folder)).toEqual({ status: "compared", visits: [{ url }, { url }] });
+  });
+
+  it("reads each of two visits in a session of its own", async () => {
+    const comparison = await compareEntries(fresh());
+    if (comparison.status !== "compared") throw new Error(comparison.error);
+    const panelIds = comparison.visits.map(({ markup }) => /id="(tab-\w+)-0"/.exec(JSON.stringify(markup).replaceAll('\\"', '"'))?.[1]);
+    expect(new Set(panelIds).size).toBe(2);
   });
 });

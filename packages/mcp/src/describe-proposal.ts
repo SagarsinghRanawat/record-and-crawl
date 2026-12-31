@@ -9,27 +9,44 @@ type Refused = Exclude<ProposalOutcome, Accepted>;
 type FieldMarkup = MarkedMarkup["fields"][number];
 type Around = FieldMarkup["places"][number]["around"];
 type ListMarkup = NonNullable<MarkedMarkup["list"]>;
+type Compared = Extract<EntriesComparison, { status: "compared" }>;
+type Visit = Compared["visits"][number];
 
 const UNCHANGED = "The Workflow stays as it was.";
-
-type Compared = Exclude<EntriesComparison, { status: "visit-failed" }>;
 
 export function describeVisitFailure(error: string): string {
   return `The visit did not get to the entries, so there is nothing to compare.\n${asWebsiteData([`problem: ${error}`])}`;
 }
 
-export function describeComparison(recording: Recording, comparison: Compared): string {
-  const marks = [`page: ${comparison.url}`, ...readsLines(recording), ...markedLines(recording)];
-  if (comparison.status === "not-found") {
-    const quoted = asWebsiteData(withinSize(marks));
-    return `The marked values are not on the page in this fresh session: the website may have changed since the Recording. They were:\n${quoted}`;
-  }
-  const { list, fields } = comparison.markup;
+export function describeComparison(recording: Recording, { visits }: Compared): string {
+  const recorded = asWebsiteData(withinSize(recordingLines(recording), MAX_QUOTE / 3));
+  const room = (MAX_QUOTE - recorded.length) / visits.length;
+  const [first, second] = visits;
   return [
-    `Scripts and styles are left out. Long texts and attributes are shortened, an element is cut after at most ${MAX_MARKUP} characters, and the whole quote after ${MAX_QUOTE}; a note stands where that happened.`,
-    ...(list ? [howSure(list), "The entries are all elements of the same kind beside each other, so a heading can be among them."] : []),
-    asWebsiteData(withinSize([...marks, ...(list ? listLines(list) : []), ...fields.flatMap(fieldLines)])),
+    `Scripts and styles are left out. Long texts and attributes are shortened, an element is cut after at most ${MAX_MARKUP} characters, and all the quotes together after ${MAX_QUOTE}; a note stands where that happened.`,
+    "The page was visited twice, each time in a fresh session. A name that differs cannot be used, but two visits with the same id do not prove that it is stable.",
+    ...(recording.annotations.list ? ["The entries are all elements of the same kind beside each other, so a heading can be among them."] : []),
+    "What the Recording has. Its List selectors were made by the recorder while recording: an older, third sighting of the names, not a proposal.",
+    recorded,
+    ...visitLines(first, { name: "First visit", room }),
+    ...visitLines(second, { name: "Second visit", room }),
   ].join("\n");
+}
+
+const recordingLines = (recording: Recording): string[] => [
+  ...readsLines(recording),
+  ...markedLines(recording),
+  ...(recording.annotations.list?.itemSelectors ?? []).map((selector) => `recorded List selector: ${JSON.stringify(selector)}`),
+];
+
+function visitLines({ url, markup }: Visit, { name, room }: { name: string; room: number }): string[] {
+  const page = `page: ${url}`;
+  if (!markup) {
+    return [`${name}: the marked values are not on the page: the website may have changed since the Recording.`, asWebsiteData([page])];
+  }
+  const { list, fields } = markup;
+  const lines = [page, ...(list ? listLines(list) : []), ...fields.flatMap(fieldLines)];
+  return [`${name}: ${list ? howSure(list) : "what holds the marked values."}`, asWebsiteData(withinSize(lines, room))];
 }
 
 /** Whether these are the marked entries: the agent must not take a guess for a fact. */
@@ -96,6 +113,13 @@ export function describeAccepted({ replay, confirmed, entries }: Accepted): stri
   return [...lines, `Items read for the check: ${replay.items.length}. Next: watch_replay.`].join("\n");
 }
 
+function describeValuesDiffer({ replay, empty }: Extract<Refused, { status: "values-differ" }>): string {
+  const lines = empty.map(
+    ({ name, selector }) => `In a fresh session the selector ${JSON.stringify(selector)} of the Field ${name} found nothing where its marked value was expected.`,
+  );
+  return [`Refused: the marked values did not come back in a fresh session. ${UNCHANGED}`, ...lines, asWebsiteData(describeReplay(replay))].join("\n");
+}
+
 export function describeRefusal(outcome: Refused): string {
   switch (outcome.status) {
     case "unconfirmed":
@@ -109,9 +133,9 @@ export function describeRefusal(outcome: Refused): string {
     case "changed":
       return "Refused: the Workflow changed while the selectors were being checked. Compare the entries and propose again.";
     case "no-entries":
-      return `Refused: in a fresh session the List selector found no visible entry. Names that differ from one visit to the next cannot be used. ${UNCHANGED}`;
+      return `Refused: in a fresh session the List selector ${JSON.stringify(outcome.selector)} found no visible entry. Names that differ from one visit to the next cannot be used. ${UNCHANGED}`;
     case "values-differ":
-      return `Refused: the marked values did not come back in a fresh session. ${UNCHANGED}\n${asWebsiteData(describeReplay(outcome.replay))}`;
+      return describeValuesDiffer(outcome);
     case "replay-failed":
       return `Refused: the Replay that checks the selectors did not finish. ${UNCHANGED}\n${asWebsiteData([`problem: ${outcome.error}`])}`;
     default:
