@@ -12,7 +12,7 @@
  */
 import { compileDraft } from "@webcrawler/compiler";
 import { formatIssues, validateWorkflow, type Workflow, type WorkflowStep } from "@webcrawler/dsl";
-import { compareWithGolden, replayWorkflow as replayInExecutor, type EndReason, type GoldenReport, type ReplayEvent, type ReplayOptions, type Selector } from "@webcrawler/executor";
+import { compareWithGolden, StepError, replayWorkflow as replayInExecutor, type EndReason, type GoldenReport, type ReplayEvent, type ReplayOptions, type Selector } from "@webcrawler/executor";
 import { hashWorkflow, PLACEHOLDER_MARKET, type Item, type RecordingFolder } from "./folder.js";
 import type { Recording } from "./recording.js";
 
@@ -57,6 +57,8 @@ export interface ReplaySummary {
   comparison?: GoldenReport;
   /** Why it failed, in plain words. */
   error?: string;
+  /** Id of the step it failed at. */
+  failedStep?: string;
   /** Things to look at that did not stop it: from compiling, and from the Replay (such as no Items extracted). */
   warnings: string[];
   /** Selectors that found nothing this time, where another one of the same step did. */
@@ -71,6 +73,9 @@ export function compileRecording(folder: RecordingFolder): CompiledRecording {
   return compiled.ok ? { ...compiled, workflow: folder.saveWorkflow(compiled.workflow) } : compiled;
 }
 
+/** How many Items show that a Workflow works: two pages' worth. */
+export const unattendedItemLimit = (recording: Recording): number => Math.max(20, 2 * (recording.annotations.list?.count ?? 10));
+
 /**
  * The Unattended test: compiles the folder's Recording with its real market and source (unless `savedWorkflow`), keeps the Workflow, replays it
  * hidden, as a scheduled Replay runs, and keeps the result and its Items in the folder. `signal` stops it.
@@ -83,7 +88,7 @@ export async function runUnattendedTest(folder: RecordingFolder, opts: ReplayRec
   if (!compiled.ok) summary = failed(compiled.error, compiled.warnings);
   else {
     if (!saved) folder.saveWorkflow(compiled.workflow);
-    const maxItems = opts.maxItems ?? Math.max(20, 2 * (recording.annotations.list?.count ?? 10));
+    const maxItems = opts.maxItems ?? unattendedItemLimit(recording);
     summary = await replayAndCompare(compiled.workflow, recording, { ...opts, maxItems, watch: false });
     dropStaleSelectors(folder, summary);
     summary.warnings = [...compiled.warnings, ...summary.warnings];
@@ -278,7 +283,8 @@ async function replayAndCompare(
   try {
     result = await replayInExecutor(workflow, executorOptions(opts, progress));
   } catch (e) {
-    return { ...failed(`Replaying the Recording failed: ${(e as Error).message}`), workflow };
+    const summary = { ...failed(`Replaying the Recording failed: ${(e as Error).message}`), workflow };
+    return e instanceof StepError ? { ...summary, failedStep: e.stepId } : summary;
   }
   const summary: ReplaySummary = {
     ok: true,

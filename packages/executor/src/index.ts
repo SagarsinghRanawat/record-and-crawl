@@ -5,3 +5,5 @@ export * from "./replay.js";
 export * from "./golden.js";
 export * from "./window.js";
 export * from "./engine.js";
+export * from "./isolated-world.js";
+export * from "./selector-syntax.js";

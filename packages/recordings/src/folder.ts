@@ -7,6 +7,7 @@
  *   check.json           the result of the Unattended test
  *   replay.json          the result of the last Replay
  *   approval.json        the person's approval of one exact version of the Workflow
+ *   proposal.json        which exact version of the Workflow has the selectors of an accepted Proposal
  *   records.json         the Items of the last Unattended test or Replay
  *   snapshots/NNNN.html  trimmed page at each action
  *   screenshots/NNNN.png page right after each action
@@ -80,6 +81,10 @@ export type ReplayResult = z.infer<typeof ReplayResult>;
 export const Approval = z.object({ workflowHash: z.string(), at: z.string() });
 export type Approval = z.infer<typeof Approval>;
 
+/** The agent's accepted Proposal (proposal.ts). Its selectors are in the Workflow; this says in which exact version. */
+export const ProposalRecord = z.object({ accepted: z.object({ workflowHash: z.string(), at: z.string() }) });
+export type ProposalRecord = z.infer<typeof ProposalRecord>;
+
 /** Tells one version of a Workflow from any other. */
 export const hashWorkflow = (workflow: Workflow): string => createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 
@@ -143,6 +148,10 @@ export interface RecordingFolder {
   isApproved(): boolean;
   /** Keeps the person's approval of `workflow`. */
   saveApproval(workflow: Workflow): void;
+  /** The accepted Proposal. It may be of an earlier version of the Workflow. */
+  proposal(): ProposalRecord | undefined;
+  /** Keeps that `workflow` has the selectors of an accepted Proposal. */
+  saveAcceptedProposal(workflow: Workflow): void;
   /** The Items of the last Unattended test or Replay. */
   items(): Item[];
   saveItems(items: Item[]): void;
@@ -194,6 +203,7 @@ const FILES = {
   unattendedTest: { name: "check.json", format: fromSchema(UnattendedTestResult) },
   replay: { name: "replay.json", format: fromSchema(ReplayResult) },
   approval: { name: "approval.json", format: fromSchema(Approval) },
+  proposal: { name: "proposal.json", format: fromSchema(ProposalRecord) },
   items: { name: "records.json", format: fromSchema(z.array(Item)) },
 };
 type FileSpec<T> = { name: string; format: Format<T> };
@@ -273,6 +283,14 @@ function isApproved(abs: string): boolean {
   return !!workflow && readOptional(abs, FILES.approval)?.workflowHash === hashWorkflow(workflow);
 }
 
+/** Names this exact version of the Workflow, now. */
+const thisVersion = (workflow: Workflow): Approval => ({ workflowHash: hashWorkflow(workflow), at: new Date().toISOString() });
+
+function makeCaptureFolders(abs: string): void {
+  mkdirSync(join(abs, "snapshots"), { recursive: true });
+  mkdirSync(join(abs, "screenshots"), { recursive: true });
+}
+
 /** The Recording folder at `dir`. Nothing is read until asked for. */
 export function openRecordingFolder(dir: string): RecordingFolder {
   const abs = resolve(dir);
@@ -296,13 +314,12 @@ export function openRecordingFolder(dir: string): RecordingFolder {
     replay: () => optional(FILES.replay),
     saveReplay: (result) => void save(abs, FILES.replay, result),
     isApproved: () => isApproved(abs),
-    saveApproval: (workflow) => void save(abs, FILES.approval, { workflowHash: hashWorkflow(workflow), at: new Date().toISOString() }),
+    saveApproval: (workflow) => void save(abs, FILES.approval, thisVersion(workflow)),
+    proposal: () => optional(FILES.proposal),
+    saveAcceptedProposal: (workflow) => void save(abs, FILES.proposal, { accepted: thisVersion(workflow) }),
     items: () => optional(FILES.items) ?? [],
     saveItems: (items) => void save(abs, FILES.items, items),
-    prepareForCapture() {
-      mkdirSync(join(abs, "snapshots"), { recursive: true });
-      mkdirSync(join(abs, "screenshots"), { recursive: true });
-    },
+    prepareForCapture: () => makeCaptureFolders(abs),
     saveSnapshot(seq, html) {
       const snapshot = capture(`snapshots/${pad(seq)}.html`);
       writeFileSync(snapshot.file, html);

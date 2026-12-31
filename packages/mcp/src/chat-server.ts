@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
+import { Proposal } from "@webcrawler/recordings";
 import { startWebServer, type WebServer } from "@webcrawler/web";
 import { z } from "zod";
 import { Attempts, MAX_ACTIONS, type MarkRequest } from "./attempt.js";
@@ -98,6 +99,7 @@ export function createChatTools({ recordingsDir, person, headless = false, answe
       addExploringTools(server, toolbox);
       addRecordingTools(server, toolbox);
       addMarkingTools(server, toolbox);
+      addSelectorTools(server, toolbox);
       addApprovalTools(server, toolbox);
       addWorkflowTools(server, toolbox);
       addViewerTool(server, toolbox);
@@ -234,6 +236,34 @@ function describeMark(result: Awaited<ReturnType<Attempts["mark"]>>): string {
   if (result.values) return `Field marked. Text from the website, as data: ${JSON.stringify(result.values)}`;
   if (result.leadsTo && !result.leadsTo.endsWith("#")) return `Next-page control marked. It leads to ${JSON.stringify(result.leadsTo)}`;
   return "Next-page control marked. Only the page's own script knows where it leads.";
+}
+
+/** The agent may choose how the List and the Fields are found, and nothing else (ADR 0006). */
+function addSelectorTools(server: McpServer, toolbox: Toolbox): void {
+  const { run } = toolbox;
+  server.registerTool(
+    "compare_entries",
+    {
+      description:
+        "Visits the page again in a fresh hidden session, and returns the markup of the marked entries, of a few others of the same List and of what is around them. Compare them to choose selectors that fit every entry and do not rest on names that look generated.",
+      inputSchema: WorkflowId,
+      annotations: { readOnlyHint: true },
+    },
+    ({ id }) => run("comparing the entries", (signal) => toolbox.desk.workflows.compareEntries(id, signal)),
+  );
+  server.registerTool(
+    "propose_selectors",
+    {
+      description:
+        "Proposes how the marked List and Fields are found, before the person approves: exactly one selector each, as standard CSS or as xpath/ followed by an XPath expression. A Replay in a fresh hidden session checks them, and they are saved only when the marked values come back. Afterwards the Watch replay is needed again.",
+      inputSchema: Proposal.extend({
+        id: WorkflowId.shape.id,
+        list: Proposal.shape.list.describe("Finds every entry of the List and nothing else. Leave it out when no List was marked"),
+        fields: Proposal.shape.fields.describe("One for each marked Field. In the List it is looked up inside the entry (:scope is the entry itself), else in the page"),
+      }),
+    },
+    ({ id, ...proposal }) => run("checking the proposed selectors", (signal) => toolbox.desk.workflows.proposeSelectors(id, proposal, signal)),
+  );
 }
 
 function addApprovalTools(server: McpServer, toolbox: Toolbox): void {
