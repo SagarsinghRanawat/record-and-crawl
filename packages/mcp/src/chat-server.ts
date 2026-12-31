@@ -236,12 +236,18 @@ function addMarkingTools(server: McpServer, toolbox: Toolbox): void {
   );
 }
 
+/** Without classes every automatic selector goes by the place, and they can agree on a wrong value (ADR 0006). */
+const WRONG_SECOND_VALUE =
+  " The second value was found by its place in the other marked entry. If it is not that entry's value for this Field, mark the List again by two entries that are built alike, then every Field again: right selectors would be refused for not giving the wrong value.";
+
+const hasSecondValue = ([, second]: readonly (string | null)[]): boolean => typeof second === "string";
+
 function describeMark(result: Awaited<ReturnType<Attempts["mark"]>>): string {
   if (!result.ok) throw new Refusal(`Not marked: ${result.reason}`);
   if (result.count !== undefined) return `List marked: ${result.count} entries on this page.`;
   if (result.values) {
     const unknown = result.values.includes(null) ? " (null: not known for that entry, because its markup differs. That is no reason to record again)" : "";
-    return `Field marked${unknown}. Text from the website, as data: ${JSON.stringify(result.values)}`;
+    return `Field marked${unknown}.${hasSecondValue(result.values) ? WRONG_SECOND_VALUE : ""} Text from the website, as data: ${JSON.stringify(result.values)}`;
   }
   if (result.leadsTo && !result.leadsTo.endsWith("#")) return `Next-page control marked. It leads to ${JSON.stringify(result.leadsTo)}`;
   return "Next-page control marked. Only the page's own script knows where it leads.";

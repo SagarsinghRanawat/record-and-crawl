@@ -119,7 +119,10 @@ export function compareWithGolden(workflow: Workflow, run: GoldenComparison): Go
   report.ok = report.missing.length === 0 && report.mismatches.length === 0;
   if (!report.ok || !run.paths?.size) return report;
   const entries = [...run.paths].map(([item, paths]) => ({ item, paths }));
-  const candidates = matches.map((match) => entries.filter(({ item }) => mismatchesOf(match, item).length === 0));
+  const candidates = matches.map((match) => ({
+    known: match.expected,
+    entries: entries.filter(({ item }) => mismatchesOf(match, item).length === 0),
+  }));
   report.findings = findInEntries(entries, candidates);
   return report;
 }

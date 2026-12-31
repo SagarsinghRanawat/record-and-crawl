@@ -746,8 +746,24 @@ function assertNever(value) {
 import { errors } from "playwright";
 
 // packages/executor/src/entry-path.ts
-function readPath(element, root) {
-  return element.evaluate((target2, from) => {
+import { z as z3 } from "zod";
+var PathStep = z3.object({
+  tag: z3.string(),
+  /** Its class attribute; empty without one. */
+  className: z3.string(),
+  /** No sibling has the same class. */
+  hasOwnClass: z3.boolean(),
+  /** The classes of its siblings, without its own. */
+  otherClasses: z3.array(z3.string()),
+  /** Its place among the siblings with its tag, from 1, and how many of them there are, itself included. */
+  place: z3.int().min(1),
+  of: z3.int().min(1),
+  /** There is nothing beside it, not even text: it only wraps what is inside. */
+  isAlone: z3.boolean()
+});
+var Path = z3.array(PathStep).nullable();
+async function readPath(element, root) {
+  const answer2 = await element.evaluate((target2, from) => {
     const path = [];
     let current2 = target2;
     while (current2 !== from) {
@@ -773,6 +789,9 @@ function readPath(element, root) {
     }
     return path;
   }, root);
+  const read2 = Path.safeParse(answer2);
+  if (!read2.success) throw new Error("the page did not say where an element stands: a script of its own may have changed the answer", { cause: read2.error });
+  return read2.data;
 }
 function isSameByClass(a, b) {
   if (a.className && a.className === b.className) return a.hasOwnClass && b.hasOwnClass ? true : void 0;
@@ -912,8 +931,14 @@ var StepError = class extends Error {
   stepId;
   name = "StepError";
 };
-var firstLine = (e) => e.message.split("\n")[0] ?? String(e);
+var firstLine = (e) => (e instanceof Error ? e.message : String(e)).split("\n")[0];
 var SiteRefusedError = class extends StepError {
+};
+var PageClosedError = class extends Error {
+  name = "PageClosedError";
+  constructor(cause) {
+    super("the page was closed, or it crashed, before the visit was over. Try again, and leave its window open.", { cause });
+  }
 };
 var StopReplay = class extends Error {
 };
@@ -1338,14 +1363,21 @@ function engineOptions(workflow, opts, headless) {
   return engine;
 }
 function keepFoundItems(e, ctx, page2) {
-  const closed = ctx.opts.watch && page2.isClosed();
-  if (!(e instanceof StopReplay) && !ctx.opts.signal?.aborted && !closed) {
+  const isClosedByWatcher = ctx.opts.watch && page2.isClosed() && !ctx.hasCrashed;
+  if (!(e instanceof StopReplay) && !ctx.opts.signal?.aborted && !isClosedByWatcher) {
+    if (page2.isClosed() || ctx.hasCrashed) throw new PageClosedError(e);
     if (e instanceof StepError && ctx.absentPopups.length) {
       e.message += `. A pop-up did not appear this time and was skipped (${ctx.absentPopups.join(", ")}); if the site needs it, record the Workflow again`;
     }
     throw e;
   }
   if (!(e instanceof StopReplay)) ctx.ended = "stopped";
+}
+function closeOnCrash(ctx) {
+  ctx.page.once("crash", () => {
+    ctx.hasCrashed = true;
+    void ctx.page.close().catch(() => void 0);
+  });
 }
 async function replayOnPage(page2, run) {
   const { workflow, strategy, opts } = run;
@@ -1365,11 +1397,13 @@ async function replayOnPage(page2, run) {
     absentPopups: [],
     matchedSelectors: /* @__PURE__ */ new Set(),
     passedOverSelectors: /* @__PURE__ */ new Map(),
+    hasCrashed: false,
     emit: (e) => {
       events.push(e);
       opts.onEvent?.(e);
     }
   };
+  closeOnCrash(ctx);
   try {
     await runSteps(strategy.steps, ctx);
     if (opts.watch) await new Promise((r) => setTimeout(r, 1500));
@@ -1395,16 +1429,22 @@ async function replayWorkflow(workflow, opts = {}) {
   return { items, events, paths, durationMs: Date.now() - started, ended, warnings, staleSelectors: findStaleSelectors(ctx) };
 }
 function onWorkflowPage(workflow, opts, use) {
-  return runOnEngine(workflow, opts, use);
+  return runOnEngine(
+    workflow,
+    opts,
+    (page2) => use(page2).catch((e) => {
+      throw page2.isClosed() ? new PageClosedError(e) : e;
+    })
+  );
 }
 
 // packages/executor/src/entry-findings.ts
 var isWorthAsking = (finding) => finding.kind !== "empty-field" || finding.count > finding.of / 2;
 var isEmpty = (value) => !value?.trim();
-function isReadElsewhere(field, { paths }, marked) {
+function isReadElsewhere(field, { paths }, showing) {
   const path = paths.fields.get(field);
   if (path === void 0) return false;
-  return path === null || !marked.some((entry2) => {
+  return path === null || !showing.some((entry2) => {
     const markedPath = entry2.paths.fields.get(field);
     return !!markedPath && isSamePart(path, markedPath);
   });
@@ -1420,7 +1460,8 @@ function closestTogether(candidates) {
   return deepestOf(groups);
 }
 function findInEntries(entries2, candidates) {
-  const marked = closestTogether(candidates);
+  const marked = closestTogether(candidates.map((candidate) => candidate.entries));
+  const showing = (field) => marked.filter((_entry, i) => candidates[i]?.known[field] !== void 0);
   const of = entries2.length;
   const countOf = (isFound) => entries2.filter(isFound).length;
   const fields = [...new Set(entries2.flatMap(({ item }) => Object.keys(item)))];
@@ -1428,7 +1469,7 @@ function findInEntries(entries2, candidates) {
   const findings = [
     ...fields.flatMap((field) => [
       { kind: "empty-field", field, count: countOf(({ item }) => isEmpty(item[field])), of },
-      { kind: "other-part", field, count: countOf((entry2) => isReadElsewhere(field, entry2, marked)), of }
+      { kind: "other-part", field, count: countOf((entry2) => isReadElsewhere(field, entry2, showing(field))), of }
     ]),
     { kind: "outside-list", count: countOf(({ paths }) => !isInside(paths.entry, list)), of }
   ];
@@ -1493,7 +1534,10 @@ function compareWithGolden(workflow, run) {
   report.ok = report.missing.length === 0 && report.mismatches.length === 0;
   if (!report.ok || !run.paths?.size) return report;
   const entries2 = [...run.paths].map(([item, paths]) => ({ item, paths }));
-  const candidates = matches.map((match) => entries2.filter(({ item }) => mismatchesOf(match, item).length === 0));
+  const candidates = matches.map((match) => ({
+    known: match.expected,
+    entries: entries2.filter(({ item }) => mismatchesOf(match, item).length === 0)
+  }));
   report.findings = findInEntries(entries2, candidates);
   return report;
 }
@@ -2329,166 +2373,170 @@ async function startFixtureSite(opts = {}) {
 }
 
 // packages/recordings/src/recording.ts
-import { z as z3 } from "zod";
+import { z as z4 } from "zod";
 var RECORDING_FORMAT = "webcrawler.bundle/v1";
-var RecordedStep = z3.discriminatedUnion("type", [
-  z3.object({
-    type: z3.literal("navigate"),
-    url: z3.string(),
-    assertedEvents: z3.array(z3.object({ type: z3.literal("navigation"), url: z3.string().optional(), title: z3.string().optional() })).optional()
+var RecordedStep = z4.discriminatedUnion("type", [
+  z4.object({
+    type: z4.literal("navigate"),
+    url: z4.string(),
+    assertedEvents: z4.array(z4.object({ type: z4.literal("navigation"), url: z4.string().optional(), title: z4.string().optional() })).optional()
   }),
-  z3.object({
-    type: z3.literal("click"),
+  z4.object({
+    type: z4.literal("click"),
     selectors: Selectors,
     fingerprint: Fingerprint,
-    offsetX: z3.number(),
-    offsetY: z3.number(),
+    offsetX: z4.number(),
+    offsetY: z4.number(),
     /** False when the clicked element is not a link, button, form control or other clickable thing (a stray click). */
-    interactive: z3.boolean().optional(),
+    interactive: z4.boolean().optional(),
     /** True when the clicked element sat inside a dialog (`<dialog>`, role dialog or alertdialog, or aria-modal). */
-    inDialog: z3.boolean().optional(),
-    assertedEvents: z3.array(z3.object({ type: z3.literal("navigation"), url: z3.string().optional(), title: z3.string().optional() })).optional()
+    inDialog: z4.boolean().optional(),
+    assertedEvents: z4.array(z4.object({ type: z4.literal("navigation"), url: z4.string().optional(), title: z4.string().optional() })).optional()
   }),
   /** The pointer rested here and that showed what the next click needed (a menu that opens on hover). */
-  z3.object({ type: z3.literal("hover"), selectors: Selectors, fingerprint: Fingerprint }),
-  z3.object({ type: z3.literal("change"), selectors: Selectors, fingerprint: Fingerprint, value: z3.string() }),
-  z3.object({ type: z3.literal("keyDown"), key: z3.string() }),
-  z3.object({ type: z3.literal("keyUp"), key: z3.string() })
+  z4.object({ type: z4.literal("hover"), selectors: Selectors, fingerprint: Fingerprint }),
+  z4.object({ type: z4.literal("change"), selectors: Selectors, fingerprint: Fingerprint, value: z4.string() }),
+  z4.object({ type: z4.literal("keyDown"), key: z4.string() }),
+  z4.object({ type: z4.literal("keyUp"), key: z4.string() })
 ]);
-var RecordedAction = z3.object({
+var RecordedAction = z4.object({
   /** 1-based, matches snapshot/screenshot file names. */
-  seq: z3.int().min(1),
-  at: z3.number(),
-  url: z3.string(),
+  seq: z4.int().min(1),
+  at: z4.number(),
+  url: z4.string(),
   /** Visible text of the target, for humans and LLM prompts. */
-  label: z3.string().optional(),
+  label: z4.string().optional(),
   step: RecordedStep,
-  snapshot: z3.string().optional(),
-  screenshot: z3.string().optional(),
+  snapshot: z4.string().optional(),
+  screenshot: z4.string().optional(),
   /** For the person reading the Recording, e.g. why the page snapshot was skipped. */
-  note: z3.string().optional()
+  note: z4.string().optional()
 });
-var MarkedElement = z3.object({ selectors: Selectors, fingerprint: Fingerprint });
-var ListAnnotation = z3.object({
+var MarkedElement = z4.object({ selectors: Selectors, fingerprint: Fingerprint });
+var ListAnnotation = z4.object({
   itemSelectors: Selectors,
-  count: z3.int(),
-  items: z3.array(MarkedElement).length(2),
-  pageUrl: z3.string(),
-  at: z3.number()
+  count: z4.int(),
+  items: z4.array(MarkedElement).length(2),
+  pageUrl: z4.string(),
+  at: z4.number()
 });
-var FieldAnnotation = z3.object({
-  id: z3.string(),
+var FieldAnnotation = z4.object({
+  id: z4.string(),
   field: FieldName,
-  attribute: z3.string().optional(),
+  attribute: z4.string().optional(),
   selectors: Selectors,
   fingerprint: Fingerprint,
-  rawValue: z3.string().nullable(),
-  inItem: z3.boolean(),
-  itemIndex: z3.int().min(0).max(1).optional(),
+  rawValue: z4.string().nullable(),
+  inItem: z4.boolean(),
+  itemIndex: z4.int().min(0).max(1).optional(),
   /** Selectors relative to the list item. Empty = the item element itself. */
-  relativeSelectors: z3.array(z3.array(z3.string())).optional(),
+  relativeSelectors: z4.array(z4.array(z4.string())).optional(),
   /** The value in the other marked entry. Null: it has none. Absent: not known. */
-  otherItemRawValue: z3.string().nullable().optional(),
+  otherItemRawValue: z4.string().nullable().optional(),
   /** Custom schema: download this link as a file. */
-  file: z3.boolean().optional(),
-  at: z3.number()
+  file: z4.boolean().optional(),
+  at: z4.number()
 });
-var NextPageAnnotation = z3.object({
+var NextPageAnnotation = z4.object({
   selectors: Selectors,
   fingerprint: Fingerprint,
-  text: z3.string().optional(),
+  text: z4.string().optional(),
   /** Address the control leads to. Absent when only the page's own script knows, and in Recordings from before it. */
-  leadsTo: z3.string().optional(),
-  at: z3.number()
+  leadsTo: z4.string().optional(),
+  at: z4.number()
 });
-var Annotations = z3.object({
+var Annotations = z4.object({
   /** Field schema of the Recording (ADR 0002). Recordings from before it are filings. */
-  schema: z3.enum(FIELD_SCHEMAS).default("filings"),
+  schema: z4.enum(FIELD_SCHEMAS).default("filings"),
   list: ListAnnotation.nullable(),
-  fields: z3.array(FieldAnnotation),
+  fields: z4.array(FieldAnnotation),
   nextPage: NextPageAnnotation.nullable(),
   dedupeKey: FieldName.nullable()
 });
-var Recording = z3.object({
-  bundleFormat: z3.literal(RECORDING_FORMAT),
-  createdAt: z3.string(),
-  startUrl: z3.string(),
-  finalUrl: z3.string(),
-  title: z3.string(),
-  viewport: z3.object({ width: z3.int(), height: z3.int() }),
-  browser: z3.object({ name: z3.string(), version: z3.string() }),
-  selectorAttribute: z3.string().optional(),
+var Recording = z4.object({
+  bundleFormat: z4.literal(RECORDING_FORMAT),
+  createdAt: z4.string(),
+  startUrl: z4.string(),
+  finalUrl: z4.string(),
+  title: z4.string(),
+  viewport: z4.object({ width: z4.int(), height: z4.int() }),
+  browser: z4.object({ name: z4.string(), version: z4.string() }),
+  selectorAttribute: z4.string().optional(),
   /** How the browser identified itself while recording; the Workflow keeps it for every Replay. */
   request: RequestIdentity.optional(),
-  actions: z3.array(RecordedAction),
+  actions: z4.array(RecordedAction),
   annotations: Annotations,
   /** Raw (untransformed) field values of the marked list items, item 1 first. */
-  golden: z3.array(z3.record(z3.string(), z3.string().nullable())),
-  files: z3.object({ har: z3.string(), trace: z3.string().optional() }),
-  status: z3.enum(["finished", "aborted"])
+  golden: z4.array(z4.record(z4.string(), z4.string().nullable())),
+  files: z4.object({ har: z4.string(), trace: z4.string().optional() }),
+  status: z4.enum(["finished", "aborted"])
 });
 
 // packages/recordings/src/folder.ts
 import { existsSync as existsSync3, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, join as join2, resolve } from "node:path";
-import { z as z4 } from "zod";
+import { z as z5 } from "zod";
 var PLACEHOLDER_MARKET = "ZZ";
-var RecordingMetadata = z4.object({
-  url: z4.string(),
+var RecordingMetadata = z5.object({
+  url: z5.string(),
   /** Market: ISO 3166-1 alpha-2, upper case. The on-disk key keeps its old name. */
-  country: z4.string().regex(/^[A-Z]{2}$/),
-  source: z4.string(),
-  schema: z4.enum(FIELD_SCHEMAS),
-  createdAt: z4.string(),
+  country: z5.string().regex(/^[A-Z]{2}$/),
+  source: z5.string(),
+  schema: z5.enum(FIELD_SCHEMAS),
+  createdAt: z5.string(),
   /** Present when an agent made the Recording for a person. Never copied into the Workflow. */
-  agent: z4.object({
+  agent: z5.object({
     /** What the person asked for, in their words. */
-    asked: z4.string(),
+    asked: z5.string(),
     /** The Item limit the agent stated before it started. */
-    maxItems: z4.int().min(1)
+    maxItems: z5.int().min(1)
   }).optional()
 });
-var UnattendedTestResult = z4.object({
-  ok: z4.boolean(),
-  records: z4.int().min(0),
-  pages: z4.int().min(0),
+var UnattendedTestResult = z5.object({
+  ok: z5.boolean(),
+  records: z5.int().min(0),
+  pages: z5.int().min(0),
   /** It stopped at its Item limit, so there may be more. */
-  capped: z4.boolean(),
+  capped: z5.boolean(),
   /** Why it failed, in plain words. */
-  error: z4.string().optional(),
-  warnings: z4.array(z4.string())
+  error: z5.string().optional(),
+  warnings: z5.array(z5.string())
 });
-var ReplayResult = z4.object({
-  records: z4.int().min(0),
-  pages: z4.int().min(0),
+var ReplayResult = z5.object({
+  records: z5.int().min(0),
+  pages: z5.int().min(0),
   /** Why it stopped, in plain words. */
-  ended: z4.string().optional(),
+  ended: z5.string().optional(),
   /** Plain-word warnings, such as no Items extracted. */
-  warnings: z4.array(z4.string()).optional(),
-  durationMs: z4.number().min(0),
+  warnings: z5.array(z5.string()).optional(),
+  durationMs: z5.number().min(0),
   /** The Items matched the values the person marked. */
-  goldenOk: z4.boolean(),
-  at: z4.string()
+  goldenOk: z5.boolean(),
+  at: z5.string()
 });
-var VersionStamp = z4.object({ workflowHash: z4.string(), at: z4.string() });
+var VersionStamp = z5.object({ workflowHash: z5.string(), at: z5.string() });
 var Approval = VersionStamp;
-var counts = { count: z4.int().min(0), of: z4.int().min(1) };
-var SavedFinding = z4.discriminatedUnion("kind", [
-  z4.object({ kind: z4.literal("empty-field"), field: z4.string(), ...counts }),
-  z4.object({ kind: z4.literal("other-part"), field: z4.string(), ...counts }),
-  z4.object({ kind: z4.literal("outside-list"), ...counts })
+var counts = { count: z5.int().min(0), of: z5.int().min(1) };
+var SavedFinding = z5.discriminatedUnion("kind", [
+  z5.object({ kind: z5.literal("empty-field"), field: z5.string(), ...counts }),
+  z5.object({ kind: z5.literal("other-part"), field: z5.string(), ...counts }),
+  z5.object({ kind: z5.literal("outside-list"), ...counts })
 ]);
-var ProposalRecord = z4.object({
+var ProposalRecord = z5.object({
   /** The accepted one. Its selectors are in the Workflow; this says in which exact version, and what the agent confirmed. */
-  accepted: VersionStamp.extend({ confirmed: z4.array(SavedFinding).default([]) }).optional(),
+  accepted: VersionStamp.extend({ confirmed: z5.array(SavedFinding).default([]) }).optional(),
   /** What the agent was asked last, and the version the Workflow would have with the selectors it was asked about. */
-  asked: VersionStamp.extend({ findings: z4.array(SavedFinding) }).optional(),
+  asked: VersionStamp.extend({
+    findings: z5.array(SavedFinding),
+    /** A Proposal was turned down after the question, which can still be answered. */
+    hasFailedSince: z5.boolean().default(false)
+  }).optional(),
   /** How many the check has turned down since the accepted one. A question is not one of them. */
-  failed: z4.int().min(0).default(0)
+  failed: z5.int().min(0).default(0)
 });
 var hashWorkflow = (workflow) => createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
-var Item = z4.record(z4.string(), z4.string().nullable());
+var Item = z5.record(z5.string(), z5.string().nullable());
 var RecordingFolderError = class extends Error {
   constructor(file, message) {
     super(message);
@@ -2515,7 +2563,7 @@ var FILES = {
   replay: { name: "replay.json", format: fromSchema(ReplayResult) },
   approval: { name: "approval.json", format: fromSchema(Approval) },
   proposal: { name: "proposal.json", format: fromSchema(ProposalRecord) },
-  items: { name: "records.json", format: fromSchema(z4.array(Item)) }
+  items: { name: "records.json", format: fromSchema(z5.array(Item)) }
 };
 var pad2 = (n) => String(n).padStart(4, "0");
 var slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40).replace(/-$/, "") || "recording";
@@ -2570,10 +2618,11 @@ function proposalFile(abs) {
       const record = read2();
       if (record?.accepted) write2({ ...record, accepted: { ...record.accepted, ...stampOf(workflow) } });
     },
-    saveProposalQuestion: (proposed, findings) => write2({ failed: 0, ...read2(), asked: { ...stampOf(proposed), findings } }),
+    saveProposalQuestion: (proposed, findings) => write2({ failed: 0, ...read2(), asked: { ...stampOf(proposed), findings, hasFailedSince: false } }),
     saveFailedProposal: () => {
       const record = read2();
-      write2({ ...record, failed: (record?.failed ?? 0) + 1 });
+      const asked = record?.asked && { ...record.asked, hasFailedSince: true };
+      write2({ ...record, asked, failed: (record?.failed ?? 0) + 1 });
     }
   };
 }
@@ -2996,20 +3045,23 @@ async function replayRecording(folder, opts = {}) {
 function replayWorkflow2(workflow, opts = {}) {
   return replayAndCompare(workflow, opts.comparedWith, opts);
 }
-function describeReplay(s) {
+var describeReplay = (s) => replayLines(s).map((line) => line.text);
+function replayLines(s) {
   const lines = [];
+  const own = (text2) => lines.push({ text: text2, isFromWebsite: false });
+  const website = (text2) => lines.push({ text: text2, isFromWebsite: true });
   if (s.endReason) {
     const n = `${s.items.length}${s.capped ? "+" : ""}`;
-    lines.push(`${n} Item${n === "1" ? "" : "s"} from ${s.pages} page${s.pages === 1 ? "" : "s"} in ${(s.durationMs / 1e3).toFixed(1)} s`);
-    lines.push(`Ended: ${s.endedText}`);
+    own(`${n} Item${n === "1" ? "" : "s"} from ${s.pages} page${s.pages === 1 ? "" : "s"} in ${(s.durationMs / 1e3).toFixed(1)} s`);
+    own(`Ended: ${s.endedText}`);
   }
   if (s.comparison) {
-    if (s.comparison.ok) lines.push(`\u2713 your ${s.comparison.checked} marked Items match`);
-    for (const k of s.comparison.missing) lines.push(`\u2717 marked Item ${k ?? "(no key)"} was not found`);
-    for (const m of s.comparison.mismatches) lines.push(`\u2717 ${m.field}: expected ${JSON.stringify(m.expected)}, got ${JSON.stringify(m.actual)}`);
+    if (s.comparison.ok) own(`\u2713 your ${s.comparison.checked} marked Items match`);
+    for (const k of s.comparison.missing) website(`\u2717 marked Item ${k ?? "(no key)"} was not found`);
+    for (const m of s.comparison.mismatches) website(`\u2717 ${m.field}: expected ${JSON.stringify(m.expected)}, got ${JSON.stringify(m.actual)}`);
   }
-  if (s.error) lines.push(`\u2717 ${s.error}`);
-  for (const w of s.warnings) lines.push(`warning: ${w}`);
+  if (s.error) (s.endReason ? own : website)(`\u2717 ${s.error}`);
+  for (const w of s.warnings) own(`warning: ${w}`);
   return lines;
 }
 function compile(folder, recording) {
@@ -3108,7 +3160,7 @@ async function replayAndCompare(workflow, recording, opts) {
   try {
     result = await replayWorkflow(workflow, executorOptions(opts, progress));
   } catch (e) {
-    const summary2 = { ...failed(`Replaying the Recording failed: ${e.message}`), workflow };
+    const summary2 = { ...failed(`Replaying the Recording failed: ${e instanceof Error ? e.message : String(e)}`), workflow };
     if (!(e instanceof StepError)) return summary2;
     return { ...summary2, failedStep: e.stepId, refusedByWebsite: e instanceof SiteRefusedError };
   }
@@ -3132,12 +3184,13 @@ async function replayAndCompare(workflow, recording, opts) {
 // packages/recordings/src/compare-entries.ts
 import { readFileSync as readFileSync2 } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { z as z5 } from "zod";
+import { z as z6 } from "zod";
 
 // packages/recordings/src/in-window.ts
+var REFUSED = "refused-by-website";
 async function inWindowIfRefused(visit, keepHidden = false) {
   const hidden = await visit(true);
-  if (hidden.status !== "refused-by-website") return hidden;
+  if (hidden.status !== REFUSED) return hidden;
   return { ...await visit(keepHidden), openedWindow: true };
 }
 
@@ -3198,14 +3251,14 @@ var WORLD = "webcrawler-entries";
 var MAX_MARKUP = 4e3;
 var LOOK_AGAIN_MS = 350;
 var BETTER_FIT_WAIT_MS = 5e3;
-var Around = z5.object({ leftOut: z5.int(), tags: z5.array(z5.object({ tag: z5.string(), place: z5.int(), of: z5.int() })) });
-var EntryMarkup = z5.object({ place: z5.int(), markup: z5.string() });
-var ListPlace = z5.object({ around: Around, count: z5.int(), fitting: z5.array(EntryMarkup), others: z5.array(EntryMarkup) });
-var MarkedMarkup = z5.object({
+var Around = z6.object({ leftOut: z6.int(), tags: z6.array(z6.object({ tag: z6.string(), place: z6.int(), of: z6.int() })) });
+var EntryMarkup = z6.object({ place: z6.int(), markup: z6.string() });
+var ListPlace = z6.object({ around: Around, count: z6.int(), fitting: z6.array(EntryMarkup), others: z6.array(EntryMarkup) });
+var MarkedMarkup = z6.object({
   /** Null without a List. More than one fit: the Recording does not tell which are the marked entries. */
-  list: z5.object({ fits: z5.int().min(1), hasRecordedText: z5.boolean(), places: z5.array(ListPlace) }).nullable(),
+  list: z6.object({ fits: z6.int().min(1), hasRecordedText: z6.boolean(), places: z6.array(ListPlace) }).nullable(),
   /** The marked Fields outside the List, each with how many elements hold its value, and the first few. */
-  fields: z5.array(z5.object({ name: z5.string(), count: z5.int(), places: z5.array(z5.object({ around: Around, markup: z5.string() })) }))
+  fields: z6.array(z6.object({ name: z6.string(), count: z6.int(), places: z6.array(z6.object({ around: Around, markup: z6.string() })) }))
 });
 async function compareEntries(folder, opts = {}) {
   const workflow = folder.workflow();
@@ -3229,7 +3282,7 @@ async function visitEntries(workflow, expression, opts) {
   } catch (e) {
     if (opts.signal?.aborted) return { status: "visit-failed", error: "It was stopped." };
     if (e instanceof SiteRefusedError) return { status: "refused-by-website", error: e.message };
-    if (e instanceof StepError) return { status: "visit-failed", error: e.message };
+    if (e instanceof StepError || e instanceof PageClosedError) return { status: "visit-failed", error: e.message };
     throw e;
   }
 }
@@ -3266,26 +3319,25 @@ function markedValues(fields, values2) {
 }
 
 // packages/recordings/src/proposal.ts
-import { z as z6 } from "zod";
-var ProposedSelector = z6.string().min(1).max(1e3);
-var Proposal = z6.strictObject({
+import { z as z7 } from "zod";
+var ProposedSelector = z7.string().min(1).max(1e3);
+var Proposal = z7.strictObject({
   /** Finds every entry of the List. Only when a List was marked. */
   list: ProposedSelector.optional(),
   /** One for each marked Field. A Field in the List is looked up inside its entry, any other in the page. */
-  fields: z6.array(z6.strictObject({ name: z6.string(), selector: ProposedSelector }))
+  fields: z7.array(z7.strictObject({ name: z7.string(), selector: ProposedSelector }))
 });
 var MAX_FAILED_PROPOSALS = 3;
-var Confirmation = z6.discriminatedUnion("kind", [
-  z6.strictObject({ kind: z6.literal("empty-field"), field: z6.string() }),
-  z6.strictObject({ kind: z6.literal("other-part"), field: z6.string() }),
-  z6.strictObject({ kind: z6.literal("outside-list") })
+var Confirmation = z7.discriminatedUnion("kind", [
+  z7.strictObject({ kind: z7.literal("empty-field"), field: z7.string() }),
+  z7.strictObject({ kind: z7.literal("other-part"), field: z7.string() }),
+  z7.strictObject({ kind: z7.literal("outside-list") })
 ]);
 var STOPPED = { status: "replay-failed", error: "It was stopped." };
 var proposalsLeft = (folder) => Math.max(0, MAX_FAILED_PROPOSALS - (folder.proposal()?.failed ?? 0));
 function hasUnresolvedFailure(folder) {
-  const record = folder.proposal();
   const workflow = folder.workflow();
-  return !!record?.failed && !!workflow && record.accepted?.workflowHash !== hashWorkflow(workflow);
+  return !!folder.proposal()?.failed && !!workflow && !acceptedProposal(folder, workflow);
 }
 var isFailedProposal = ({ status }) => status === "no-entries" || status === "values-differ";
 async function checkProposal(folder, proposal, opts = {}) {
@@ -3708,16 +3760,16 @@ async function startWebServer(opts = {}) {
 }
 
 // packages/mcp/src/chat-server.ts
-import { z as z13 } from "zod";
+import { z as z14 } from "zod";
 
 // packages/recorder/src/session.ts
 import { setTimeout as sleep2 } from "node:timers/promises";
 import { readFileSync as readFileSync4 } from "node:fs";
-import { z as z10 } from "zod";
+import { z as z11 } from "zod";
 
 // packages/recorder/src/agent-marks.ts
-import { z as z7 } from "zod";
-var Inspected = z7.union([z7.object({ problem: z7.string() }), z7.object({ value: z7.string().nullable(), leadsTo: z7.string().nullable() })]);
+import { z as z8 } from "zod";
+var Inspected = z8.union([z8.object({ problem: z8.string() }), z8.object({ value: z8.string().nullable(), leadsTo: z8.string().nullable() })]);
 var websiteOf = (address) => new URL(address).host.replace(/^www\./, "");
 function toToolbarRequest(request) {
   if (request.kind === "list") return { kind: request.kind, targets: request.targets };
@@ -3760,34 +3812,34 @@ function describeMark(mark) {
 
 // packages/recorder/src/channel.ts
 import { randomBytes } from "node:crypto";
-import { z as z8 } from "zod";
+import { z as z9 } from "zod";
 var CHANNEL_NAME = "__wcChannel";
 var newChannelToken = () => randomBytes(24).toString("base64url");
-var offset = z8.unknown().transform((v) => typeof v === "number" && Number.isFinite(v) ? v : 0);
-var ActionPayload = z8.object({
-  step: z8.preprocess(
+var offset = z9.unknown().transform((v) => typeof v === "number" && Number.isFinite(v) ? v : 0);
+var ActionPayload = z9.object({
+  step: z9.preprocess(
     (s) => s && typeof s === "object" && s.type === "click" ? { ...s, offsetX: offset.parse(s.offsetX), offsetY: offset.parse(s.offsetY) } : s,
     RecordedStep
   ),
-  url: z8.string(),
-  label: z8.string().optional(),
-  dom: z8.string().optional()
+  url: z9.string(),
+  label: z9.string().optional(),
+  dom: z9.string().optional()
 });
-var MarkPayload = z8.discriminatedUnion("kind", [
-  z8.object({ kind: z8.literal("list"), value: ListAnnotation, meta: z8.object({ sameItem: z8.boolean().optional() }).optional() }),
-  z8.object({ kind: z8.literal("field"), value: FieldAnnotation }),
-  z8.object({ kind: z8.literal("nextPage"), value: NextPageAnnotation }),
+var MarkPayload = z9.discriminatedUnion("kind", [
+  z9.object({ kind: z9.literal("list"), value: ListAnnotation, meta: z9.object({ sameItem: z9.boolean().optional() }).optional() }),
+  z9.object({ kind: z9.literal("field"), value: FieldAnnotation }),
+  z9.object({ kind: z9.literal("nextPage"), value: NextPageAnnotation }),
   /** "" means all values (custom schema). */
-  z8.object({ kind: z8.literal("dedupeKey"), value: z8.union([z8.literal(""), FieldName]), explicit: z8.boolean().optional() })
+  z9.object({ kind: z9.literal("dedupeKey"), value: z9.union([z9.literal(""), FieldName]), explicit: z9.boolean().optional() })
 ]);
-var Empty = z8.object({}).optional();
-var messageSchema = (token) => z8.discriminatedUnion("kind", [
-  z8.object({ token: z8.literal(token), kind: z8.literal("action"), payload: ActionPayload }),
-  z8.object({ token: z8.literal(token), kind: z8.literal("mark"), payload: MarkPayload }),
-  z8.object({ token: z8.literal(token), kind: z8.literal("state"), payload: Empty }),
-  z8.object({ token: z8.literal(token), kind: z8.literal("finish"), payload: Empty }),
-  z8.object({ token: z8.literal(token), kind: z8.literal("stop"), payload: Empty }),
-  z8.object({ token: z8.literal(token), kind: z8.literal("coach"), payload: z8.object({ button: z8.string() }) })
+var Empty = z9.object({}).optional();
+var messageSchema = (token) => z9.discriminatedUnion("kind", [
+  z9.object({ token: z9.literal(token), kind: z9.literal("action"), payload: ActionPayload }),
+  z9.object({ token: z9.literal(token), kind: z9.literal("mark"), payload: MarkPayload }),
+  z9.object({ token: z9.literal(token), kind: z9.literal("state"), payload: Empty }),
+  z9.object({ token: z9.literal(token), kind: z9.literal("finish"), payload: Empty }),
+  z9.object({ token: z9.literal(token), kind: z9.literal("stop"), payload: Empty }),
+  z9.object({ token: z9.literal(token), kind: z9.literal("coach"), payload: z9.object({ button: z9.string() }) })
 ]);
 var MESSAGE_MAX_BYTES = 1024 * 1024;
 function sizeWithoutSnapshot(raw) {
@@ -3814,11 +3866,11 @@ function channelReader(token) {
 }
 
 // packages/recorder/src/world.ts
-import { z as z9 } from "zod";
+import { z as z10 } from "zod";
 var WORLD2 = "webcrawler-recorder";
 var BINDING = "__wcSend";
-var Call = z9.object({ id: z9.int(), message: z9.unknown() });
-var FrameOfContext = z9.object({ frameId: z9.string() });
+var Call = z10.object({ id: z10.int(), message: z10.unknown() });
+var FrameOfContext = z10.object({ frameId: z10.string() });
 var CHANNEL_SCRIPT = `
   if (window.top === window && !window.__wcAnswer) {
     const waiting = new Map();
@@ -3920,7 +3972,7 @@ var NAV_ATTRIBUTION_MS = 2e3;
 var SCREENSHOT_TIMEOUT_MS = 5e3;
 var CONTEXT_CLOSE_TIMEOUT_MS = 1e4;
 var megabytes2 = (bytes) => String(Number((bytes / (1024 * 1024)).toPrecision(3)));
-var Viewport = z10.object({ width: z10.int(), height: z10.int() });
+var Viewport = z11.object({ width: z11.int(), height: z11.int() });
 async function startRecording(opts) {
   const settings = readSettings();
   const folder = openRecordingFolder(opts.outDir);
@@ -4111,7 +4163,7 @@ async function markForAgent(s, request, page2) {
     return refusal;
   };
   try {
-    const made = z10.object({ error: z10.string().optional() }).parse(await s.world.ask(page2, "agentMark", toToolbarRequest(request)));
+    const made = z11.object({ error: z11.string().optional() }).parse(await s.world.ask(page2, "agentMark", toToolbarRequest(request)));
     return made.error ? { ok: false, reason: made.error } : kept;
   } catch (e) {
     return { ok: false, reason: e.message };
@@ -4271,7 +4323,7 @@ import { setTimeout as sleep5 } from "node:timers/promises";
 
 // packages/mcp/src/page-actions.ts
 import { setTimeout as sleep3 } from "node:timers/promises";
-import { z as z11 } from "zod";
+import { z as z12 } from "zod";
 
 // packages/mcp/src/refusal.ts
 var Refusal = class extends Error {
@@ -4279,13 +4331,13 @@ var Refusal = class extends Error {
 };
 
 // packages/mcp/src/page-actions.ts
-var Reference = z11.string().describe("The element's reference in the page outline, such as e12");
-var PageAction = z11.discriminatedUnion("kind", [
-  z11.object({ kind: z11.literal("click"), ref: Reference }),
-  z11.object({ kind: z11.literal("hover"), ref: Reference }).describe("Rest the pointer on it, for a menu that opens by itself"),
-  z11.object({ kind: z11.literal("type"), ref: Reference, text: z11.string().max(300), enter: z11.boolean().optional().describe("Press Enter after it") }).describe("Replace what a text box holds. Not for passwords or payment details."),
-  z11.object({ kind: z11.literal("choose"), ref: Reference, option: z11.string() }).describe("Choose an option of a select, by its text"),
-  z11.object({ kind: z11.literal("press"), key: z11.enum(["Escape", "PageDown", "End"]) }).describe("Only while exploring: these keys are not recorded")
+var Reference = z12.string().describe("The element's reference in the page outline, such as e12");
+var PageAction = z12.discriminatedUnion("kind", [
+  z12.object({ kind: z12.literal("click"), ref: Reference }),
+  z12.object({ kind: z12.literal("hover"), ref: Reference }).describe("Rest the pointer on it, for a menu that opens by itself"),
+  z12.object({ kind: z12.literal("type"), ref: Reference, text: z12.string().max(300), enter: z12.boolean().optional().describe("Press Enter after it") }).describe("Replace what a text box holds. Not for passwords or payment details."),
+  z12.object({ kind: z12.literal("choose"), ref: Reference, option: z12.string() }).describe("Choose an option of a select, by its text"),
+  z12.object({ kind: z12.literal("press"), key: z12.enum(["Escape", "PageDown", "End"]) }).describe("Only while exploring: these keys are not recorded")
 ]);
 var POINTER_REST_MS = 300;
 var KEY_DELAY_MS = 25;
@@ -4357,7 +4409,7 @@ async function choose(page2, view, { ref, option }) {
 // packages/mcp/src/page-view.ts
 import { readFileSync as readFileSync5 } from "node:fs";
 import { setTimeout as sleep4 } from "node:timers/promises";
-import { z as z12 } from "zod";
+import { z as z13 } from "zod";
 
 // packages/mcp/src/website-data.ts
 var LINE_BREAKS = /[\r\n\v\f\u0085\u2028\u2029]+/g;
@@ -4386,23 +4438,23 @@ var SETTLE_MS = 350;
 var SETTLE_LIMIT_MS = 1e4;
 var MAX_CHANGES_SHOWN = 80;
 var MAX_GONE_SHOWN = 10;
-var OutlineLine = z12.object({
-  depth: z12.int(),
-  selector: z12.string().nullable(),
-  role: z12.string(),
-  text: z12.string(),
-  notes: z12.array(z12.string())
+var OutlineLine = z13.object({
+  depth: z13.int(),
+  selector: z13.string().nullable(),
+  role: z13.string(),
+  text: z13.string(),
+  notes: z13.array(z13.string())
 });
-var Outline = z12.object({ lines: z12.array(OutlineLine), cut: z12.boolean() });
-var Described = z12.object({
-  role: z12.string(),
-  text: z12.string(),
-  isSecret: z12.boolean(),
-  isFile: z12.boolean(),
-  opensTab: z12.boolean(),
+var Outline = z13.object({ lines: z13.array(OutlineLine), cut: z13.boolean() });
+var Described = z13.object({
+  role: z13.string(),
+  text: z13.string(),
+  isSecret: z13.boolean(),
+  isFile: z13.boolean(),
+  opensTab: z13.boolean(),
   /** For a drop-down and a wanted option: whether it is chosen already, can be chosen, or is not there. Else null. */
-  choice: z12.enum(["chosen", "offered", "missing"]).nullable(),
-  options: z12.array(z12.string())
+  choice: z13.enum(["chosen", "offered", "missing"]).nullable(),
+  options: z13.array(z13.string())
 }).nullable();
 var References = class {
   byKey = /* @__PURE__ */ new Map();
@@ -4471,7 +4523,7 @@ ${this.quote(changes)}`;
   }
   /** Until `key` is pressed, makes this option the only one of the drop-down that the key can choose. */
   async offerOnly(select, option, key) {
-    const isOffered = z12.boolean().parse(await this.evaluate("offerOnly", { selector: select.selector, option, key }));
+    const isOffered = z13.boolean().parse(await this.evaluate("offerOnly", { selector: select.selector, option, key }));
     if (!isOffered) throw new Refusal(`The option ${JSON.stringify(option)} is no longer in the drop-down. Look at the page again.`);
   }
   show(line) {
@@ -4509,7 +4561,7 @@ ${asWebsiteData(lines)}`;
     try {
       return Outline.parse(await this.evaluate("read", request));
     } catch (e) {
-      if (this.page.isClosed() || e instanceof z12.ZodError) throw e;
+      if (this.page.isClosed() || e instanceof z13.ZodError) throw e;
       return void 0;
     }
   }
@@ -4963,7 +5015,7 @@ function describeFinding(finding) {
     case "empty-field":
       return `The Field ${finding.field} is empty in ${counted}.`;
     case "other-part":
-      return `The Field ${finding.field} is read from another part of the entry than in the marked ones, in ${counted}.`;
+      return `The Field ${finding.field} is read from another part of the entry than its marked value, in ${counted}.`;
     case "outside-list":
       return `${counted} lie outside the part of the page that holds the marked ones.`;
     default:
@@ -4971,8 +5023,21 @@ function describeFinding(finding) {
   }
 }
 
+// packages/mcp/src/describe-replay.ts
+function quoteReplay(replay) {
+  const lines = replayLines(replay);
+  const textOf = (fromWebsite) => lines.filter((line) => line.isFromWebsite === fromWebsite).map((line) => line.text);
+  const quoted = textOf(true);
+  return [
+    ...replay.endReason ? [] : ["\u2717 The Replay did not finish."],
+    ...textOf(false),
+    ...quoted.length ? [asWebsiteData(quoted)] : []
+  ].join("\n");
+}
+
 // packages/mcp/src/describe-proposal.ts
 var UNCHANGED = "The Workflow stays as it was.";
+var TRY_AGAIN = "Try again; if a window opens for it, ask the person to leave it open. If it goes wrong once more, tell them.";
 var STOP = "No more proposals are accepted for this Recording. Stop, and tell the person what you tried and that they can record again or show the steps themselves.";
 var LAST_FAILED = "Your last proposal failed. This Workflow has the automatic selectors, not ones you proposed. Get a proposal accepted, or tell the person that none was.";
 var NO_MORE = `${MAX_FAILED_PROPOSALS} proposals have failed. ${STOP}`;
@@ -4980,7 +5045,7 @@ var WINDOW_OPENED = "The website refused the hidden browser, so this was tried a
 var noteWindow = ({ openedWindow }, answer2) => openedWindow ? `${WINDOW_OPENED}
 ${answer2}` : answer2;
 function describeVisitFailure({ status, error }) {
-  const what = status === "refused-by-website" ? "The website refused the visit, so there is nothing to compare." : "The visit did not get to the entries, so there is nothing to compare.";
+  const what = status === "refused-by-website" ? "The website refused the visit, so there is nothing to compare." : `The visit did not get to the entries, so there is nothing to compare. ${TRY_AGAIN}`;
   return `${what}
 ${asWebsiteData([`problem: ${error}`])}`;
 }
@@ -5068,11 +5133,11 @@ function describeValuesDiffer({ replay, empty }) {
   const lines = empty.map(
     ({ name, selector }) => `In a fresh session the selector ${JSON.stringify(selector)} of the Field ${name} found nothing where its marked value was expected.`
   );
-  return [`Refused: the marked values did not come back in a fresh session. ${UNCHANGED}`, ...lines, asWebsiteData(describeReplay(replay))].join("\n");
+  return [`Refused: the marked values did not come back in a fresh session. ${UNCHANGED}`, ...lines, quoteReplay(replay)].join("\n");
 }
 function describeNotAccepted(record) {
   if (record && record.failed >= MAX_FAILED_PROPOSALS) return NO_MORE;
-  if (record?.asked) {
+  if (record?.asked && !record.asked.hasFailedSince) {
     return "propose_selectors asked you about selectors you proposed, and you have not confirmed that. Call it again: with other selectors, or with the same ones and what you confirm.";
   }
   if (record?.failed) return LAST_FAILED;
@@ -5107,7 +5172,7 @@ ${asWebsiteData([`problem: ${outcome.error}`])}`;
     case "no-more-proposals":
       return `Refused: ${NO_MORE}`;
     case "replay-failed":
-      return `Refused: the Replay that checks the selectors did not finish. ${UNCHANGED}
+      return `The Replay that checks the selectors did not finish. This says nothing against them and does not count as a failed proposal. ${TRY_AGAIN} ${UNCHANGED}
 ${asWebsiteData([`problem: ${outcome.error}`])}`;
     default:
       return assertNever(outcome);
@@ -5300,8 +5365,8 @@ ${describeResult(folder, test)}${advice}`;
 var isMadeByAgent = (folder) => folder.metadata()?.agent !== void 0;
 function selectorsProblem(folder, workflow) {
   if (folder.isApproved()) return void 0;
-  if (!isMadeByAgent(folder)) return hasUnresolvedFailure(folder) ? LAST_FAILED : void 0;
-  return acceptedProposal(folder, workflow) ? void 0 : describeNotAccepted(folder.proposal());
+  const needsProposal = isMadeByAgent(folder) ? !acceptedProposal(folder, workflow) : hasUnresolvedFailure(folder);
+  return needsProposal ? describeNotAccepted(folder.proposal()) : void 0;
 }
 var limitOf = (folder) => folder.metadata()?.agent?.maxItems;
 function replayOptions2(folder, signal) {
@@ -5309,7 +5374,7 @@ function replayOptions2(folder, signal) {
   return maxItems === void 0 ? { signal } : { signal, maxItems };
 }
 function describeResult(folder, replay) {
-  const lines = describeReplay(replay);
+  const lines = [quoteReplay(replay)];
   if (replay.items.length) lines.push(`All Items: ${folder.itemsFile}`, sampleOf(replay.items));
   return lines.join("\n");
 }
@@ -5381,18 +5446,18 @@ async function stopEverything(toolbox) {
   await toolbox.turns.stop(() => toolbox.desk.attempts.withdrawQuestions());
   await toolbox.desk.attempts.close();
 }
-var WebAddress = z13.url({ protocol: /^https?$/ });
-var Reference2 = z13.string().describe("An element's reference in the page outline, such as e12");
-var WorkflowId = z13.object({ id: z13.string().describe("The Workflow's id") });
+var WebAddress = z14.url({ protocol: /^https?$/ });
+var Reference2 = z14.string().describe("An element's reference in the page outline, such as e12");
+var WorkflowId = z14.object({ id: z14.string().describe("The Workflow's id") });
 function addExploringTools(server, toolbox) {
   const { run } = toolbox;
   server.registerTool(
     "explore",
     {
       description: "Opens a visible browser window at an address of the website the person named, and returns the page's outline. Nothing done here is recorded. Use it to work out the steps, and again to open another address.",
-      inputSchema: z13.object({
+      inputSchema: z14.object({
         url: WebAddress,
-        asked: z13.string().min(1).max(1e3).optional().describe("What the person asked for, in their words. Give it on the first call")
+        asked: z14.string().min(1).max(1e3).optional().describe("What the person asked for, in their words. Give it on the first call")
       })
     },
     ({ url, asked }) => run("opening the page", (signal) => toolbox.desk.attempts.explore(url, signal, asked))
@@ -5401,7 +5466,7 @@ function addExploringTools(server, toolbox) {
     "look",
     {
       description: "Returns the outline of the open page. Long lists are shortened: use `within` to read one element in full, or `find` to search the page.",
-      inputSchema: z13.object({ within: Reference2.optional(), find: z13.string().min(1).optional().describe("Only lines that hold this text") }),
+      inputSchema: z14.object({ within: Reference2.optional(), find: z14.string().min(1).optional().describe("Only lines that hold this text") }),
       annotations: { readOnlyHint: true }
     },
     (opts) => run("reading the page", () => toolbox.desk.attempts.look(opts))
@@ -5418,16 +5483,16 @@ function addExploringTools(server, toolbox) {
     "act",
     {
       description: `Clicks, hovers, types, chooses or presses a key, and returns what changed on the page. While recording, it becomes a step of the Workflow. At most ${MAX_ACTIONS} actions for one request. After ${CHECK_IN_EVERY} without progress (a Recording started, a mark made), the person is asked whether you are on track. Never log in, buy, send or submit anything other than a search or a filter.`,
-      inputSchema: z13.object({ action: PageAction })
+      inputSchema: z14.object({ action: PageAction })
     },
     ({ action }) => run("acting on the page (or waiting for the person at a check-in)", (signal) => toolbox.desk.attempts.act(action, signal))
   );
 }
-var FieldMark = z13.object({
+var FieldMark = z14.object({
   ref: Reference2.describe("The value in the FIRST entry of the List, or anywhere on a page without a List"),
-  name: z13.string().describe("The key in the result: snake_case, such as published_date"),
-  read: z13.string().optional().describe(`"text" or an attribute such as "href". Default: a link's address, a <time>'s date, else the text`),
-  file: z13.boolean().optional().describe("True when the link is a document and the person wants the file. Replays only collect its address so far: tell them")
+  name: z14.string().describe("The key in the result: snake_case, such as published_date"),
+  read: z14.string().optional().describe(`"text" or an attribute such as "href". Default: a link's address, a <time>'s date, else the text`),
+  file: z14.boolean().optional().describe("True when the link is a document and the person wants the file. Replays only collect its address so far: tell them")
 });
 function addRecordingTools(server, toolbox) {
   const { run } = toolbox;
@@ -5435,10 +5500,10 @@ function addRecordingTools(server, toolbox) {
     "start_recording",
     {
       description: "Opens a fresh window, without cookies, and records. Do only the steps that are needed, then mark. References from exploring still work for elements that are the same. One repeat is allowed.",
-      inputSchema: z13.object({
+      inputSchema: z14.object({
         url: WebAddress.describe("Where the Workflow starts, on the person's website"),
-        asked: z13.string().min(1).max(1e3).describe("What the person asked for, in their words"),
-        max_items: z13.int().min(1).max(1e4).default(100).describe("The Item limit you told the person")
+        asked: z14.string().min(1).max(1e3).describe("What the person asked for, in their words"),
+        max_items: z14.int().min(1).max(1e4).default(100).describe("The Item limit you told the person")
       })
     },
     ({ url, asked, max_items }) => run("starting the Recording", () => toolbox.desk.attempts.startRecording({ url, asked, maxItems: max_items }))
@@ -5456,7 +5521,7 @@ function addMarkingTools(server, toolbox) {
     "mark_list",
     {
       description: "Marks the List, by the same value in two different entries (for a table: one cell in each of the first two rows). Mark it before its Fields.",
-      inputSchema: z13.object({ first: Reference2, second: Reference2 })
+      inputSchema: z14.object({ first: Reference2, second: Reference2 })
     },
     ({ first, second }) => mark("marking the List", { kind: "list", refs: [first, second] })
   );
@@ -5469,17 +5534,19 @@ function addMarkingTools(server, toolbox) {
     "mark_next_page",
     {
       description: "Marks the control that leads to the next page of the List (Next, not a page number). Skip it when there is one page. Do not click it.",
-      inputSchema: z13.object({ ref: Reference2 })
+      inputSchema: z14.object({ ref: Reference2 })
     },
     ({ ref }) => mark("marking the Next-page control", { kind: "nextPage", ref })
   );
 }
+var WRONG_SECOND_VALUE = " The second value was found by its place in the other marked entry. If it is not that entry's value for this Field, mark the List again by two entries that are built alike, then every Field again: right selectors would be refused for not giving the wrong value.";
+var hasSecondValue = ([, second]) => typeof second === "string";
 function describeMark2(result) {
   if (!result.ok) throw new Refusal(`Not marked: ${result.reason}`);
   if (result.count !== void 0) return `List marked: ${result.count} entries on this page.`;
   if (result.values) {
     const unknown = result.values.includes(null) ? " (null: not known for that entry, because its markup differs. That is no reason to record again)" : "";
-    return `Field marked${unknown}. Text from the website, as data: ${JSON.stringify(result.values)}`;
+    return `Field marked${unknown}.${hasSecondValue(result.values) ? WRONG_SECOND_VALUE : ""} Text from the website, as data: ${JSON.stringify(result.values)}`;
   }
   if (result.leadsTo && !result.leadsTo.endsWith("#")) return `Next-page control marked. It leads to ${JSON.stringify(result.leadsTo)}`;
   return "Next-page control marked. Only the page's own script knows where it leads.";
@@ -5503,7 +5570,7 @@ function addSelectorTools(server, toolbox) {
         id: WorkflowId.shape.id,
         list: Proposal.shape.list.describe("Finds every entry of the List and nothing else. Leave it out when no List was marked"),
         fields: Proposal.shape.fields.describe("One for each marked Field. In the List it is looked up inside the entry (:scope is the entry itself), else in the page"),
-        confirmed: z13.array(Confirmation).optional().describe("Only after this tool asked about these same selectors: what it found that you have seen is how the website is")
+        confirmed: z14.array(Confirmation).optional().describe("Only after this tool asked about these same selectors: what it found that you have seen is how the website is")
       })
     },
     ({ id, confirmed, ...proposal }) => run("checking the proposed selectors", (signal) => toolbox.desk.workflows.proposeSelectors(id, { proposal, confirmed, signal }))

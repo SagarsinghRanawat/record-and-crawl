@@ -3,22 +3,25 @@
  * place among its siblings. Two paths are compared by that structure alone, so it holds for a table as for any other List.
  */
 import type { ElementHandle, Locator } from "playwright";
+import { z } from "zod";
 
 /** One element on the way, seen among its siblings (the elements with the same parent). */
-export interface PathStep {
-  tag: string;
+const PathStep = z.object({
+  tag: z.string(),
   /** Its class attribute; empty without one. */
-  className: string;
+  className: z.string(),
   /** No sibling has the same class. */
-  hasOwnClass: boolean;
+  hasOwnClass: z.boolean(),
   /** The classes of its siblings, without its own. */
-  otherClasses: string[];
+  otherClasses: z.array(z.string()),
   /** Its place among the siblings with its tag, from 1, and how many of them there are, itself included. */
-  place: number;
-  of: number;
+  place: z.int().min(1),
+  of: z.int().min(1),
   /** There is nothing beside it, not even text: it only wraps what is inside. */
-  isAlone: boolean;
-}
+  isAlone: z.boolean(),
+});
+export type PathStep = z.infer<typeof PathStep>;
+const Path = z.array(PathStep).nullable();
 
 export interface EntryPaths {
   /** From the page to the entry. */
@@ -28,11 +31,11 @@ export interface EntryPaths {
 }
 
 /** The path from `root`, or from the page without one, to the element. Null when it is not inside `root`. */
-export function readPath(element: Locator, root: ElementHandle<Element> | null): Promise<PathStep[] | null> {
+export async function readPath(element: Locator, root: ElementHandle<Element> | null): Promise<PathStep[] | null> {
   // Runs in the page: it names no function of its own, because `npm start` (tsx) would wrap one in an `__name` helper
   // the page does not have (see packages/cli/test/app-runtime.test.ts). A website could change what it answers, but it
   // decides on its markup anyway: the paths are only compared, never shown or run.
-  return element.evaluate((target: Element, from: Element | null) => {
+  const answer: unknown = await element.evaluate((target: Element, from: Element | null) => {
     const path = [];
     let current = target;
     while (current !== from) {
@@ -58,6 +61,9 @@ export function readPath(element: Locator, root: ElementHandle<Element> | null):
     }
     return path;
   }, root);
+  const read = Path.safeParse(answer);
+  if (!read.success) throw new Error("the page did not say where an element stands: a script of its own may have changed the answer", { cause: read.error });
+  return read.data;
 }
 
 /** What the classes say: the same element of both structures, another one, or (undefined) nothing. */

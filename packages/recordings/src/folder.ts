@@ -99,7 +99,11 @@ export const ProposalRecord = z.object({
   /** The accepted one. Its selectors are in the Workflow; this says in which exact version, and what the agent confirmed. */
   accepted: VersionStamp.extend({ confirmed: z.array(SavedFinding).default([]) }).optional(),
   /** What the agent was asked last, and the version the Workflow would have with the selectors it was asked about. */
-  asked: VersionStamp.extend({ findings: z.array(SavedFinding) }).optional(),
+  asked: VersionStamp.extend({
+    findings: z.array(SavedFinding),
+    /** A Proposal was turned down after the question, which can still be answered. */
+    hasFailedSince: z.boolean().default(false),
+  }).optional(),
   /** How many the check has turned down since the accepted one. A question is not one of them. */
   failed: z.int().min(0).default(0),
 });
@@ -327,10 +331,12 @@ function proposalFile(abs: string): ProposalFile {
       const record = read();
       if (record?.accepted) write({ ...record, accepted: { ...record.accepted, ...stampOf(workflow) } });
     },
-    saveProposalQuestion: (proposed, findings) => write({ failed: 0, ...read(), asked: { ...stampOf(proposed), findings } }),
+    saveProposalQuestion: (proposed, findings) =>
+      write({ failed: 0, ...read(), asked: { ...stampOf(proposed), findings, hasFailedSince: false } }),
     saveFailedProposal: () => {
       const record = read();
-      write({ ...record, failed: (record?.failed ?? 0) + 1 });
+      const asked = record?.asked && { ...record.asked, hasFailedSince: true };
+      write({ ...record, asked, failed: (record?.failed ?? 0) + 1 });
     },
   };
 }

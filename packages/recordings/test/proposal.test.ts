@@ -5,7 +5,8 @@
 import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { chromium, type Browser, type Page } from "playwright";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANNOUNCEMENTS, startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
 import { startRecording } from "@webcrawler/recorder";
 import { driveAnnouncementsRecording } from "../../recorder/test/drive.js";
@@ -273,6 +274,41 @@ describe("failed proposals are counted in the Recording folder", () => {
     expect(await checkProposal(folder, GOOD, { headless: true })).toMatchObject({ status: "refused-by-website", openedWindow: true });
     expect(await compareEntries(folder, { headless: true })).toMatchObject({ status: "refused-by-website", openedWindow: true });
     expect(folder.proposal()).toBeUndefined();
+  });
+});
+
+describe("a page that is gone before the visit is over", () => {
+  const launch = chromium.launch.bind(chromium);
+  let browser: Browser | undefined;
+  beforeEach(() => {
+    vi.spyOn(chromium, "launch").mockImplementation(async (options) => (browser = await launch(options)));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  /** Ends the page in the browser that the visit opens, while the visit looks for what is not there. */
+  async function endPage(how: (page: Page) => Promise<unknown>): Promise<void> {
+    const page = () => browser?.contexts().flatMap((context) => context.pages()).find((open) => open.url().endsWith("/notices"));
+    await expect.poll(page, { timeout: 20_000 }).toBeDefined();
+    await how(page()!);
+    browser = undefined;
+  }
+  const crash = async (page: Page) => (await page.context().newCDPSession(page)).send("Page.crash").catch(() => undefined);
+
+  it.each([
+    ["closed", (page: Page) => page.close()],
+    ["crashed", crash],
+  ])("says nothing about the selectors, and is no failed proposal: %s", async (_name, how) => {
+    const folder = fresh();
+    const elsewhere = JSON.stringify(folder.workflow()).replaceAll(`${site.url}/announcements"`, `${site.url}/notices"`);
+    folder.saveWorkflow({ ...JSON.parse(elsewhere), timeout: 20_000 });
+    const isGone = expect.stringContaining("before the visit was over");
+
+    const [checked] = await Promise.all([checkProposal(folder, GOOD, { headless: true }), endPage(how)]);
+    expect(checked).toEqual({ status: "replay-failed", error: isGone });
+    expect(hasProposalFile(folder)).toBe(false);
+
+    const [compared] = await Promise.all([compareEntries(folder, { headless: true }), endPage(how)]);
+    expect(compared).toEqual({ status: "visit-failed", error: isGone });
   });
 });
 

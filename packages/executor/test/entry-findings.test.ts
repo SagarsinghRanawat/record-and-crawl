@@ -92,7 +92,8 @@ describe("the entries of a Replay, beside the marked ones", { timeout: 120_000 }
 
   it("are held against the marked entries, not against a copy of one of them elsewhere on the page", async () => {
     const copies = { path: "/notice-copies?above=newest", list: "li", title: "h3", date: "p", file: "a" };
-    expect(await findings({ ...copies, golden: COPIED_NOTICES.slice(0, 2) })).toEqual([{ kind: "outside-list", count: 1, of: 4 }]);
+    const golden = COPIED_NOTICES.slice(0, 2).map((notice, i) => ({ ...notice, file: `/docs/notices/N-000${i + 1}.pdf` }));
+    expect(await findings({ ...copies, golden })).toEqual([{ kind: "outside-list", count: 1, of: 4 }]);
   });
 
   it("count up to the Item limit only", async () => {
@@ -113,6 +114,20 @@ describe("the entries of a Replay, beside the marked ones", { timeout: 120_000 }
       // The link in the title, although that title looks like the element around the other cards.
       { kind: "other-part", field: "file", count: 2, of: 14 },
     ]);
+  });
+
+  it("are not held against a marked entry whose value is not known, although it is read there like in others", async () => {
+    const [annual, , , , , linked] = VARIED_CARDS;
+    // The recorder could not tell which link of the second one is the document.
+    const golden = [annual, { title: linked.title }];
+    const noDate = { kind: "empty-field", field: "date", count: 4, of: 14 };
+    expect(await findings({ golden, file: "a" })).toEqual([noDate, { kind: "other-part", field: "file", count: 2, of: 14 }]);
+    expect(await findings({ golden })).toEqual([noDate]);
+  });
+
+  it("are all asked about when no marked entry has a known value for the Field", async () => {
+    const golden = VARIED_CARDS.slice(0, 2).map(({ title }) => ({ title }));
+    expect(await findings({ golden })).toContainEqual({ kind: "other-part", field: "file", count: 14, of: 14 });
   });
 
   it("are not looked at in a normal Replay", async () => {

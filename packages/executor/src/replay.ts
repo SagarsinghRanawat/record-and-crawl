@@ -86,10 +86,18 @@ export class StepError extends Error {
   }
 }
 
-const firstLine = (e: unknown): string => (e as Error).message.split("\n")[0] ?? String(e);
+const firstLine = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!;
 
 /** The website did not serve an address the Workflow opens: an error answer (4xx or 5xx), or no answer at all. */
 export class SiteRefusedError extends StepError {}
+
+/** The page went away while it was being read, so what was or was not found on it says nothing about the website. */
+export class PageClosedError extends Error {
+  override name = "PageClosedError";
+  constructor(cause: unknown) {
+    super("the page was closed, or it crashed, before the visit was over. Try again, and leave its window open.", { cause });
+  }
+}
 
 class StopReplay extends Error {}
 
@@ -119,6 +127,7 @@ interface ReplayContext {
   /** Step selectors that found nothing where a later candidate did, by their JSON. */
   passedOverSelectors: Map<string, Selector>;
   ended?: EndReason;
+  hasCrashed: boolean;
 }
 
 /** How long a click on "next" may take to change the page before the list is taken to have ended. */
@@ -659,14 +668,23 @@ function engineOptions(workflow: Workflow, opts: ReplayOptions, headless: boolea
  * watcher closed the window, in which case the Items found so far are kept.
  */
 function keepFoundItems(e: unknown, ctx: ReplayContext, page: Page): void {
-  const closed = ctx.opts.watch && page.isClosed();
-  if (!(e instanceof StopReplay) && !ctx.opts.signal?.aborted && !closed) {
+  const isClosedByWatcher = ctx.opts.watch && page.isClosed() && !ctx.hasCrashed;
+  if (!(e instanceof StopReplay) && !ctx.opts.signal?.aborted && !isClosedByWatcher) {
+    if (page.isClosed() || ctx.hasCrashed) throw new PageClosedError(e);
     if (e instanceof StepError && ctx.absentPopups.length) {
       e.message += `. A pop-up did not appear this time and was skipped (${ctx.absentPopups.join(", ")}); if the site needs it, record the Workflow again`;
     }
     throw e;
   }
   if (!(e instanceof StopReplay)) ctx.ended = "stopped";
+}
+
+/** Some calls on a crashed page never answer. Once it is closed, they all fail at once. */
+function closeOnCrash(ctx: ReplayContext): void {
+  ctx.page.once("crash", () => {
+    ctx.hasCrashed = true;
+    void ctx.page.close().catch(() => undefined); // already closed
+  });
 }
 
 interface PageRun {
@@ -694,11 +712,13 @@ async function replayOnPage(page: Page, run: PageRun): Promise<ReplayContext> {
     absentPopups: [],
     matchedSelectors: new Set(),
     passedOverSelectors: new Map(),
+    hasCrashed: false,
     emit: (e) => {
       events.push(e);
       opts.onEvent?.(e);
     },
   };
+  closeOnCrash(ctx);
   try {
     await runSteps(strategy.steps, ctx);
     if (opts.watch) await new Promise((r) => setTimeout(r, 1500)); // let the watcher see the end
@@ -728,5 +748,9 @@ export async function replayWorkflow(workflow: Workflow, opts: ReplayOptions = {
 
 /** Runs a Workflow's steps as a Replay does, then hands the page they lead to over to `use`. */
 export function onWorkflowPage<T>(workflow: Workflow, opts: ReplayOptions, use: (page: Page) => Promise<T>): Promise<T> {
-  return runOnEngine(workflow, opts, use);
+  return runOnEngine(workflow, opts, (page) =>
+    use(page).catch((e: unknown) => {
+      throw page.isClosed() ? new PageClosedError(e) : e;
+    }),
+  );
 }

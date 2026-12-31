@@ -83,7 +83,7 @@ it("shows what stands out in the entries with its count, and nothing when nothin
     { kind: "outside-list", count: 3, of: 8 },
   ] });
   expect(text).toContain("The Field date is empty in 5 of 8 entries.");
-  expect(text).toContain("The Field <b>title</b> is read from another part of the entry than in the marked ones, in 2 of 8 entries.");
+  expect(text).toContain("The Field <b>title</b> is read from another part of the entry than its marked value, in 2 of 8 entries.");
   expect(text).toContain("3 of 8 entries lie outside the part of the page that holds the marked ones.");
   await approval.close();
   expect(await ask({ kind: "workflow", recording, replay, findings: [] })).not.toContain("Check this before you approve");
