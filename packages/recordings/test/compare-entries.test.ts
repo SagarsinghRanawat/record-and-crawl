@@ -98,7 +98,8 @@ describe("stopping", () => {
     expect(Date.now() - stoppedAt).toBeLessThan(PROMPT_MS);
   });
 
-  it.each([0, 300, 1000])("ends the check of the selectors' syntax, %i ms after it began, and starts no Replay", async (delay) => {
+  // Not later: on a fast computer the whole check is over within a second.
+  it.each([0, 300])("ends the check of the selectors' syntax, %i ms after it began, and starts no Replay", async (delay) => {
     const folder = revisiting(byTitle, "");
     const stop = new AbortController();
     const reported: string[] = [];

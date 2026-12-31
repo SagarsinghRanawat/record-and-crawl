@@ -62,8 +62,14 @@ it("compares entries and checks a Proposal when run the way the app runs, for a 
   compileRecording(folder);
   const client = new Client({ name: "test", version: "1" });
   await client.connect(new StdioClientTransport({ command, args: [...args, "--recordings", recordings], cwd: ROOT }));
-  const call = async (name: string, toolArgs: Record<string, unknown>) =>
-    JSON.stringify((await client.callTool({ name, arguments: { id: folder.id, ...toolArgs } })).content);
+  const answerOf = async (name: string, toolArgs: Record<string, unknown>) =>
+    JSON.stringify((await client.callTool({ name, arguments: toolArgs })).content);
+  const call = async (name: string, toolArgs: Record<string, unknown>) => {
+    let answer = await answerOf(name, { id: folder.id, ...toolArgs });
+    // On a slow computer the work outlasts one answer: an agent then calls "wait", too.
+    while (answer.includes("Still going")) answer = await answerOf("wait", {});
+    return answer;
+  };
   try {
     expect(await call("compare_entries", {})).toContain(`<h3>${ANNOUNCEMENTS[0]!.subject}</h3>`);
     const proposal = { list: "ul.announcement-list > li", fields: [{ name: "subject", selector: "h3" }] };
@@ -77,4 +83,4 @@ it("compares entries and checks a Proposal when run the way the app runs, for a 
     await site.close();
     rmSync(recordings, { recursive: true, force: true });
   }
-}, 120_000);
+}, 180_000);
