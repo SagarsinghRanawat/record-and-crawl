@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ANNOUNCEMENTS, COPIED_NOTICES, startFixtureSite, UNTIDY_NOTICES, type FixtureSite } from "@webcrawler/fixture-site";
+import { ANNOUNCEMENTS, COPIED_NOTICES, NOTICES, startFixtureSite, UNTIDY_NOTICES, type FixtureSite } from "@webcrawler/fixture-site";
 import { openRecordingFolder, type RecordingFolder } from "@webcrawler/recordings";
 import { openChat, refOf, type Chat } from "./chat.js";
 
@@ -146,6 +146,78 @@ describe("what a Proposal cannot do", () => {
   });
 });
 
+const NOTICE_TITLES: ToRecord = {
+  path: "/notices",
+  list: [NOTICES[0]!.title, NOTICES[1]!.title],
+  fields: { title: NOTICES[0]!.title },
+  role: "heading",
+};
+const NOTICE_SELECTORS = { list: "section.notices > article", fields: [{ name: "title", selector: "h3" }] };
+
+/** The Workflow opens another page from now on, as when the website has changed since the Recording. */
+const revisit = (folder: RecordingFolder, from: string, to: string): void =>
+  void folder.saveWorkflow(JSON.parse(JSON.stringify(folder.workflow()).replaceAll(`${site.url}${from}"`, `${site.url}${to}"`)));
+
+describe("a website that refuses the hidden browser", () => {
+  it("is visited again in a window, and the selectors are checked there", async () => {
+    const folder = await record(NOTICE_TITLES);
+    const { id } = folder;
+
+    revisit(folder, "/notices", "/refused-once?visit=compare");
+    const compared = await chat.ok("compare_entries", { id });
+    expect(compared).toContain("in a window that opened");
+    expect(quotedLines(compared).filter((line) => line.startsWith("marked entry, "))).toHaveLength(2);
+
+    revisit(folder, "/refused-once?visit=compare", "/refused-once?visit=propose");
+    const accepted = await chat.ok("propose_selectors", { id, ...NOTICE_SELECTORS });
+    expect(accepted).toContain("in a window that opened");
+    expect(accepted).toContain("Accepted");
+    expect(readFileSync(folder.workflowFile, "utf8")).toContain(JSON.stringify(NOTICE_SELECTORS.list));
+  });
+
+  it("and the window too, is said to have refused, which does not count against the selectors", async () => {
+    const folder = await record(NOTICE_TITLES);
+    revisit(folder, "/notices", "/refused");
+
+    for (let attempt = 0; attempt <= 3; attempt += 1) {
+      const refused = await chat.call("propose_selectors", { id: folder.id, ...NOTICE_SELECTORS });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain("The website refused");
+      expect(refused.text).toContain("in a window that opened");
+    }
+    expect((await chat.call("compare_entries", { id: folder.id })).text).toContain("The website refused");
+    expect(folder.proposal()).toBeUndefined();
+  });
+});
+
+describe("failed proposals", () => {
+  const WRONG = { ...NOTICE_SELECTORS, list: "#gone" };
+
+  it("end after three, also in a new chat, and the automatic selectors are not used silently", async () => {
+    const folder = await record(NOTICE_TITLES);
+    const { id } = folder;
+    const before = folder.workflow();
+
+    expect((await chat.call("propose_selectors", { id, ...WRONG })).text).not.toContain("Stop, and tell the person");
+    expect((await chat.call("request_approval", { id })).text).toContain("Your last proposal failed");
+    expect(await chat.ok("watch_replay", { id })).toContain("automatic selectors");
+    await chat.call("propose_selectors", { id, ...WRONG });
+
+    await chat.close();
+    chat = await openChat(root);
+
+    expect((await chat.call("propose_selectors", { id, ...WRONG })).text).toContain("Stop, and tell the person");
+    const fourth = await chat.call("propose_selectors", { id, ...NOTICE_SELECTORS });
+    expect(fourth.isError).toBe(true);
+    expect(fourth.text).toContain("Stop, and tell the person what you tried");
+    expect(fourth.text).toContain("record again or show the steps themselves");
+    expect(folder.workflow()).toEqual(before);
+    await chat.ok("watch_replay", { id });
+    expect((await chat.call("request_approval", { id })).text).toContain("Your last proposal failed");
+    expect(chat.questions).toEqual([]);
+  });
+});
+
 describe("markup that is hard to quote", () => {
   it("stays inside the quote, without scripts and styles, and says where it was cut", async () => {
     const [one, two] = UNTIDY_NOTICES;
@@ -168,12 +240,9 @@ describe("markup that is hard to quote", () => {
     const [one, two] = UNTIDY_NOTICES;
     return record({ path: "/untidy-notices", list: [one, two], fields: { title: one }, role: "heading" });
   };
-  const revisit = (folder: RecordingFolder, path: string) =>
-    void folder.saveWorkflow(JSON.parse(JSON.stringify(folder.workflow()).replaceAll("/untidy-notices", path)));
-
   it("has an upper size, also when the elements around the List are very long", async () => {
     const folder = await untidy();
-    revisit(folder, "/untidy-notices?around=heavy");
+    revisit(folder, "/untidy-notices", "/untidy-notices?around=heavy");
     const answer = await chat.ok("compare_entries", { id: folder.id });
     expect(answer.length).toBeLessThan(62_000);
     const lines = quotedLines(answer);
@@ -184,7 +253,7 @@ describe("markup that is hard to quote", () => {
 
   it("has the same upper size with many Fields outside the List, and says what is left out", async () => {
     const folder = await untidy();
-    revisit(folder, "/untidy-notices?around=heavy");
+    revisit(folder, "/untidy-notices", "/untidy-notices?around=heavy");
     const recording = folder.recording();
     const [mark] = recording.annotations.fields;
     const names = Array.from({ length: 8 }, (_, i) => `other_${i}`);
@@ -198,7 +267,7 @@ describe("markup that is hard to quote", () => {
 
   it("stays inside the quote when the website refuses the visit and names its page like the end of one", async () => {
     const folder = await untidy();
-    revisit(folder, "/refused");
+    revisit(folder, "/untidy-notices", "/refused");
     for (const [tool, args] of [["compare_entries", {}], ["propose_selectors", { list: "li", fields: [{ name: "title", selector: "h3" }] }]] as const) {
       const refused = await chat.call(tool, { id: folder.id, ...args });
       expect(refused.isError).toBe(true);

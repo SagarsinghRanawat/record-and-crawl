@@ -17,6 +17,11 @@ JSON and gives the result by a deterministic path. It gets no rules for one webs
   ever having been checked.
 - **What the code checks**: it replays the Workflow with the proposed selectors, hidden, in a fresh session. They are saved
   only when the marked values come back; otherwise the Workflow stays as it was and the agent is told why.
+- **A refusal by the website is not the selectors' fault**: a website may refuse only hidden browsers, so the check is
+  made once more in a visible window, and its refusal there is reported as such.
+- **Three failed proposals end it**: the count is kept with the Recording, and the agent is told to stop and tell the
+  person. While the last proposal failed and none was accepted, the person is not asked to approve: the automatic
+  selectors never stand in silently.
 - **Approval stays with the person** ([ADR 0005](0005-chat-agent-records-workflows.md)): an accepted Proposal makes a new version of the Workflow, which needs a new Watch
   replay. An approved Workflow takes no Proposal.
 

@@ -1,6 +1,6 @@
 /** What came of comparing entries and of checking a Proposal, in words the agent can act on. */
 import { assertNever } from "@webcrawler/dsl";
-import { describeReplay, MAX_MARKUP, type EntriesComparison, type MarkedMarkup, type ProposalOutcome, type Recording } from "@webcrawler/recordings";
+import { describeReplay, MAX_FAILED_PROPOSALS, MAX_MARKUP, type EntriesComparison, type MarkedMarkup, type ProposalOutcome, type Recording } from "@webcrawler/recordings";
 import { asWebsiteData, MAX_QUOTE, withinSize } from "./website-data.js";
 
 type Accepted = Extract<ProposalOutcome, { status: "accepted" }>;
@@ -10,11 +10,24 @@ type Around = FieldMarkup["places"][number]["around"];
 type ListMarkup = NonNullable<MarkedMarkup["list"]>;
 
 const UNCHANGED = "The Workflow stays as it was.";
+const STOP =
+  "No more proposals are accepted for this Recording. Stop, and tell the person what you tried and that they can record again or show the steps themselves.";
+const WINDOW_OPENED =
+  "The website refused the hidden browser, so this was tried again in a window that opened on the person's computer. Let them know.";
 
-type Compared = Exclude<EntriesComparison, { status: "visit-failed" }>;
+type Compared = Extract<EntriesComparison, { status: "found" | "not-found" }>;
+type NotCompared = Exclude<EntriesComparison, Compared>;
 
-export function describeVisitFailure(error: string): string {
-  return `The visit did not get to the entries, so there is nothing to compare.\n${asWebsiteData([`problem: ${error}`])}`;
+/** The answer, after what the person should hear when a window opened on their computer. */
+export const noteWindow = ({ openedWindow }: { openedWindow?: true }, answer: string): string =>
+  openedWindow ? `${WINDOW_OPENED}\n${answer}` : answer;
+
+export function describeVisitFailure({ status, error }: NotCompared): string {
+  const what =
+    status === "refused-by-website"
+      ? "The website refused the visit, so there is nothing to compare."
+      : "The visit did not get to the entries, so there is nothing to compare.";
+  return `${what}\n${asWebsiteData([`problem: ${error}`])}`;
 }
 
 export function describeComparison(recording: Recording, comparison: Compared): string {
@@ -83,7 +96,12 @@ export function describeAccepted({ replay, entries }: Accepted): string {
   return [...lines, `Items read for the check: ${replay.items.length}. Next: watch_replay.`].join("\n");
 }
 
-export function describeRefusal(outcome: Refused): string {
+/** `isLast`: this was the last failed proposal that is taken. */
+export function describeRefusal(outcome: Refused, isLast: boolean): string {
+  return isLast ? `${refusalOf(outcome)}\n${STOP}` : refusalOf(outcome);
+}
+
+function refusalOf(outcome: Refused): string {
   switch (outcome.status) {
     case "not-the-marks":
       return `Refused: give exactly one selector for each mark, and no other.\n${outcome.problems.join("\n")}\n${UNCHANGED}`;
@@ -97,6 +115,10 @@ export function describeRefusal(outcome: Refused): string {
       return `Refused: in a fresh session the List selector found no visible entry. Names that differ from one visit to the next cannot be used. ${UNCHANGED}`;
     case "values-differ":
       return `Refused: the marked values did not come back in a fresh session. ${UNCHANGED}\n${asWebsiteData(describeReplay(outcome.replay))}`;
+    case "refused-by-website":
+      return `The website refused the visit, so the selectors were not checked. This says nothing against them and does not count as a failed proposal. ${UNCHANGED}\n${asWebsiteData([`problem: ${outcome.error}`])}`;
+    case "no-more-proposals":
+      return `Refused: ${MAX_FAILED_PROPOSALS} proposals have failed. ${STOP}`;
     case "replay-failed":
       return `Refused: the Replay that checks the selectors did not finish. ${UNCHANGED}\n${asWebsiteData([`problem: ${outcome.error}`])}`;
     default:

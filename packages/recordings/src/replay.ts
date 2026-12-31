@@ -12,7 +12,7 @@
  */
 import { compileDraft } from "@webcrawler/compiler";
 import { formatIssues, validateWorkflow, type Workflow, type WorkflowStep } from "@webcrawler/dsl";
-import { compareWithGolden, StepError, replayWorkflow as replayInExecutor, type EndReason, type GoldenReport, type ReplayEvent, type ReplayOptions, type Selector } from "@webcrawler/executor";
+import { compareWithGolden, SiteRefusedError, StepError, replayWorkflow as replayInExecutor, type EndReason, type GoldenReport, type ReplayEvent, type ReplayOptions, type Selector } from "@webcrawler/executor";
 import { hashWorkflow, PLACEHOLDER_MARKET, type Item, type RecordingFolder } from "./folder.js";
 import type { Recording } from "./recording.js";
 
@@ -59,6 +59,8 @@ export interface ReplaySummary {
   error?: string;
   /** Id of the step it failed at. */
   failedStep?: string;
+  /** The website did not serve an address the Workflow opens. */
+  refusedByWebsite?: boolean;
   /** Things to look at that did not stop it: from compiling, and from the Replay (such as no Items extracted). */
   warnings: string[];
   /** Selectors that found nothing this time, where another one of the same step did. */
@@ -284,7 +286,8 @@ async function replayAndCompare(
     result = await replayInExecutor(workflow, executorOptions(opts, progress));
   } catch (e) {
     const summary = { ...failed(`Replaying the Recording failed: ${(e as Error).message}`), workflow };
-    return e instanceof StepError ? { ...summary, failedStep: e.stepId } : summary;
+    if (!(e instanceof StepError)) return summary;
+    return { ...summary, failedStep: e.stepId, refusedByWebsite: e instanceof SiteRefusedError };
   }
   const summary: ReplaySummary = {
     ok: true,

@@ -75,10 +75,16 @@ export class StepError extends Error {
   constructor(
     readonly stepId: string,
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(`step "${stepId}": ${message}`);
+    super(`step "${stepId}": ${message}`, options);
   }
 }
+
+const firstLine = (e: unknown): string => (e as Error).message.split("\n")[0] ?? String(e);
+
+/** The website did not serve an address the Workflow opens: an error answer (4xx or 5xx), or no answer at all. */
+export class SiteRefusedError extends StepError {}
 
 class StopReplay extends Error {}
 
@@ -279,7 +285,7 @@ function emitItem(ctx: ReplayContext, item: ItemValues) {
 /** A failure as the Replay reports it: stops and step errors pass through, anything else is named after its step. */
 function stepFailure(e: unknown, step: WorkflowStep): Error {
   if (e instanceof StepError || e instanceof StopReplay) return e;
-  return new StepError(step.id, (e as Error).message.split("\n")[0] ?? String(e));
+  return new StepError(step.id, firstLine(e));
 }
 
 async function runSteps(steps: WorkflowStep[], ctx: ReplayContext): Promise<void> {
@@ -340,20 +346,24 @@ async function runSetViewport(step: StepOf<"setViewport">, ctx: ReplayContext): 
 }
 
 /** The message for a page the site refused to serve, with the page title when it has one. */
-function navigateRefusal(status: number, title: string, watch: boolean): string {
+function navigateRefusal(status: number, title: string, isVisible: boolean): string {
   let named = "";
   if (title) named = ` (“${title}”)`;
-  const advice = watch
+  const advice = isVisible
     ? "It may be refusing automated browsers or limiting requests."
     : "Some sites refuse hidden (headless) browsers: try watching the replay in a visible browser.";
   return `the site answered ${status}${named} instead of the page. ${advice}`;
 }
 
 async function runNavigate(step: StepOf<"navigate">, ctx: ReplayContext): Promise<void> {
-  const res = await ctx.page.goto(step.url, { waitUntil: "domcontentloaded", timeout: timeoutFor(step, ctx) });
+  const options = { waitUntil: "domcontentloaded", timeout: timeoutFor(step, ctx) } as const;
+  const res = await ctx.page.goto(step.url, options).catch((e: unknown) => {
+    throw new SiteRefusedError(step.id, firstLine(e), { cause: e });
+  });
   if (!res || res.status() < 400) return;
   const title = await ctx.page.title().catch(() => ""); // the page is closing: an empty title
-  throw new StepError(step.id, navigateRefusal(res.status(), title, ctx.opts.watch === true));
+  const isVisible = ctx.opts.headless === false || ctx.opts.watch === true;
+  throw new SiteRefusedError(step.id, navigateRefusal(res.status(), title, isVisible));
 }
 
 const COUNT_CHECKS: Record<"==" | ">=" | "<=", (n: number, want: number) => boolean> = {

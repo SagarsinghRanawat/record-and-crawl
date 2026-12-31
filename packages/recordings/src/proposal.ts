@@ -1,12 +1,13 @@
 /**
  * An agent's Proposal: which selectors find the List and the Fields that were marked, and nothing else (ADR 0006). The
  * check replays the Workflow with them in a fresh session, and keeps them only when the marked values come back. Until
- * then nothing in the Recording folder changes.
+ * then the Workflow stays as it is. The Proposals a Recording had turned down are counted: after a few, none is taken.
  */
 import type { Workflow } from "@webcrawler/dsl";
 import { findNonStandardSelectors, type ReplayEvent } from "@webcrawler/executor";
 import { z } from "zod";
 import { hashWorkflow, type RecordingFolder } from "./folder.js";
+import { inWindowIfRefused } from "./in-window.js";
 import { listWaitId, withSelectors } from "./proposed-workflow.js";
 import type { Annotations, Recording } from "./recording.js";
 import { replayWorkflow, unattendedItemLimit, type ReplaySummary } from "./replay.js";
@@ -22,7 +23,10 @@ export const Proposal = z.strictObject({
 });
 export type Proposal = z.infer<typeof Proposal>;
 
-export type ProposalOutcome =
+/** After this many failed Proposals for one Recording, no more are taken. */
+export const MAX_FAILED_PROPOSALS = 3;
+
+type Checked =
   /** Saved in the Workflow. `entries`: what the List selector found on the first page, beside the count while recording. */
   | { status: "accepted"; replay: ReplaySummary; entries?: { found: number; counted: number } }
   /** It does not have exactly one selector for each mark. */
@@ -35,12 +39,19 @@ export type ProposalOutcome =
   /** The List selector found no entry. */
   | { status: "no-entries" }
   | { status: "values-differ"; replay: ReplaySummary }
-  /** The Replay did not get to the end: the website refused it, a step failed, or it was stopped. */
-  | { status: "replay-failed"; error: string };
+  /** The website did not serve an address the Workflow opens, so the selectors were not checked. */
+  | { status: "refused-by-website"; error: string }
+  /** The Replay did not get to the end: a step failed, or it was stopped. */
+  | { status: "replay-failed"; error: string }
+  /** MAX_FAILED_PROPOSALS have failed: this one was not looked at. */
+  | { status: "no-more-proposals" };
 
-type Refused = Exclude<ProposalOutcome, { status: "accepted" }>;
+/** `openedWindow`: the website refused the hidden browser, so the check was made again in a visible one. */
+export type ProposalOutcome = Checked & { openedWindow?: true };
+
+type Refused = Exclude<Checked, { status: "accepted" }>;
 /** The marked values came back. Nothing is saved yet. */
-type Passed = Omit<Extract<ProposalOutcome, { status: "accepted" }>, "status"> & { status: "passed" };
+type Passed = Omit<Extract<Checked, { status: "accepted" }>, "status"> & { status: "passed" };
 
 const STOPPED: Refused = { status: "replay-failed", error: "It was stopped." };
 
@@ -48,7 +59,25 @@ export interface CheckProposalOptions {
   signal?: AbortSignal;
   /** Called with each thing the Replay reports. */
   onEvent?: (e: ReplayEvent) => void;
+  /** True hides the visible window a refusal by the website would open. For tests. */
+  headless?: boolean;
 }
+
+/** How many more Proposals may fail for this Recording. */
+export const proposalsLeft = (folder: RecordingFolder): number => Math.max(0, MAX_FAILED_PROPOSALS - (folder.proposal()?.failed ?? 0));
+
+/**
+ * True when the last checked Proposal failed and none was accepted for the Workflow as it is: its selectors are then the
+ * automatic ones, not what the agent meant to use.
+ */
+export function hasUnresolvedFailure(folder: RecordingFolder): boolean {
+  const record = folder.proposal();
+  const workflow = folder.workflow();
+  return !!record?.failed && !!workflow && record.accepted?.workflowHash !== hashWorkflow(workflow);
+}
+
+/** True for an outcome that counts against the Recording: the check looked at the page and turned the selectors down. */
+export const isFailedProposal = ({ status }: ProposalOutcome): boolean => status === "no-entries" || status === "values-differ";
 
 /** Checks a Proposal for the folder's Workflow, and saves the Workflow with its selectors when it is accepted. */
 export async function checkProposal(
@@ -58,8 +87,31 @@ export async function checkProposal(
 ): Promise<ProposalOutcome> {
   const workflow = folder.workflow();
   if (!workflow) throw new Error(`Cannot check a Proposal for ${folder.id}: it has no Workflow yet. Record it again.`);
-  if (folder.isApproved()) return { status: "approved" };
   const recording = folder.recording();
+  const refused = await refusalBeforeCheck(proposal, { folder, recording, opts });
+  if (refused) return refused;
+
+  const fields = new Map(proposal.fields.map((field) => [field.name, field.selector]));
+  const proposed = withSelectors(workflow, { list: proposal.list, fields });
+  const checked = await inWindowIfRefused(
+    (headless) => replayProposed(proposed, { folder, recording, opts: { ...opts, headless } }),
+    opts.headless,
+  );
+  if (folder.isApproved()) return { status: "approved" };
+  const current = folder.workflow();
+  if (!current || hashWorkflow(current) !== hashWorkflow(workflow)) return { status: "changed" };
+  if (checked.status !== "passed") {
+    if (isFailedProposal(checked)) folder.saveFailedProposal();
+    return checked;
+  }
+  folder.saveAcceptedProposal(folder.saveWorkflow(proposed));
+  return { ...checked, status: "accepted" };
+}
+
+/** Why the Proposal is not checked against the page at all, if it is not. */
+async function refusalBeforeCheck(proposal: Proposal, { folder, recording, opts }: CheckContext): Promise<Refused | undefined> {
+  if (folder.isApproved()) return { status: "approved" };
+  if (!proposalsLeft(folder)) return { status: "no-more-proposals" };
   const problems = differencesFromMarks(proposal, recording.annotations);
   if (problems.length) return { status: "not-the-marks", problems };
   const selectors = [...(proposal.list ? [proposal.list] : []), ...proposal.fields.map((field) => field.selector)];
@@ -68,17 +120,7 @@ export async function checkProposal(
     return [];
   });
   if (opts.signal?.aborted) return STOPPED;
-  if (nonStandard.length) return { status: "not-standard", selectors: nonStandard };
-
-  const fields = new Map(proposal.fields.map((field) => [field.name, field.selector]));
-  const proposed = withSelectors(workflow, { list: proposal.list, fields });
-  const checked = await replayProposed(proposed, { folder, recording, opts });
-  if (checked.status !== "passed") return checked;
-  if (folder.isApproved()) return { status: "approved" };
-  const current = folder.workflow();
-  if (!current || hashWorkflow(current) !== hashWorkflow(workflow)) return { status: "changed" };
-  folder.saveAcceptedProposal(folder.saveWorkflow(proposed));
-  return { ...checked, status: "accepted" };
+  return nonStandard.length ? { status: "not-standard", selectors: nonStandard } : undefined;
 }
 
 /** What is missing from the Proposal, or in it without being marked. */
@@ -102,7 +144,7 @@ interface CheckContext {
   opts: CheckProposalOptions;
 }
 
-/** Replays the proposed Workflow, hidden and without saving anything. */
+/** Replays the proposed Workflow without saving anything. */
 async function replayProposed(proposed: Workflow, { folder, recording, opts }: CheckContext): Promise<Passed | Refused> {
   let found: number | undefined;
   const replay = await replayWorkflow(proposed, {
@@ -115,6 +157,7 @@ async function replayProposed(proposed: Workflow, { folder, recording, opts }: C
     },
   });
   if (opts.signal?.aborted) return STOPPED;
+  if (replay.refusedByWebsite) return { status: "refused-by-website", error: replay.error ?? replay.endedText };
   if (replay.failedStep !== undefined && replay.failedStep === listWaitId(proposed)) return { status: "no-entries" };
   if (!replay.endReason) return { status: "replay-failed", error: replay.error ?? replay.endedText };
   if (!replay.items.length) return { status: "no-entries" };
