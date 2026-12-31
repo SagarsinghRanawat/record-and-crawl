@@ -12,7 +12,7 @@
  */
 import { compileDraft } from "@webcrawler/compiler";
 import { formatIssues, validateWorkflow, type Workflow, type WorkflowStep } from "@webcrawler/dsl";
-import { compareWithGolden, StepError, replayWorkflow as replayInExecutor, type EndReason, type GoldenReport, type ReplayEvent, type ReplayOptions, type ReplayResult, type Selector } from "@webcrawler/executor";
+import { compareWithGolden, SiteRefusedError, StepError, replayWorkflow as replayInExecutor, type EndReason, type GoldenReport, type ReplayEvent, type ReplayOptions, type ReplayResult, type Selector } from "@webcrawler/executor";
 import { hashWorkflow, PLACEHOLDER_MARKET, type Item, type ProposalRecord, type RecordingFolder } from "./folder.js";
 import type { Recording } from "./recording.js";
 
@@ -62,6 +62,8 @@ export interface ReplaySummary {
   error?: string;
   /** Id of the step it failed at. */
   failedStep?: string;
+  /** The website did not serve an address the Workflow opens. */
+  refusedByWebsite?: boolean;
   /** Things to look at that did not stop it: from compiling, and from the Replay (such as no Items extracted). */
   warnings: string[];
   /** Selectors that found nothing this time, where another one of the same step did. */
@@ -208,10 +210,10 @@ function dropStaleSelectors(folder: RecordingFolder, summary: ReplaySummary): vo
   if (!hasMarkedItems(summary) || !isStillDraft(folder, workflow)) return;
   const stale = new Set(staleSelectors.map((selector) => JSON.stringify(selector)));
   const strategies = workflow.strategies.map((strategy) => ({ ...strategy, steps: withoutSelectors(strategy.steps, stale) }));
-  const accepted = acceptedProposal(folder, workflow);
+  const isProposed = acceptedProposal(folder, workflow) !== undefined;
   summary.workflow = folder.saveWorkflow({ ...workflow, strategies });
   // A Proposal gives one selector each, and a step keeps its last one: the new version still has all of them.
-  if (accepted) folder.saveAcceptedProposal(summary.workflow, accepted.confirmed);
+  if (isProposed) folder.moveAcceptedProposal(summary.workflow);
 }
 
 /** The same steps without the `stale` selectors (as JSON). A step always keeps at least one. */
@@ -300,7 +302,8 @@ async function replayAndCompare(
     result = await replayInExecutor(workflow, executorOptions(opts, progress));
   } catch (e) {
     const summary = { ...failed(`Replaying the Recording failed: ${(e as Error).message}`), workflow };
-    return e instanceof StepError ? { ...summary, failedStep: e.stepId } : summary;
+    if (!(e instanceof StepError)) return summary;
+    return { ...summary, failedStep: e.stepId, refusedByWebsite: e instanceof SiteRefusedError };
   }
   const summary: ReplaySummary = {
     ok: true,

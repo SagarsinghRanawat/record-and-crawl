@@ -7,9 +7,10 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Workflow } from "@webcrawler/dsl";
-import { DEFAULT_TIMEOUT_MS, evaluateIsolated, onWorkflowPage, StepError } from "@webcrawler/executor";
+import { DEFAULT_TIMEOUT_MS, evaluateIsolated, onWorkflowPage, SiteRefusedError, StepError } from "@webcrawler/executor";
 import { z } from "zod";
 import type { RecordingFolder } from "./folder.js";
+import { inWindowIfRefused } from "./in-window.js";
 import { stepsBeforeReading } from "./proposed-workflow.js";
 import type { FieldAnnotation, Recording } from "./recording.js";
 
@@ -40,10 +41,14 @@ export interface Visit {
   markup?: MarkedMarkup;
 }
 
-export type EntriesComparison =
-  | { status: "compared"; visits: readonly [Visit, Visit] }
-  /** The Workflow's steps did not lead to the page: the website refused it, a step failed, or it was stopped. */
+type NotVisited =
+  /** The website did not serve an address the Workflow opens. */
+  | { status: "refused-by-website"; error: string }
+  /** The Workflow's steps did not lead to the page: a step failed, or it was stopped. */
   | { status: "visit-failed"; error: string };
+
+/** `openedWindow`: the website refused the hidden browser, so a visit was made again in a visible one. */
+export type EntriesComparison = ({ status: "compared"; visits: readonly [Visit, Visit] } | NotVisited) & { openedWindow?: true };
 
 interface MarkedValue {
   name: string;
@@ -51,21 +56,38 @@ interface MarkedValue {
   value: string;
 }
 
-/** Visits the website twice, one after the other, hidden, and reads the markup. Changes nothing in the folder. */
-export async function compareEntries(folder: RecordingFolder, opts: { signal?: AbortSignal } = {}): Promise<EntriesComparison> {
+export interface CompareEntriesOptions {
+  signal?: AbortSignal;
+  /** True hides the visible window a refusal by the website would open. For tests. */
+  headless?: boolean;
+}
+
+/** Visits the website twice, one after the other, hidden unless it refuses that. Changes nothing in the folder. */
+export async function compareEntries(folder: RecordingFolder, opts: CompareEntriesOptions = {}): Promise<EntriesComparison> {
   const workflow = folder.workflow();
   if (!workflow) throw new Error(`Cannot compare the entries of ${folder.id}: it has no Workflow yet. Record it again.`);
   const expression = `(${ENTRIES_SCRIPT}).read(${JSON.stringify(whatToFind(folder.recording()))})`;
-  const visit = (): Promise<Visit> =>
-    onWorkflowPage(stepsBeforeReading(workflow), { ...opts, headless: true }, async (page) => {
+  const visit = () => inWindowIfRefused((headless) => visitEntries(workflow, expression, { ...opts, headless }), opts.headless);
+  const first = await visit();
+  if (first.status !== "visited") return first;
+  const second = await visit();
+  const opened = (first.openedWindow || second.openedWindow) && { openedWindow: true as const };
+  if (second.status !== "visited") return { ...second, ...opened };
+  return { status: "compared", visits: [first.visit, second.visit], ...opened };
+}
+
+type Visited = { status: "visited"; visit: Visit } | NotVisited;
+
+async function visitEntries(workflow: Workflow, expression: string, opts: CompareEntriesOptions): Promise<Visited> {
+  try {
+    return await onWorkflowPage(stepsBeforeReading(workflow), opts, async (page) => {
       const cdp = await page.context().newCDPSession(page);
       const markup = await readOnceThere(() => evaluateIsolated(cdp, { world: WORLD, expression }), timeoutOf(workflow));
-      return markup ? { url: page.url(), markup } : { url: page.url() };
+      return { status: "visited", visit: markup ? { url: page.url(), markup } : { url: page.url() } };
     });
-  try {
-    return { status: "compared", visits: [await visit(), await visit()] };
   } catch (e) {
     if (opts.signal?.aborted) return { status: "visit-failed", error: "It was stopped." };
+    if (e instanceof SiteRefusedError) return { status: "refused-by-website", error: e.message };
     if (e instanceof StepError) return { status: "visit-failed", error: e.message };
     throw e;
   }

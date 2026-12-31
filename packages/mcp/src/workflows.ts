@@ -7,7 +7,10 @@ import {
   findingsToApprove,
   findRecording,
   hashWorkflow,
+  hasUnresolvedFailure,
+  isFailedProposal,
   listRecordings,
+  proposalsLeft,
   replayRecording,
   runUnattendedTest,
   type Confirmation,
@@ -18,7 +21,7 @@ import {
   type ReplaySummary,
 } from "@webcrawler/recordings";
 import type { Workflow } from "@webcrawler/dsl";
-import { describeAccepted, describeComparison, describeRefusal, describeVisitFailure } from "./describe-proposal.js";
+import { describeAccepted, describeComparison, describeRefusal, describeVisitFailure, noteWindow } from "./describe-proposal.js";
 import { describeWorkflow } from "./describe-workflow.js";
 import type { Person } from "./person.js";
 import { Refusal } from "./refusal.js";
@@ -26,6 +29,8 @@ import { asWebsiteData } from "./website-data.js";
 
 const SAMPLE_ITEMS = 10;
 const MAX_LISTED = 30;
+const AUTOMATIC_SELECTORS =
+  "This Workflow has the automatic selectors, not ones you proposed. Get a proposal accepted, or tell the person that none was.";
 
 export interface WorkflowsOptions {
   recordingsDir: string;
@@ -66,17 +71,22 @@ export class Workflows {
   /** The markup an agent chooses selectors from. */
   async compareEntries(id: string, signal: AbortSignal): Promise<string> {
     const { folder } = this.find(id);
-    const comparison = await compareEntries(folder, { signal });
-    if (comparison.status === "visit-failed") throw new Refusal(describeVisitFailure(comparison.error));
-    return describeComparison(folder.recording(), comparison);
+    const comparison = await compareEntries(folder, { signal, headless: this.opts.headless });
+    if (comparison.status === "visit-failed" || comparison.status === "refused-by-website") {
+      throw new Refusal(noteWindow(comparison, describeVisitFailure(comparison)));
+    }
+    return noteWindow(comparison, describeComparison(folder.recording(), comparison));
   }
 
   /** Checks the agent's selectors, and keeps them in the Workflow only when the marked values come back. */
   async proposeSelectors(id: string, { proposal, confirmed, signal }: ProposalToCheck): Promise<string> {
     const { folder } = this.find(id);
-    const outcome = await checkProposal(folder, proposal, { signal, confirmed });
-    if (outcome.status !== "accepted") throw new Refusal(describeRefusal(outcome));
-    return `${describeAccepted(outcome)}\n${sampleOf(outcome.replay.items)}`;
+    const outcome = await checkProposal(folder, proposal, { signal, confirmed, headless: this.opts.headless });
+    if (outcome.status !== "accepted") {
+      const isLast = isFailedProposal(outcome) && !proposalsLeft(folder);
+      throw new Refusal(noteWindow(outcome, describeRefusal(outcome, isLast)));
+    }
+    return noteWindow(outcome, `${describeAccepted(outcome)}\n${sampleOf(outcome.replay.items)}`);
   }
 
   async watchReplay(id: string, signal: AbortSignal): Promise<string> {
@@ -85,7 +95,8 @@ export class Workflows {
     const replay = await replayRecording(folder, this.opts.headless ? { ...opts, headless: true } : opts);
     // The Replay may have dropped selectors that are out of date: the person approves the Workflow it left.
     this.watched.set(id, { version: hashWorkflow(replay.workflow ?? workflow), replay });
-    return describeResult(folder, replay);
+    const result = describeResult(folder, replay);
+    return hasUnresolvedFailure(folder) ? `${AUTOMATIC_SELECTORS}\n${result}` : result;
   }
 
   /** Asks the person, showing them the Items of the Watch replay. The answer holds for this exact version only. */
@@ -93,6 +104,9 @@ export class Workflows {
     const { folder, workflow } = this.find(id);
     const watched = this.watched.get(id);
     const version = hashWorkflow(workflow);
+    if (hasUnresolvedFailure(folder)) {
+      throw new Refusal(`Your last proposal failed, so the person is not asked to approve. ${AUTOMATIC_SELECTORS}`);
+    }
     if (watched?.version !== version) throw new Refusal("Run the Watch replay first: the person approves what it collected.");
     if (!watched.replay.items.length) throw new Refusal("The Watch replay collected no Items, so there is nothing to approve.");
     if (!watched.replay.ok) {

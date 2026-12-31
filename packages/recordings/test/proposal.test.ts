@@ -16,7 +16,9 @@ import {
   createRecordingFolder,
   findingsToApprove,
   hashWorkflow,
+  hasUnresolvedFailure,
   openRecordingFolder,
+  proposalsLeft,
   replayRecording,
   type Proposal,
   type RecordingFolder,
@@ -114,7 +116,7 @@ describe("a Proposal that is refused leaves the Workflow as it was", () => {
     const before = folder.workflow();
     expect(await checkProposal(folder, proposal)).toMatchObject(expected);
     expect(folder.workflow()).toEqual(before);
-    expect(hasProposalFile(folder)).toBe(false);
+    expect(folder.proposal()?.accepted).toBeUndefined();
   });
 
   it("selectors that are not standard CSS or XPath", async () => {
@@ -190,9 +192,13 @@ describe("a Proposal that gives the marked values, and something else in other e
     await checkProposal(folder, NEWEST_ONLY);
     await checkProposal(folder, NEWEST_ONLY, { confirmed });
 
+    // Failed proposals since then stay counted.
+    folder.saveFailedProposal();
     const watched = await replayRecording(folder, { watch: true, headless: true });
 
     expect(JSON.stringify(folder.workflow())).not.toContain("#gone");
+    expect(folder.proposal()).toMatchObject({ failed: 1 });
+    expect(hasUnresolvedFailure(folder)).toBe(false);
     expect(findingsToApprove(folder, watched)).toEqual([EMPTY]);
   });
 
@@ -207,12 +213,66 @@ describe("a Proposal that gives the marked values, and something else in other e
     expect((await checkProposal(folder, NEWEST_ONLY, { confirmed })).status).toBe("unconfirmed");
   });
 
+  it("is a question and not a failed proposal, also when the website had to be opened in a window", async () => {
+    const folder = fresh();
+    folder.saveFailedProposal();
+    const refusing = JSON.stringify(folder.workflow()).replaceAll(`${site.url}/announcements"`, `${site.url}/refused-once?visit=asked"`);
+    folder.saveWorkflow(JSON.parse(refusing));
+    expect(await checkProposal(folder, NEWEST_ONLY, { headless: true })).toEqual({ status: "unconfirmed", findings: [EMPTY], openedWindow: true });
+    expect(folder.proposal()).toMatchObject({ failed: 1, asked: { findings: [EMPTY] } });
+  });
+
   it("does not touch the Proposal that was accepted before it", async () => {
     const folder = fresh();
     await checkProposal(folder, GOOD);
     const { accepted } = folder.proposal()!;
     await checkProposal(folder, NEWEST_ONLY);
     expect(folder.proposal()).toMatchObject({ accepted, asked: { findings: [EMPTY] } });
+  });
+});
+
+describe("failed proposals are counted in the Recording folder", () => {
+  it("counts a check that turns the selectors down, and starts again after an accepted one", async () => {
+    const folder = fresh();
+    await checkProposal(folder, { ...GOOD, list: "#gone tr" });
+    await checkProposal(folder, withField("file_size", "td:nth-child(9)"));
+    await checkProposal(folder, { fields: GOOD.fields });
+    expect(openRecordingFolder(folder.dir).proposal()).toEqual({ failed: 2 });
+    expect(hasUnresolvedFailure(folder)).toBe(true);
+
+    await checkProposal(folder, GOOD);
+    expect(folder.proposal()).toMatchObject({ failed: 0 });
+    expect(hasUnresolvedFailure(folder)).toBe(false);
+
+    // An accepted version stays accepted when a later proposal fails.
+    await checkProposal(folder, { ...GOOD, list: "#gone tr" });
+    expect(folder.proposal()).toMatchObject({ failed: 1 });
+    expect(hasUnresolvedFailure(folder)).toBe(false);
+  }, 180_000); // five checks, each in a browser of its own
+
+  it("refuses the fourth before it looks at it", async () => {
+    const folder = fresh();
+    for (let i = 0; i < 3; i += 1) folder.saveFailedProposal();
+    expect(proposalsLeft(folder)).toBe(0);
+    expect(await checkProposal(folder, GOOD)).toEqual({ status: "no-more-proposals" });
+    expect(folder.proposal()).toEqual({ failed: 3 });
+  });
+
+  it("still says a window was opened when the approval arrives during the check there", async () => {
+    const folder = fresh();
+    const refusing = JSON.stringify(folder.workflow()).replaceAll(`${site.url}/announcements"`, `${site.url}/refused-once?visit=late"`);
+    const workflow = folder.saveWorkflow(JSON.parse(refusing));
+    const outcome = await checkProposal(folder, GOOD, { headless: true, onEvent: () => folder.saveApproval(workflow) });
+    expect(outcome).toEqual({ status: "approved", openedWindow: true });
+  });
+
+  it("does not count a website that does not answer, which is visited a second time", async () => {
+    const folder = fresh();
+    const unanswered = JSON.stringify(folder.workflow()).replaceAll(`${site.url}/announcements"`, 'http://127.0.0.1:1/"');
+    folder.saveWorkflow(JSON.parse(unanswered));
+    expect(await checkProposal(folder, GOOD, { headless: true })).toMatchObject({ status: "refused-by-website", openedWindow: true });
+    expect(await compareEntries(folder, { headless: true })).toMatchObject({ status: "refused-by-website", openedWindow: true });
+    expect(folder.proposal()).toBeUndefined();
   });
 });
 

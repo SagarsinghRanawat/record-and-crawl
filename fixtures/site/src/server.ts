@@ -19,6 +19,8 @@
  *   /untidy-notices → entries whose markup is hard to quote: line breaks, scripts and very long texts (see untidy.ts)
  *   /untidy-notices?around=heavy → the same, inside elements that are just as hard
  *   /refused → 403, with a title that is hard to quote
+ *   /refused-once?visit=<name> → 403 for the first visit under that name, then the notices: as a website that refuses the
+ *     hidden browser and serves the visible one, without depending on a real window
  *   /notice-copies?above=…&late=1 → a list, and another one above it with the same titles (see copies.ts)
  *   /varied-cards?page=2&names=no → cards that are not built alike, and a list of related ones below them (see varied-cards.ts)
  * No dependencies; every automated test of the recorder/executor runs against this, never a real website.
@@ -213,10 +215,22 @@ function announcementsServer(): (req: IncomingMessage, res: ServerResponse) => v
   };
 }
 
+/** Refuses the first visit under each name, and serves the notices to every later one. */
+function refusingOnceServer(): (req: IncomingMessage, res: ServerResponse) => void {
+  const visited = new Set<string>();
+  return (req, res) => {
+    const visit = new URL(req.url ?? "/", "http://fixture.local").searchParams.get("visit") ?? "";
+    if (visited.has(visit)) send(res, 200, "text/html; charset=utf-8", noticesPage());
+    else send(res, 403, "text/html; charset=utf-8", refusalPage());
+    visited.add(visit);
+  };
+}
+
 export async function startFixtureSite(opts: FixtureSiteOptions = {}): Promise<FixtureSite> {
   const tileDelayMs = opts.tileDelayMs ?? 400;
   const apiDelayMs = opts.apiDelayMs ?? 150;
   const serveAnnouncements = announcementsServer();
+  const serveRefusingOnce = refusingOnceServer();
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://fixture.local");
@@ -254,6 +268,7 @@ export async function startFixtureSite(opts: FixtureSiteOptions = {}): Promise<F
     else if (path === "/varied-cards") {
       send(res, 200, "text/html; charset=utf-8", variedCardsPage(Number(url.searchParams.get("page") ?? 1), url.searchParams.get("names") !== "no"));
     } else if (path === "/refused") send(res, 403, "text/html; charset=utf-8", refusalPage());
+    else if (path === "/refused-once") serveRefusingOnce(req, res);
     else if (path === "/notice-copies") {
       send(res, 200, "text/html; charset=utf-8", copiesPage(url.searchParams.get("above"), url.searchParams.has("late")));
     }
