@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { Proposal } from "@webcrawler/recordings";
+import { MAX_FAILED_PROPOSALS, Proposal } from "@webcrawler/recordings";
 import { startWebServer, type WebServer } from "@webcrawler/web";
 import { z } from "zod";
 import { Attempts, MAX_ACTIONS, type MarkRequest } from "./attempt.js";
@@ -245,7 +245,7 @@ function addSelectorTools(server: McpServer, toolbox: Toolbox): void {
     "compare_entries",
     {
       description:
-        "Visits the page twice, each time in a fresh hidden session, and returns for each visit the markup of the marked entries, of a few others of the same List and of what is around them. Compare them to choose selectors that fit every entry and use only names that stayed the same.",
+        "Visits the page twice, each time in a fresh hidden session, and returns for each visit the markup of the marked entries, of a few others of the same List and of what is around them. A website that refuses a hidden session is visited in a window. Compare them to choose selectors that fit every entry and use only names that stayed the same.",
       inputSchema: WorkflowId,
       annotations: { readOnlyHint: true },
     },
@@ -254,8 +254,7 @@ function addSelectorTools(server: McpServer, toolbox: Toolbox): void {
   server.registerTool(
     "propose_selectors",
     {
-      description:
-        "Proposes how the marked List and Fields are found, before the person approves: exactly one selector each, as standard CSS or as xpath/ followed by an XPath expression. A Replay in a fresh hidden session checks them, and they are saved only when the marked values come back. Afterwards the Watch replay is needed again.",
+      description: `Proposes how the marked List and Fields are found, before the person approves: exactly one selector each, as standard CSS or as xpath/ followed by an XPath expression. A Replay in a fresh hidden session checks them, and they are saved only when the marked values come back. A website that refuses the hidden session is checked in a window. After ${MAX_FAILED_PROPOSALS} failed proposals for one Recording no more are accepted. Afterwards the Watch replay is needed again.`,
       inputSchema: Proposal.extend({
         id: WorkflowId.shape.id,
         list: Proposal.shape.list.describe("Finds every entry of the List and nothing else. Leave it out when no List was marked"),

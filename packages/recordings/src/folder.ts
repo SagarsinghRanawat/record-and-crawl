@@ -7,7 +7,8 @@
  *   check.json           the result of the Unattended test
  *   replay.json          the result of the last Replay
  *   approval.json        the person's approval of one exact version of the Workflow
- *   proposal.json        which exact version of the Workflow has the selectors of an accepted Proposal
+ *   proposal.json        which exact version of the Workflow has the selectors of an accepted Proposal, and how many
+ *                        Proposals have failed since
  *   records.json         the Items of the last Unattended test or Replay
  *   snapshots/NNNN.html  trimmed page at each action
  *   screenshots/NNNN.png page right after each action
@@ -85,8 +86,11 @@ type VersionStamp = z.infer<typeof VersionStamp>;
 export const Approval = VersionStamp;
 export type Approval = VersionStamp;
 
-/** The agent's accepted Proposal (proposal.ts). Its selectors are in the Workflow; this says in which exact version. */
-export const ProposalRecord = z.object({ accepted: VersionStamp });
+/**
+ * The agent's Proposals (proposal.ts). `accepted`: the exact version of the Workflow that has the selectors of the last
+ * accepted one. `failed`: how many the check has turned down since.
+ */
+export const ProposalRecord = z.object({ accepted: VersionStamp.optional(), failed: z.int().min(0).default(0) });
 export type ProposalRecord = z.infer<typeof ProposalRecord>;
 
 /** Tells one version of a Workflow from any other. */
@@ -152,10 +156,12 @@ export interface RecordingFolder {
   isApproved(): boolean;
   /** Keeps the person's approval of `workflow`. */
   saveApproval(workflow: Workflow): void;
-  /** The accepted Proposal. It may be of an earlier version of the Workflow. */
+  /** What became of the Proposals. The accepted one may be of an earlier version of the Workflow. */
   proposal(): ProposalRecord | undefined;
-  /** Keeps that `workflow` has the selectors of an accepted Proposal. */
+  /** Keeps that `workflow` has the selectors of an accepted Proposal, and counts the failed ones from zero again. */
   saveAcceptedProposal(workflow: Workflow): void;
+  /** Counts one more Proposal the check turned down. */
+  saveFailedProposal(): void;
   /** The Items of the last Unattended test or Replay. */
   items(): Item[];
   saveItems(items: Item[]): void;
@@ -289,6 +295,11 @@ function isApproved(abs: string): boolean {
 
 const stampOf = (workflow: Workflow): VersionStamp => ({ workflowHash: hashWorkflow(workflow), at: new Date().toISOString() });
 
+function saveFailedProposal(abs: string): void {
+  const record = readOptional(abs, FILES.proposal);
+  save(abs, FILES.proposal, { ...record, failed: (record?.failed ?? 0) + 1 });
+}
+
 function makeCaptureFolders(abs: string): void {
   mkdirSync(join(abs, "snapshots"), { recursive: true });
   mkdirSync(join(abs, "screenshots"), { recursive: true });
@@ -319,7 +330,8 @@ export function openRecordingFolder(dir: string): RecordingFolder {
     isApproved: () => isApproved(abs),
     saveApproval: (workflow) => void save(abs, FILES.approval, stampOf(workflow)),
     proposal: () => optional(FILES.proposal),
-    saveAcceptedProposal: (workflow) => void save(abs, FILES.proposal, { accepted: stampOf(workflow) }),
+    saveAcceptedProposal: (workflow) => void save(abs, FILES.proposal, { accepted: stampOf(workflow), failed: 0 }),
+    saveFailedProposal: () => saveFailedProposal(abs),
     items: () => optional(FILES.items) ?? [],
     saveItems: (items) => void save(abs, FILES.items, items),
     prepareForCapture: () => makeCaptureFolders(abs),
