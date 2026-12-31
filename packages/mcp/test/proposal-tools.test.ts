@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANNOUNCEMENTS, COPIED_NOTICES, NOTICES, startFixtureSite, UNTIDY_NOTICES, type FixtureSite } from "@webcrawler/fixture-site";
 import { openRecordingFolder, type RecordingFolder } from "@webcrawler/recordings";
-import { openChat, refOf, type Chat } from "./chat.js";
+import { openChat, proposeAndWatch, refOf, type Chat } from "./chat.js";
 
 vi.setConfig({ testTimeout: 180_000 });
 
@@ -331,6 +331,59 @@ describe("a website that refuses the hidden browser", () => {
   });
 });
 
+describe("what a Recording made with an agent needs before the person is asked", () => {
+  const refusalOf = async (id: string) => {
+    const refused = await chat.call("request_approval", { id });
+    expect(refused.isError).toBe(true);
+    expect(chat.questions).toEqual([]);
+    return refused.text;
+  };
+
+  it("is an accepted proposal, not only the Watch replay", async () => {
+    const { id } = await record(NOTICE_TITLES);
+    expect(await chat.ok("watch_replay", { id })).toContain("Call compare_entries, then propose_selectors");
+    expect(await refusalOf(id)).toContain("Call compare_entries, then propose_selectors");
+  });
+
+  it("is an answer to what propose_selectors asked", async () => {
+    const { id } = await record(CARDS);
+    const [subject, date] = SELECTORS.cards.fields;
+    const asked = { ...SELECTORS.cards, fields: [{ ...subject, selector: ":scope:nth-child(-n + 2) h3" }, date] };
+    expect((await chat.call("propose_selectors", { id, ...asked })).text).toContain("Not saved yet");
+    await chat.ok("watch_replay", { id });
+    expect(await refusalOf(id)).toContain("asked you about selectors you proposed, and you have not confirmed that");
+  });
+
+  it("is no proposal for a Workflow that was approved before: it still runs", async () => {
+    const folder = await record(NOTICE_TITLES);
+    const { id } = folder;
+    folder.saveApproval(folder.workflow()!);
+    expect(await chat.ok("unattended_test", { id })).toContain("The Unattended test passed.");
+    expect(await chat.ok("run_workflow", { id })).toContain(NOTICES[0]!.title);
+    expect(folder.proposal()).toBeUndefined();
+  });
+});
+
+describe("marked entries that are marked up differently", () => {
+  it("take the right selectors, although the recorder could not read every value in the second one", async () => {
+    const url = `${site.url}/announcements`;
+    await chat.ok("explore", { url });
+    const outline = await chat.ok("start_recording", { url, asked: "the attachments" });
+    const other = await chat.ok("look", { find: ANNOUNCEMENTS[3]!.subject });
+    await chat.ok("mark_list", { first: refOf(outline, /"Investor presentation"/), second: refOf(other, /"Outcome of the board meeting"/) });
+    // The first link of the second entry is in its subject: not the attachment.
+    const marked = await chat.ok("mark_field", { ref: refOf(outline, /A-0003\.pdf/), name: "attachment" });
+    expect(marked).toContain('["/announcements/A-0003.pdf",null]');
+    expect(marked).toContain("null: not known");
+    const id = /Workflow id: (\S+)/.exec(await chat.ok("finish_recording"))![1]!;
+
+    expect(await chat.ok("compare_entries", { id })).toContain("A-0003.pdf");
+    const watched = await proposeAndWatch(chat, id, { list: '.active[role="tabpanel"] tr:has(td)', fields: { attachment: "td:nth-child(3) a" } });
+    expect(watched).toContain("A-0004.pdf");
+    expect(await chat.ok("request_approval", { id })).toContain("The person approved");
+  });
+});
+
 describe("failed proposals", () => {
   const WRONG = { ...NOTICE_SELECTORS, list: "#gone" };
 
@@ -354,7 +407,7 @@ describe("failed proposals", () => {
     expect(fourth.text).toContain("record again or show the steps themselves");
     expect(folder.workflow()).toEqual(before);
     await chat.ok("watch_replay", { id });
-    expect((await chat.call("request_approval", { id })).text).toContain("Your last proposal failed");
+    expect((await chat.call("request_approval", { id })).text).toContain("3 proposals have failed. No more proposals are accepted");
     expect(chat.questions).toEqual([]);
   });
 });

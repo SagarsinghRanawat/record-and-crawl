@@ -18,7 +18,8 @@ this project ships no LLM and no API key. A local MCP server (`packages/mcp`) gi
   SHA-256); a changed Workflow must be watched and approved again before it runs unattended.
 - The Watch replay loads the website in a fresh session. A selector that finds nothing there, while another of the same
   step finds the marked rows, is dropped before the person is asked. An approved Workflow is never changed this way.
-  The person is asked only when that Replay gave the marked values.
+  The person is asked only when the agent's Proposal for exactly this version was accepted, and that Replay gave the marked
+  values too: two Replays in fresh sessions that agree. Workflows approved before this rule keep running.
 - A Check-in: after 15 page actions with no progress (a Recording started, a mark made, a Recording finished), the
   program asks the person on the same kind of local page before the next action. They stop the agent, or let it go on
   with a note, which reaches the model marked as the person's own words. A model that ignores the skill is paused all

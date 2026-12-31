@@ -106,9 +106,11 @@ function mismatchesOf(match: Match, actual: ItemValues): GoldenMismatch[] {
 }
 
 export function compareWithGolden(workflow: Workflow, run: GoldenComparison): GoldenReport {
-  const report: GoldenReport = { ok: true, checked: run.golden.length, missing: [], mismatches: [] };
+  // The recorder leaves out a value it does not know. An Item without any has nothing to be found by.
+  const golden = run.golden.filter((item) => Object.keys(item).length > 0);
+  const report: GoldenReport = { ok: true, checked: golden.length, missing: [], mismatches: [] };
   const matches: Match[] = [];
-  for (const g of run.golden) {
+  for (const g of golden) {
     const match = compareOne(workflow, expectedFromGolden(workflow, g, run.baseUrl), run.items);
     matches.push(match);
     if (match.actual) report.mismatches.push(...mismatchesOf(match, match.actual));

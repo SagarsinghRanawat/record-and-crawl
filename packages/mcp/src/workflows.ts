@@ -1,5 +1,6 @@
 /** What happens to a Workflow once it is recorded: the person sees it, watches it, approves it, and it is tested and replayed. */
 import {
+  acceptedProposal,
   checkProposal,
   compareEntries,
   compileRecording,
@@ -21,7 +22,15 @@ import {
   type ReplaySummary,
 } from "@webcrawler/recordings";
 import type { Workflow } from "@webcrawler/dsl";
-import { describeAccepted, describeComparison, describeRefusal, describeVisitFailure, noteWindow } from "./describe-proposal.js";
+import {
+  describeAccepted,
+  describeComparison,
+  describeNotAccepted,
+  describeRefusal,
+  describeVisitFailure,
+  LAST_FAILED,
+  noteWindow,
+} from "./describe-proposal.js";
 import { describeWorkflow } from "./describe-workflow.js";
 import type { Person } from "./person.js";
 import { Refusal } from "./refusal.js";
@@ -29,8 +38,7 @@ import { asWebsiteData } from "./website-data.js";
 
 const SAMPLE_ITEMS = 10;
 const MAX_LISTED = 30;
-const AUTOMATIC_SELECTORS =
-  "This Workflow has the automatic selectors, not ones you proposed. Get a proposal accepted, or tell the person that none was.";
+const NEXT_STEPS = "Next, with this id: compare_entries, propose_selectors, watch_replay, request_approval, unattended_test.";
 
 export interface WorkflowsOptions {
   recordingsDir: string;
@@ -57,7 +65,7 @@ export class Workflows {
     const compiled = compileRecording(folder);
     if (!compiled.ok) throw new Refusal(`The Recording is saved, but no Workflow could be made from it. ${compiled.error}`);
     const warnings = compiled.warnings.map((warning) => `warning: ${warning}`);
-    return [`Workflow id: ${folder.id}`, this.review(folder.id), ...warnings].join("\n");
+    return [`Workflow id: ${folder.id}`, this.review(folder.id), ...warnings, NEXT_STEPS].join("\n");
   }
 
   /** The steps in plain words and the file they are in. */
@@ -95,8 +103,9 @@ export class Workflows {
     const replay = await replayRecording(folder, this.opts.headless ? { ...opts, headless: true } : opts);
     // The Replay may have dropped selectors that are out of date: the person approves the Workflow it left.
     this.watched.set(id, { version: hashWorkflow(replay.workflow ?? workflow), replay });
+    const problem = selectorsProblem(folder, replay.workflow ?? workflow);
     const result = describeResult(folder, replay);
-    return hasUnresolvedFailure(folder) ? `${AUTOMATIC_SELECTORS}\n${result}` : result;
+    return problem ? `The person cannot approve this yet. ${problem}\n${result}` : result;
   }
 
   /** Asks the person, showing them the Items of the Watch replay. The answer holds for this exact version only. */
@@ -104,13 +113,13 @@ export class Workflows {
     const { folder, workflow } = this.find(id);
     const watched = this.watched.get(id);
     const version = hashWorkflow(workflow);
-    if (hasUnresolvedFailure(folder)) {
-      throw new Refusal(`Your last proposal failed, so the person is not asked to approve. ${AUTOMATIC_SELECTORS}`);
-    }
-    if (watched?.version !== version) throw new Refusal("Run the Watch replay first: the person approves what it collected.");
+    const problem = selectorsProblem(folder, workflow);
+    if (problem) throw new Refusal(`The person is not asked to approve yet. ${problem}`);
+    if (watched?.version !== version) throw new Refusal("Run the Watch replay first (watch_replay): the person approves what it collected.");
     if (!watched.replay.items.length) throw new Refusal("The Watch replay collected no Items, so there is nothing to approve.");
     if (!watched.replay.ok) {
-      throw new Refusal("The Watch replay did not give the marked values, so this Workflow is not ready for approval. Record it again.");
+      const advice = isMadeByAgent(folder) ? "Choose other selectors with propose_selectors, or record it again." : "Record it again.";
+      throw new Refusal(`The Watch replay did not give the marked values, so this Workflow is not ready for approval. ${advice}`);
     }
     const { replay } = watched;
     const question = { kind: "workflow" as const, recording: folder.recording(), replay, findings: findingsToApprove(folder, replay) };
@@ -179,6 +188,18 @@ export class Workflows {
     if (found.folder.isApproved()) return found;
     throw new Refusal("The person has not approved this version of the Workflow. Run the Watch replay, then ask for their approval.");
   }
+}
+
+const isMadeByAgent = (folder: RecordingFolder): boolean => folder.metadata()?.agent !== undefined;
+
+/**
+ * Why this version cannot be approved because of its selectors. The recorder leaves its rules for tables out of a Recording
+ * an agent makes, so that one needs an accepted Proposal; a person's needs one only after a Proposal for it has failed.
+ */
+function selectorsProblem(folder: RecordingFolder, workflow: Workflow): string | undefined {
+  if (folder.isApproved()) return undefined;
+  if (!isMadeByAgent(folder)) return hasUnresolvedFailure(folder) ? LAST_FAILED : undefined;
+  return acceptedProposal(folder, workflow) ? undefined : describeNotAccepted(folder.proposal());
 }
 
 /** The Item limit the agent stated; none for a Recording a person made. */

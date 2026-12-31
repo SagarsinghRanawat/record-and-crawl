@@ -206,7 +206,8 @@ export async function startRecording(opts: RecordingOptions): Promise<RecordingS
 
   const started: { session?: Session } = {};
   // A message before the session exists (the blank first page) is not from a page the person uses: ignore it.
-  const world = installToolbar(context, { opts, selectorAttribute, schema }, async (page, msg) =>
+  const agentChoosesSelectors = folder.metadata()?.agent !== undefined;
+  const world = installToolbar(context, { opts, selectorAttribute, schema, agentChoosesSelectors }, async (page, msg) =>
     started.session ? handleChannelMessage(started.session, page, msg) : undefined,
   );
 
@@ -244,14 +245,14 @@ function sessionHandle(session: Session, finished: Promise<RecordingResult>): Re
 /** Puts the toolbar on every page of the Recording, in a world the website cannot reach, with its one checked channel. */
 function installToolbar(
   context: BrowserContext,
-  toolbar: { opts: RecordingOptions; selectorAttribute: string; schema: FieldSchema },
+  toolbar: { opts: RecordingOptions; selectorAttribute: string; schema: FieldSchema; agentChoosesSelectors: boolean },
   onMessage: (page: Page, msg: PageMessage | undefined) => Promise<unknown>,
 ): ToolbarWorld {
   const token = newChannelToken();
   const read = channelReader(token);
-  const { selectorAttribute, schema, opts } = toolbar;
+  const { selectorAttribute, schema, agentChoosesSelectors, opts } = toolbar;
   const openToolbar = opts.openToolbarForTests === true;
-  const config = { selectorAttribute, schema, fields: fieldRules(), token, channel: CHANNEL_NAME, openToolbar };
+  const config = { selectorAttribute, schema, agentChoosesSelectors, fields: fieldRules(), token, channel: CHANNEL_NAME, openToolbar };
   const script = `window.__wcConfig = ${JSON.stringify(config)};\n${readFileSync(INJECTED, "utf8")}`;
   return openToolbarWorld(context, { script, onMessage: (page, raw) => onMessage(page, read(raw)) });
 }
@@ -576,7 +577,10 @@ function focus(s: Session): Promise<void> {
   return s.headless ? Promise.resolve() : bringWindowToFront(s.page, s.fitWindow ? "maximized" : "normal");
 }
 
-/** Golden Items (raw values) for the two marked List items, or one Item for a page without a List. */
+/**
+ * Golden Items (raw values) for the two marked List items, or one Item for a page without a List. A value of the other item
+ * that is not known is left out.
+ */
 export function goldenItems(a: Annotations): Record<string, string | null>[] {
   const pageLevel = Object.fromEntries(a.fields.filter((f) => !f.inItem).map((f) => [f.field, f.rawValue]));
   const inItem = a.fields.filter((f) => f.inItem);
@@ -585,7 +589,7 @@ export function goldenItems(a: Annotations): Record<string, string | null>[] {
   for (const f of inItem) {
     const i = f.itemIndex ?? 0;
     items[i]![f.field] = f.rawValue;
-    items[1 - i]![f.field] = f.otherItemRawValue ?? null;
+    if (f.otherItemRawValue !== undefined) items[1 - i]![f.field] = f.otherItemRawValue;
   }
   return items;
 }

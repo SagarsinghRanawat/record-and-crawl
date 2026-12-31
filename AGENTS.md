@@ -43,7 +43,8 @@ Settled decisions are in [docs/adr](docs/adr); the overall design and phase plan
   disguise included ([ADR 0004](docs/adr/0004-crawlee-runs-every-replay.md)). Do not add a second way to run a Workflow.
 - **The agent finds what entries have in common; the code follows the Workflow**: no rules in the code for one website or one
   kind of element. An agent may choose only how the marked List and Fields are found, never steps, values or code, and a Replay
-  checks its choice ([ADR 0006](docs/adr/0006-agent-chooses-selectors-code-checks.md)).
+  checks its choice; a Recording it made cannot be approved without that. The recorder's two rules for tables serve only
+  Recordings made without an agent; do not extend them ([ADR 0006](docs/adr/0006-agent-chooses-selectors-code-checks.md)).
 - **No downloads the project does not need**: it runs on the Chrome (or Edge) already installed on the computer, on Windows, macOS and Linux; CI checks all three. Do not install
   browsers, browser drivers or system packages (`npx playwright install`, `install-deps`, chromedriver, Edge drivers,
   etc.), and add no dependency that downloads binaries when installed. If a task truly needs one, stop and ask first:
