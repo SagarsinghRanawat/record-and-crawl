@@ -7,7 +7,8 @@
  *            forEach, extract, paginate(nextButton). Others are reported as skipped.
  */
 import { assertNever, type FieldExtraction, type Strategy, type Workflow, type WorkflowStep } from "@webcrawler/dsl";
-import { errors, type Locator, type Page } from "playwright";
+import { errors, type ElementHandle, type Locator, type Page } from "playwright";
+import { readPath, type EntryPaths } from "./entry-path.js";
 import { onEnginePage, type EngineOptions } from "./engine.js";
 import { bringWindowToFront } from "./window.js";
 import { resolveOnce, resolveWithin, toLocator, type Root, type Selector } from "./locators.js";
@@ -21,6 +22,8 @@ export type ReplayEvent =
   | { type: "skipped"; id: string; stepType: string; reason: string }
   /** A page of the List is about to be read. `url`: the address it is at. */
   | { type: "page"; id: string; page: number; url: string }
+  /** The List was found on the page, with this many entries. The Item limit may leave some of them unread. */
+  | { type: "entries"; id: string; count: number }
   /** Pagination decided the list has ended on `page`. */
   | { type: "end"; id: string; page: number; reason: string }
   | { type: "missing-field"; id: string; field: string }
@@ -41,6 +44,8 @@ export interface ReplayOptions {
    * and each list entry as it is read, so a person can follow the replay.
    */
   watch?: boolean;
+  /** Also notes where each entry and its Fields were read, to check them all (golden.ts). A normal Replay does not need it. */
+  readPaths?: boolean;
   /** Stops the replay; the Items found so far are returned. */
   signal?: AbortSignal;
 }
@@ -63,6 +68,8 @@ export interface ReplayResult {
   warnings: string[];
   /** Selectors of steps that found nothing on any page, where a later candidate of the same step did. */
   staleSelectors: Selector[];
+  /** Where the Items that came from an entry of a List were read. Empty unless `readPaths` asked for it. */
+  paths: ReadonlyMap<ItemValues, EntryPaths>;
 }
 
 /** A replay that finds no items still finishes: a quiet day can be genuine, so the person decides. */
@@ -73,12 +80,31 @@ export class StepError extends Error {
   constructor(
     readonly stepId: string,
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(`step "${stepId}": ${message}`);
+    super(`step "${stepId}": ${message}`, options);
+  }
+}
+
+const firstLine = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!;
+
+/** The website did not serve an address the Workflow opens: an error answer (4xx or 5xx), or no answer at all. */
+export class SiteRefusedError extends StepError {}
+
+/** The page went away while it was being read, so what was or was not found on it says nothing about the website. */
+export class PageClosedError extends Error {
+  override name = "PageClosedError";
+  constructor(cause: unknown) {
+    super("the page was closed, or it crashed, before the visit was over. Try again.", { cause });
   }
 }
 
 class StopReplay extends Error {}
+
+interface OpenEntry {
+  element: ElementHandle<Element>;
+  paths: EntryPaths;
+}
 
 interface ReplayContext {
   page: Page;
@@ -86,6 +112,10 @@ interface ReplayContext {
   vars: Map<string, Locator>;
   item: ItemValues | null;
   items: ItemValues[];
+  /** The entry being read, when its paths are asked for. */
+  entry: OpenEntry | null;
+  paths: Map<ItemValues, EntryPaths>;
+  events: ReplayEvent[];
   opts: ReplayOptions;
   emit: (e: ReplayEvent) => void;
   /** Step ids already reported as skipped (report once, not per item). */
@@ -97,6 +127,7 @@ interface ReplayContext {
   /** Step selectors that found nothing where a later candidate did, by their JSON. */
   passedOverSelectors: Map<string, Selector>;
   ended?: EndReason;
+  hasCrashed: boolean;
 }
 
 /** How long a click on "next" may take to change the page before the list is taken to have ended. */
@@ -138,8 +169,11 @@ async function show(ctx: ReplayContext, el: Locator, kind: "action" | "item" = "
   await new Promise((r) => setTimeout(r, kind === "action" ? 700 : 250));
 }
 
+/** How long a step waits when neither it nor the Workflow says so. */
+export const DEFAULT_TIMEOUT_MS = 30_000;
+
 function timeoutFor(step: WorkflowStep, ctx: ReplayContext): number {
-  return step.timeout ?? ctx.workflow.timeout ?? ctx.opts.timeoutMs ?? 30_000;
+  return step.timeout ?? ctx.workflow.timeout ?? ctx.opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 }
 
 /** Notes which of a step's candidates found its element, and reports it when that was not the first one. */
@@ -263,6 +297,7 @@ async function settle(page: Page): Promise<void> {
 function emitItem(ctx: ReplayContext, item: ItemValues) {
   const full = { ...(ctx.workflow.constants ?? {}), ...item };
   ctx.items.push(full);
+  if (ctx.entry) ctx.paths.set(full, ctx.entry.paths);
   ctx.emit({ type: "item", item: full });
   if (ctx.opts.maxItems !== undefined && ctx.items.length >= ctx.opts.maxItems) {
     ctx.ended = "max-items";
@@ -273,7 +308,7 @@ function emitItem(ctx: ReplayContext, item: ItemValues) {
 /** A failure as the Replay reports it: stops and step errors pass through, anything else is named after its step. */
 function stepFailure(e: unknown, step: WorkflowStep): Error {
   if (e instanceof StepError || e instanceof StopReplay) return e;
-  return new StepError(step.id, (e as Error).message.split("\n")[0] ?? String(e));
+  return new StepError(step.id, firstLine(e));
 }
 
 async function runSteps(steps: WorkflowStep[], ctx: ReplayContext): Promise<void> {
@@ -334,20 +369,24 @@ async function runSetViewport(step: StepOf<"setViewport">, ctx: ReplayContext): 
 }
 
 /** The message for a page the site refused to serve, with the page title when it has one. */
-function navigateRefusal(status: number, title: string, watch: boolean): string {
+function navigateRefusal(status: number, title: string, isVisible: boolean): string {
   let named = "";
   if (title) named = ` (“${title}”)`;
-  const advice = watch
+  const advice = isVisible
     ? "It may be refusing automated browsers or limiting requests."
     : "Some sites refuse hidden (headless) browsers: try watching the replay in a visible browser.";
   return `the site answered ${status}${named} instead of the page. ${advice}`;
 }
 
 async function runNavigate(step: StepOf<"navigate">, ctx: ReplayContext): Promise<void> {
-  const res = await ctx.page.goto(step.url, { waitUntil: "domcontentloaded", timeout: timeoutFor(step, ctx) });
+  const options = { waitUntil: "domcontentloaded", timeout: timeoutFor(step, ctx) } as const;
+  const res = await ctx.page.goto(step.url, options).catch((e: unknown) => {
+    throw new SiteRefusedError(step.id, firstLine(e), { cause: e });
+  });
   if (!res || res.status() < 400) return;
   const title = await ctx.page.title().catch(() => ""); // the page is closing: an empty title
-  throw new StepError(step.id, navigateRefusal(res.status(), title, ctx.opts.watch === true));
+  const isVisible = ctx.opts.headless === false || ctx.opts.watch === true;
+  throw new SiteRefusedError(step.id, navigateRefusal(res.status(), title, isVisible));
 }
 
 const COUNT_CHECKS: Record<"==" | ">=" | "<=", (n: number, want: number) => boolean> = {
@@ -466,16 +505,25 @@ async function runScroll(step: StepOf<"scroll">, ctx: ReplayContext): Promise<vo
   await ctx.page.evaluate(([x, y]) => window.scrollTo(x ?? 0, y ?? 0), [step.x, step.y]);
 }
 
+async function openEntry(ctx: ReplayContext, entry: Locator): Promise<OpenEntry | null> {
+  if (!ctx.opts.readPaths) return null;
+  const element = (await entry.elementHandle()) as ElementHandle<Element>;
+  return { element, paths: { entry: (await readPath(entry, null)) ?? [], fields: new Map() } };
+}
+
 /** Reads one list entry: runs the step's own steps with a fresh Item, and emits the Item if it has any fields. */
 async function readListEntry(step: StepOf<"forEach">, ctx: ReplayContext, entry: Locator): Promise<void> {
   ctx.vars.set(step.as, entry);
   await show(ctx, entry, "item");
-  const outer = ctx.item;
+  const outer = { item: ctx.item, entry: ctx.entry };
   ctx.item = {};
+  ctx.entry = await openEntry(ctx, entry);
   await runSteps(step.steps, ctx);
   const found = ctx.item;
-  ctx.item = outer;
+  ctx.item = outer.item;
   if (Object.keys(found).length) emitItem(ctx, found);
+  await ctx.entry?.element.dispose();
+  ctx.entry = outer.entry;
 }
 
 async function runForEach(step: StepOf<"forEach">, ctx: ReplayContext): Promise<void> {
@@ -483,6 +531,7 @@ async function runForEach(step: StepOf<"forEach">, ctx: ReplayContext): Promise<
   // An empty list is not an error: a quiet day can be genuine. The replay ends with the no-items warning.
   if (!r) return;
   noteMatch(ctx, step.id, { selectors: step.itemSelectors, candidate: r.candidate });
+  ctx.emit({ type: "entries", id: step.id, count: r.count });
   const n = Math.min(r.count, step.maxItems ?? Infinity);
   for (let i = 0; i < n; i++) await readListEntry(step, ctx, r.locator.nth(i));
   ctx.vars.delete(step.as);
@@ -521,7 +570,8 @@ async function runExtract(step: StepOf<"extract">, ctx: ReplayContext): Promise<
     const el = await fieldElement({ step, ctx, scope, field });
     let raw: string | null = null;
     if (el) raw = field.attribute ? await el.getAttribute(field.attribute) : await el.innerText();
-    else ctx.emit({ type: "missing-field", id: step.id, field: field.field });
+    if (el && ctx.entry && scope !== ctx.page) ctx.entry.paths.fields.set(field.field, await readPath(el, ctx.entry.element));
+    if (!el) ctx.emit({ type: "missing-field", id: step.id, field: field.field });
     item[field.field] = applyTransforms(applyRegex(raw, field.regex), field.transforms, ctx.page.url());
   }
   if (standalone) emitItem(ctx, item);
@@ -607,7 +657,7 @@ function strategyFor(workflow: Workflow, opts: ReplayOptions): Strategy {
 }
 
 function engineOptions(workflow: Workflow, opts: ReplayOptions, headless: boolean): EngineOptions {
-  const engine: EngineOptions = { headless, identity: workflow.request };
+  const engine: EngineOptions = { headless, identity: workflow.request, signal: opts.signal };
   if (opts.watch) engine.slowMo = 120;
   if (opts.channel) engine.channel = opts.channel;
   return engine;
@@ -618,8 +668,9 @@ function engineOptions(workflow: Workflow, opts: ReplayOptions, headless: boolea
  * watcher closed the window, in which case the Items found so far are kept.
  */
 function keepFoundItems(e: unknown, ctx: ReplayContext, page: Page): void {
-  const closed = ctx.opts.watch && page.isClosed();
-  if (!(e instanceof StopReplay) && !ctx.opts.signal?.aborted && !closed) {
+  const isClosedByWatcher = ctx.opts.watch && page.isClosed() && !ctx.hasCrashed;
+  if (!(e instanceof StopReplay) && !ctx.opts.signal?.aborted && !isClosedByWatcher) {
+    if (page.isClosed() || ctx.hasCrashed) throw new PageClosedError(e);
     if (e instanceof StepError && ctx.absentPopups.length) {
       e.message += `. A pop-up did not appear this time and was skipped (${ctx.absentPopups.join(", ")}); if the site needs it, record the Workflow again`;
     }
@@ -628,55 +679,80 @@ function keepFoundItems(e: unknown, ctx: ReplayContext, page: Page): void {
   if (!(e instanceof StopReplay)) ctx.ended = "stopped";
 }
 
+/** Some calls on a crashed page never answer. Once it is closed, they all fail at once. */
+function closeOnCrash(ctx: ReplayContext): void {
+  ctx.page.once("crash", () => {
+    ctx.hasCrashed = true;
+    void ctx.page.close().catch(() => undefined); // already closed
+  });
+}
+
 interface PageRun {
   workflow: Workflow;
   strategy: Strategy;
   opts: ReplayOptions;
-  events: ReplayEvent[];
   headless: boolean;
 }
 
 async function replayOnPage(page: Page, run: PageRun): Promise<ReplayContext> {
-  const { workflow, strategy, opts, events } = run;
+  const { workflow, strategy, opts } = run;
+  const events: ReplayEvent[] = [];
   if (opts.watch && !run.headless) await bringWindowToFront(page, "normal");
-  const stop = () => void page.close().catch(() => undefined); // already closed
-  opts.signal?.addEventListener("abort", stop, { once: true });
   const ctx: ReplayContext = {
     page,
     workflow,
     vars: new Map(),
     item: null,
     items: [],
+    entry: null,
+    paths: new Map(),
+    events,
     opts,
     skipped: new Set(),
     absentPopups: [],
     matchedSelectors: new Set(),
     passedOverSelectors: new Map(),
+    hasCrashed: false,
     emit: (e) => {
       events.push(e);
       opts.onEvent?.(e);
     },
   };
+  closeOnCrash(ctx);
   try {
     await runSteps(strategy.steps, ctx);
+    // What was read while the page went away came back empty, without an error.
+    if (ctx.hasCrashed) throw new Error("the page crashed");
     if (opts.watch) await new Promise((r) => setTimeout(r, 1500)); // let the watcher see the end
   } catch (e) {
     keepFoundItems(e, ctx, page);
-  } finally {
-    opts.signal?.removeEventListener("abort", stop);
   }
   return ctx;
 }
 
-export async function replayWorkflow(workflow: Workflow, opts: ReplayOptions = {}): Promise<ReplayResult> {
+/** Runs a Workflow's steps on a page the engine opens, then `use` on the page they lead to. */
+function runOnEngine<T>(workflow: Workflow, opts: ReplayOptions, use: (page: Page, ctx: ReplayContext) => Promise<T>): Promise<T> {
   const strategy = strategyFor(workflow, opts);
-  const started = Date.now();
-  const events: ReplayEvent[] = [];
   const headless = opts.headless ?? !opts.watch;
-  const ctx = await onEnginePage(engineOptions(workflow, opts, headless), (page) =>
-    replayOnPage(page, { workflow, strategy, opts, events, headless }),
+  return onEnginePage(engineOptions(workflow, opts, headless), async (page) =>
+    use(page, await replayOnPage(page, { workflow, strategy, opts, headless })),
   );
+}
+
+export async function replayWorkflow(workflow: Workflow, opts: ReplayOptions = {}): Promise<ReplayResult> {
+  const started = Date.now();
+  const ctx = await runOnEngine(workflow, opts, async (_page, finished) => finished);
   const ended = ctx.ended ?? "complete";
   const warnings = ctx.items.length === 0 && ended !== "stopped" ? [NO_ITEMS_WARNING] : [];
-  return { items: ctx.items, events, durationMs: Date.now() - started, ended, warnings, staleSelectors: findStaleSelectors(ctx) };
+  const { items, events, paths } = ctx;
+  return { items, events, paths, durationMs: Date.now() - started, ended, warnings, staleSelectors: findStaleSelectors(ctx) };
+}
+
+/** Runs a Workflow's steps as a Replay does, then hands the page they lead to over to `use`. */
+export function onWorkflowPage<T>(workflow: Workflow, opts: ReplayOptions, use: (page: Page) => Promise<T>): Promise<T> {
+  return runOnEngine(workflow, opts, (page) =>
+    use(page).catch((e: unknown) => {
+      throw page.isClosed() ? new PageClosedError(e) : e;
+    }),
+  );
 }

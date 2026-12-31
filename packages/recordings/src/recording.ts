@@ -71,6 +71,7 @@ export const FieldAnnotation = z.object({
   itemIndex: z.int().min(0).max(1).optional(),
   /** Selectors relative to the list item. Empty = the item element itself. */
   relativeSelectors: z.array(z.array(z.string())).optional(),
+  /** The value in the other marked entry. Null: it has none. Absent: not known. */
   otherItemRawValue: z.string().nullable().optional(),
   /** Custom schema: download this link as a file. */
   file: z.boolean().optional(),

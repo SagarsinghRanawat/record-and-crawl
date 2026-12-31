@@ -1,11 +1,13 @@
 /** What the approval page shows. Plain HTML without scripts; every value is escaped. */
 import { assertNever } from "@webcrawler/dsl";
 import { websiteOf } from "@webcrawler/recorder";
+import type { EntryFinding } from "@webcrawler/executor";
 import type { Recording, ReplaySummary } from "@webcrawler/recordings";
+import { describeFinding } from "./describe-finding.js";
 
 export type ApprovalQuestion =
-  /** "Does the Watch replay look right?", with the Items it collected and where the Next-page control led. */
-  | { kind: "workflow"; recording: Recording; replay: ReplaySummary }
+  /** "Does the Watch replay look right?", with the Items it collected, what stands out in them and where the Next-page control led. */
+  | { kind: "workflow"; recording: Recording; replay: ReplaySummary; findings: EntryFinding[] }
   /** "May the agent go to another website, or mark a Next-page control that leads to one?" */
   | { kind: "other-website"; from: string; to: string }
   /** "The agent has used up its tries on this website. May it go on?" */
@@ -55,10 +57,19 @@ function nextPageSection(recording: Recording, replay: ReplaySummary): string {
   return `${warning}<p>${says}</p><p>In the Watch replay it went to:</p><ul>${visited}</ul>`;
 }
 
-function workflowQuestion({ recording, replay }: Extract<ApprovalQuestion, { kind: "workflow" }>): string {
+/** What the agent says is how the website is: only the person can tell whether that is right. */
+function findingsSection(findings: readonly EntryFinding[]): string {
+  if (!findings.length) return "";
+  const lines = findings.map((finding) => `<li>${escapeHtml(describeFinding(finding))}</li>`).join("");
+  return `<h2>Check this before you approve</h2>
+<div class="warning"><p>This stood out in the entries. Look at the Items below, or at the website, to see whether it is right.</p><ul>${lines}</ul></div>`;
+}
+
+function workflowQuestion({ recording, replay, findings }: Extract<ApprovalQuestion, { kind: "workflow" }>): string {
   const problem = replay.error ? `<p class="warning">${escapeHtml(replay.error)}</p>` : "";
   return `<h1>Does this Workflow do what you want?</h1>
 <p>It starts at <code>${escapeHtml(recording.startUrl)}</code>.</p>${problem}
+${findingsSection(findings)}
 <h2>Next page</h2>${nextPageSection(recording, replay)}
 <h2>Items collected: ${replay.items.length}</h2>${itemsTable(replay.items)}`;
 }

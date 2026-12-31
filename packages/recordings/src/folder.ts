@@ -7,6 +7,8 @@
  *   check.json           the result of the Unattended test
  *   replay.json          the result of the last Replay
  *   approval.json        the person's approval of one exact version of the Workflow
+ *   proposal.json        which exact version of the Workflow has the selectors of an accepted Proposal, how many Proposals
+ *                        have failed since, and what the agent was asked
  *   records.json         the Items of the last Unattended test or Replay
  *   snapshots/NNNN.html  trimmed page at each action
  *   screenshots/NNNN.png page right after each action
@@ -22,6 +24,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { FIELD_SCHEMAS, formatIssues, validateWorkflow, validateRequestIdentity, type Workflow, type RequestIdentity } from "@webcrawler/dsl";
+import type { EntryFinding } from "@webcrawler/executor";
 import { z } from "zod";
 import { Recording } from "./recording.js";
 
@@ -76,9 +79,35 @@ export const ReplayResult = z.object({
 });
 export type ReplayResult = z.infer<typeof ReplayResult>;
 
+/** Names one exact version of the Workflow, and when something was decided about it. */
+const VersionStamp = z.object({ workflowHash: z.string(), at: z.string() });
+type VersionStamp = z.infer<typeof VersionStamp>;
+
 /** The person's approval. It holds for one exact version of the Workflow: any change to it needs a new approval. */
-export const Approval = z.object({ workflowHash: z.string(), at: z.string() });
-export type Approval = z.infer<typeof Approval>;
+export const Approval = VersionStamp;
+export type Approval = VersionStamp;
+
+const counts = { count: z.int().min(0), of: z.int().min(1) };
+const SavedFinding: z.ZodType<EntryFinding> = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("empty-field"), field: z.string(), ...counts }),
+  z.object({ kind: z.literal("other-part"), field: z.string(), ...counts }),
+  z.object({ kind: z.literal("outside-list"), ...counts }),
+]);
+
+/** What became of the agent's Proposals (proposal.ts). It holds nothing from the website. */
+export const ProposalRecord = z.object({
+  /** The accepted one. Its selectors are in the Workflow; this says in which exact version, and what the agent confirmed. */
+  accepted: VersionStamp.extend({ confirmed: z.array(SavedFinding).default([]) }).optional(),
+  /** What the agent was asked last, and the version the Workflow would have with the selectors it was asked about. */
+  asked: VersionStamp.extend({
+    findings: z.array(SavedFinding),
+    /** A Proposal was turned down after the question, which can still be answered. */
+    hasFailedSince: z.boolean().default(false),
+  }).optional(),
+  /** How many the check has turned down since the accepted one. A question is not one of them. */
+  failed: z.int().min(0).default(0),
+});
+export type ProposalRecord = z.infer<typeof ProposalRecord>;
 
 /** Tells one version of a Workflow from any other. */
 export const hashWorkflow = (workflow: Workflow): string => createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
@@ -143,6 +172,17 @@ export interface RecordingFolder {
   isApproved(): boolean;
   /** Keeps the person's approval of `workflow`. */
   saveApproval(workflow: Workflow): void;
+  /** The accepted Proposal and the last question. Each may be of another version of the Workflow than the saved one. */
+  proposal(): ProposalRecord | undefined;
+  /** Keeps that `workflow` has the selectors of an accepted Proposal, and what the agent confirmed. Ends the question, and
+   *  counts the failed ones from zero again. */
+  saveAcceptedProposal(workflow: Workflow, confirmed: EntryFinding[]): void;
+  /** Keeps what the agent is asked about `proposed`, a Workflow that is not saved. */
+  saveProposalQuestion(proposed: Workflow, findings: EntryFinding[]): void;
+  /** Keeps that `workflow`, a new version with the same proposed selectors, is the accepted one now. */
+  moveAcceptedProposal(workflow: Workflow): void;
+  /** Counts one more Proposal the check turned down. */
+  saveFailedProposal(): void;
   /** The Items of the last Unattended test or Replay. */
   items(): Item[];
   saveItems(items: Item[]): void;
@@ -194,6 +234,7 @@ const FILES = {
   unattendedTest: { name: "check.json", format: fromSchema(UnattendedTestResult) },
   replay: { name: "replay.json", format: fromSchema(ReplayResult) },
   approval: { name: "approval.json", format: fromSchema(Approval) },
+  proposal: { name: "proposal.json", format: fromSchema(ProposalRecord) },
   items: { name: "records.json", format: fromSchema(z.array(Item)) },
 };
 type FileSpec<T> = { name: string; format: Format<T> };
@@ -273,6 +314,38 @@ function isApproved(abs: string): boolean {
   return !!workflow && readOptional(abs, FILES.approval)?.workflowHash === hashWorkflow(workflow);
 }
 
+const stampOf = (workflow: Workflow): VersionStamp => ({ workflowHash: hashWorkflow(workflow), at: new Date().toISOString() });
+
+type ProposalFile = Pick<
+  RecordingFolder,
+  "proposal" | "saveAcceptedProposal" | "moveAcceptedProposal" | "saveProposalQuestion" | "saveFailedProposal"
+>;
+
+function proposalFile(abs: string): ProposalFile {
+  const read = () => readOptional(abs, FILES.proposal);
+  const write = (record: ProposalRecord) => void save(abs, FILES.proposal, record);
+  return {
+    proposal: read,
+    saveAcceptedProposal: (workflow, confirmed) => write({ accepted: { ...stampOf(workflow), confirmed }, failed: 0 }),
+    moveAcceptedProposal: (workflow) => {
+      const record = read();
+      if (record?.accepted) write({ ...record, accepted: { ...record.accepted, ...stampOf(workflow) } });
+    },
+    saveProposalQuestion: (proposed, findings) =>
+      write({ failed: 0, ...read(), asked: { ...stampOf(proposed), findings, hasFailedSince: false } }),
+    saveFailedProposal: () => {
+      const record = read();
+      const asked = record?.asked && { ...record.asked, hasFailedSince: true };
+      write({ ...record, asked, failed: (record?.failed ?? 0) + 1 });
+    },
+  };
+}
+
+function makeCaptureFolders(abs: string): void {
+  mkdirSync(join(abs, "snapshots"), { recursive: true });
+  mkdirSync(join(abs, "screenshots"), { recursive: true });
+}
+
 /** The Recording folder at `dir`. Nothing is read until asked for. */
 export function openRecordingFolder(dir: string): RecordingFolder {
   const abs = resolve(dir);
@@ -296,13 +369,11 @@ export function openRecordingFolder(dir: string): RecordingFolder {
     replay: () => optional(FILES.replay),
     saveReplay: (result) => void save(abs, FILES.replay, result),
     isApproved: () => isApproved(abs),
-    saveApproval: (workflow) => void save(abs, FILES.approval, { workflowHash: hashWorkflow(workflow), at: new Date().toISOString() }),
+    saveApproval: (workflow) => void save(abs, FILES.approval, stampOf(workflow)),
+    ...proposalFile(abs),
     items: () => optional(FILES.items) ?? [],
     saveItems: (items) => void save(abs, FILES.items, items),
-    prepareForCapture() {
-      mkdirSync(join(abs, "snapshots"), { recursive: true });
-      mkdirSync(join(abs, "screenshots"), { recursive: true });
-    },
+    prepareForCapture: () => makeCaptureFolders(abs),
     saveSnapshot(seq, html) {
       const snapshot = capture(`snapshots/${pad(seq)}.html`);
       writeFileSync(snapshot.file, html);

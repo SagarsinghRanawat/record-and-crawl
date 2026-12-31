@@ -18,6 +18,8 @@ What is set on Crawlee, so the Workflow is the only script:
 - A failure is caught inside the request handler and reported once: Crawlee does not rerun a Workflow on its own.
 - A fresh incognito context per Replay, with the Workflow's extra headers; nothing is stored on disk.
 - Chrome's sandbox on (off only as root on Linux, where Chrome cannot use it).
+- Memory and CPU are not measured (added 2026-12-31): Crawlee uses them to choose how many pages to open at once, and a
+  Replay has one. On Windows it held every Replay up for seconds, to list the processes through PowerShell.
 
 ## Considered Options
 

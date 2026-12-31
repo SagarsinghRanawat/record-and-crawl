@@ -119,14 +119,16 @@ export async function driveAnnouncementsRecording(session: RecordingSession): Pr
   await page.locator("#finish").click();
 }
 
-/** Marks the announcement cards (/announcement-cards) and their subject, by the first two cards, and finishes the Recording. */
-export async function driveAnnouncementCardsRecording(session: RecordingSession): Promise<void> {
+const CARD_SUBJECT: AnnouncementField = { key: "subject", target: "li:first-child h3", attribute: "" };
+
+/** Marks the cards (/announcement-cards, /notice-copies) and one Field, by the first two cards, and finishes the Recording. */
+export async function driveAnnouncementCardsRecording(session: RecordingSession, field = CARD_SUBJECT): Promise<void> {
   const { page } = session;
   const subjects = page.locator("li h3");
   await page.locator('button[data-mode="list"]').click();
   await subjects.nth(0).click();
   await subjects.nth(1).click();
   await page.locator("#status", { hasText: "List marked" }).waitFor();
-  await markAnnouncementField(session, { key: "subject", target: "li:first-child h3", attribute: "" });
+  await markAnnouncementField(session, field);
   await page.locator("#finish").click();
 }

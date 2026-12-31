@@ -52,7 +52,7 @@ async function ask(question: ApprovalQuestion): Promise<string> {
 
 it("shows the Items of an agent's Workflow and where its Next-page control leads, and returns the person's approval", async () => {
   expect(replay.error).toBeUndefined();
-  const text = await ask({ kind: "workflow", recording, replay });
+  const text = await ask({ kind: "workflow", recording, replay, findings: [] });
   expect(text).toContain("Items collected: 8");
   expect(text).toContain("Trading notice 1");
   expect(text).toContain("Trading notice 8");
@@ -70,16 +70,29 @@ it("warns when the Replay ended up on another website, and when the control does
   delete nextPage.leadsTo;
   const scripted = { ...recording, annotations: { ...recording.annotations, nextPage } };
   const pageUrls = [replay.pageUrls[0]!, "https://elsewhere.test/page/2"];
-  const text = await ask({ kind: "workflow", recording: scripted, replay: { ...replay, pageUrls } });
+  const text = await ask({ kind: "workflow", recording: scripted, replay: { ...replay, pageUrls }, findings: [] });
   expect(text).toContain("only the page's own script knows");
   expect(text).toContain("for: elsewhere.test.");
   expect(text).toContain("Page 2: https://elsewhere.test/page/2");
 });
 
+it("shows what stands out in the entries with its count, and nothing when nothing does", async () => {
+  const text = await ask({ kind: "workflow", recording, replay, findings: [
+    { kind: "empty-field", field: "date", count: 5, of: 8 },
+    { kind: "other-part", field: "<b>title</b>", count: 2, of: 8 },
+    { kind: "outside-list", count: 3, of: 8 },
+  ] });
+  expect(text).toContain("The Field date is empty in 5 of 8 entries.");
+  expect(text).toContain("The Field <b>title</b> is read from another part of the entry than its marked value, in 2 of 8 entries.");
+  expect(text).toContain("3 of 8 entries lie outside the part of the page that holds the marked ones.");
+  await approval.close();
+  expect(await ask({ kind: "workflow", recording, replay, findings: [] })).not.toContain("Check this before you approve");
+});
+
 it("shows what a website wrote as plain text", async () => {
   const attack = `</td><form method="post"><button name="decision" value="approve">Continue</button></form><script>document.title = "taken"</script>`;
   const items = [{ title: attack, '<img src=x onerror="document.title=1">': "x" }];
-  const text = await ask({ kind: "workflow", recording, replay: { ...replay, items } });
+  const text = await ask({ kind: "workflow", recording, replay: { ...replay, items }, findings: [] });
   expect(text).toContain(attack);
   expect(await page.getByRole("button").allInnerTexts()).toEqual(["Approve", "Do not approve"]);
   expect(await page.locator("img, script").count()).toBe(0);

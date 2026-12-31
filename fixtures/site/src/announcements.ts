@@ -82,15 +82,21 @@ ${edition % 2 ? CONTACTS_TAB : ""}
 </div></body></html>`;
 }
 
+interface CardsOptions {
+  hasStableClass: boolean;
+  isWithdrawn: boolean;
+}
+
 const OFFICES = "<div><ul><li><h3>North office</h3></li><li><h3>South office</h3></li></ul></div>";
 
 /**
  * The announcements as a list of cards, not a table, whose id is new in every edition. With a stable class, every other
  * edition has a list of offices above it, so only the class finds the right list; without one, only its position does.
+ * Once the announcements are withdrawn, the list is empty.
  */
-export function announcementCardsPage(edition: number, hasStableClass: boolean): string {
+export function announcementCardsPage(edition: number, { hasStableClass, isWithdrawn }: CardsOptions): string {
   const id = generatedId(edition);
-  const cards = ANNOUNCEMENTS.map(({ subject, date }) => `<li><h3>${subject}</h3><p>${date}</p></li>`).join("\n");
+  const cards = (isWithdrawn ? [] : ANNOUNCEMENTS).map(({ subject, date }) => `<li><h3>${subject}</h3><p>${date}</p></li>`).join("\n");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Announcements</title></head>
 <body><h1>Announcements</h1>

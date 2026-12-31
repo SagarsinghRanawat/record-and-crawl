@@ -1,7 +1,11 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { chromium, type Browser } from "playwright";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { validateWorkflow, type Workflow } from "@webcrawler/dsl";
 import { FILINGS, startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { compareWithGolden, replayWorkflow, StepError } from "../src/index.js";
+import { compareWithGolden, onWorkflowPage, PageClosedError, replayWorkflow, StepError } from "../src/index.js";
+
+/** On Linux, Chrome does not say that a page crashed, so nothing can react to it (issue #61). */
+const isCrashReported = process.platform !== "linux";
 
 let site: FixtureSite;
 
@@ -135,6 +139,38 @@ describe("minimal replay on the fixture site", () => {
     });
     expect(items).toHaveLength(10);
     expect(outlined).toContain("click");
+  });
+
+  it.runIf(isCrashReported)("says that the page is gone when it crashes, instead of waiting for an answer", async () => {
+    const crashing = onWorkflowPage(fixtureWorkflow({ maxPages: 1 }), {}, async (page) => {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Page.crash");
+    });
+    await expect(crashing).rejects.toThrow(PageClosedError);
+  });
+
+  it.runIf(isCrashReported)("does not end with empty values when the page crashes while it is read", async () => {
+    let browser: Browser | undefined;
+    const launch = chromium.launch.bind(chromium);
+    const launched = vi.spyOn(chromium, "launch").mockImplementation(async (options) => (browser = await launch(options)));
+    const crash = async () => {
+      const page = browser!.contexts()[0]!.pages()[0]!;
+      await (await page.context().newCDPSession(page)).send("Page.crash");
+    };
+    const workflow = fixtureWorkflow();
+    const [ui] = workflow.strategies;
+    const heading = { id: "heading", type: "extract" as const, fields: [{ field: "title", selectors: [["h1"]] }] };
+    const withoutList: Workflow = { ...workflow, strategies: [{ ...ui!, steps: [...ui!.steps.slice(0, 2), heading] }] };
+    try {
+      const crashing = replayWorkflow(withoutList, {
+        onEvent: (e) => {
+          if (e.type === "step" && e.stepType === "click") void crash().catch(() => undefined); // the page is gone
+        },
+      });
+      await expect(crashing).rejects.toThrow(PageClosedError);
+    } finally {
+      launched.mockRestore();
+    }
   });
 
   it("stops on the abort signal and keeps the items found so far", async () => {

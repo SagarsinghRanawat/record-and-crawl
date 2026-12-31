@@ -15,11 +15,21 @@
  *   /search-notices?types=on-open → the same, with a drop-down that loads its options when it is opened
  *   /announcements → tables in tabs whose ids change for every new session, with rows marked up differently (see announcements.ts)
  *   /announcement-cards?class=stable → the same announcements as cards, whose id (and, without `class`, class) changes
+ *   /announcement-cards?until=N → the announcements are on the first N visits to such an address only
+ *   /untidy-notices → entries whose markup is hard to quote: line breaks, scripts and very long texts (see untidy.ts)
+ *   /untidy-notices?around=heavy → the same, inside elements that are just as hard
+ *   /refused → 403, with a title that is hard to quote
+ *   /refused-once?visit=<name> → 403 for the first visit under that name, then the notices: as a website that refuses the
+ *     hidden browser and serves the visible one, without depending on a real window; with &announcements=1 it then leads
+ *     to /announcements
+ *   /notice-copies?above=…&late=1 → a list, and another one above it with the same titles (see copies.ts)
+ *   /varied-cards?page=2&names=no → cards that are not built alike, and a list of related ones below them (see varied-cards.ts)
  * No dependencies; every automated test of the recorder/executor runs against this, never a real website.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { announcementCardsPage, announcementsPage } from "./announcements.js";
+import { copiesPage } from "./copies.js";
 import { FILINGS, filingsPage, TOTAL_PAGES } from "./data.js";
 import { feedPage } from "./feed.js";
 import { hostilePage } from "./hostile.js";
@@ -27,6 +37,8 @@ import { NOTICES, noticesPage } from "./notices.js";
 import { twoRowPage } from "./two-row.js";
 import { searchPage } from "./search.js";
 import { surveyPage } from "./survey.js";
+import { refusalPage, untidyPage } from "./untidy.js";
+import { variedCardsPage } from "./varied-cards.js";
 import { REGISTRY_COMPANY, REGISTRY_FILINGS, REGISTRY_TOTAL_PAGES, registryPage } from "./registry.js";
 
 export interface FixtureSiteOptions {
@@ -187,6 +199,7 @@ function otherSiteOf(req: IncomingMessage): string {
 /** Serves the announcement pages, counting their sessions: a browser with the page's cookie is a session seen before. */
 function announcementsServer(): (req: IncomingMessage, res: ServerResponse) => void {
   let sessions = 0;
+  let limitedVisits = 0;
   return (req, res) => {
     const { pathname, searchParams: query } = new URL(req.url ?? "/", "http://fixture.local");
     const knownSession = /announcements=(\d+)/.exec(req.headers.cookie ?? "")?.[1];
@@ -194,11 +207,25 @@ function announcementsServer(): (req: IncomingMessage, res: ServerResponse) => v
     const sessionsPerEdition = Number(query.get("shared") ?? 1);
     res.setHeader("set-cookie", `announcements=${session}`);
     const edition = Math.floor(session / sessionsPerEdition);
+    const isWithdrawn = query.has("until") && ++limitedVisits > Number(query.get("until"));
     const html =
       pathname === "/announcement-cards"
-        ? announcementCardsPage(edition, query.get("class") === "stable")
+        ? announcementCardsPage(edition, { hasStableClass: query.get("class") === "stable", isWithdrawn })
         : announcementsPage(edition, Number(query.get("older") ?? 0));
     send(res, 200, "text/html; charset=utf-8", html);
+  };
+}
+
+/** Refuses the first visit under each name, and serves the notices to every later one. */
+function refusingOnceServer(): (req: IncomingMessage, res: ServerResponse) => void {
+  const visited = new Set<string>();
+  return (req, res) => {
+    const { searchParams } = new URL(req.url ?? "/", "http://fixture.local");
+    const visit = searchParams.get("visit") ?? "";
+    if (visited.has(visit) && searchParams.has("announcements")) res.writeHead(302, { location: "/announcements" }).end();
+    else if (visited.has(visit)) send(res, 200, "text/html; charset=utf-8", noticesPage());
+    else send(res, 403, "text/html; charset=utf-8", refusalPage());
+    visited.add(visit);
   };
 }
 
@@ -206,6 +233,7 @@ export async function startFixtureSite(opts: FixtureSiteOptions = {}): Promise<F
   const tileDelayMs = opts.tileDelayMs ?? 400;
   const apiDelayMs = opts.apiDelayMs ?? 150;
   const serveAnnouncements = announcementsServer();
+  const serveRefusingOnce = refusingOnceServer();
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://fixture.local");
@@ -239,6 +267,14 @@ export async function startFixtureSite(opts: FixtureSiteOptions = {}): Promise<F
     } else if (path === "/notices") send(res, 200, "text/html; charset=utf-8", noticesPage());
     else if (path === "/filings-feed") send(res, 200, "text/html; charset=utf-8", feedPage(Number(url.searchParams.get("start") ?? 0)));
     else if (path === "/announcements" || path === "/announcement-cards") serveAnnouncements(req, res);
+    else if (path === "/untidy-notices") send(res, 200, "text/html; charset=utf-8", untidyPage(url.searchParams.get("around") === "heavy"));
+    else if (path === "/varied-cards") {
+      send(res, 200, "text/html; charset=utf-8", variedCardsPage(Number(url.searchParams.get("page") ?? 1), url.searchParams.get("names") !== "no"));
+    } else if (path === "/refused") send(res, 403, "text/html; charset=utf-8", refusalPage());
+    else if (path === "/refused-once") serveRefusingOnce(req, res);
+    else if (path === "/notice-copies") {
+      send(res, 200, "text/html; charset=utf-8", copiesPage(url.searchParams.get("above"), url.searchParams.has("late")));
+    }
     else if (path === "/two-row-filings") send(res, 200, "text/html; charset=utf-8", twoRowPage());
     else if (path === "/survey-notices") send(res, 200, "text/html; charset=utf-8", surveyPage(url.searchParams.get("survey") === "1"));
     else if (path === "/search-notices") send(res, 200, "text/html; charset=utf-8", searchPage(url.searchParams));

@@ -4,6 +4,9 @@ import { launchBrowser } from "@webcrawler/executor";
 import { expect } from "vitest";
 import { createChatTools, personAt, type ChatTools } from "../src/index.js";
 
+/** Long enough for any tool on a slow computer: an answer is "Still going" only in the tests that ask for that. */
+const SLOW_COMPUTER_MS = 110_000;
+
 export interface Answer {
   text: string;
   isError: boolean;
@@ -39,7 +42,7 @@ export async function openChat(recordingsDir: string, opts: { answerWithinMs?: n
   };
   const answers: Promise<void>[] = [];
   const atTheComputer = personAt((url) => void answers.push(answerQuestion(url)), (url) => void shown.push(url));
-  const tools: ChatTools = createChatTools({ recordingsDir, headless: true, person: atTheComputer, ...opts });
+  const tools: ChatTools = createChatTools({ recordingsDir, headless: true, person: atTheComputer, answerWithinMs: SLOW_COMPUTER_MS, ...opts });
   const [appSide, serverSide] = InMemoryTransport.createLinkedPair();
   await tools.server().connect(serverSide);
   const client = new Client({ name: "test", version: "1" });
@@ -69,6 +72,19 @@ export async function openChat(recordingsDir: string, opts: { answerWithinMs?: n
       await browser.close();
     },
   };
+}
+
+/** One selector for the marked List and for each Field, by its name. */
+export interface Selectors {
+  list?: string;
+  fields: Readonly<Record<string, string>>;
+}
+
+/** The two steps before approval: a Proposal that is accepted, then the Watch replay. Returns what the Watch replay says. */
+export async function proposeAndWatch(chat: Chat, id: string, { list, fields }: Selectors): Promise<string> {
+  const named = Object.entries(fields).map(([name, selector]) => ({ name, selector }));
+  await chat.ok("propose_selectors", { id, list, fields: named });
+  return chat.ok("watch_replay", { id });
 }
 
 /** The reference of the first outline line that matches. */

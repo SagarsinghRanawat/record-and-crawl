@@ -44,21 +44,34 @@ Done when you can list the few steps to the data, the first two entries of the L
 `start_recording`, then repeat only those steps: every `act` becomes part of the Workflow. The window is fresh, so a cookie notice is back. Then:
 
 1. `mark_list` with the same value in the first two entries. A page about one thing has no List; skip this.
-2. `mark_field` for each Field, from the first entry. Compare the value it returns with the page.
+2. `mark_field` for each Field, from the first entry. Compare the values it returns, one for each entry you marked the List by, with the page. When the second one is wrong, do step 1 again with two entries that are built alike, and then mark every Field again.
 3. `mark_next_page`, if there is one.
 4. `finish_recording`, and show the person the steps it returns.
 
 Done when every Field asked for is marked with the right value.
 
-## 4. Check with the person
+## 4. Compare and propose
 
-1. Tell them a window will open, then `watch_replay`. Compare the Items with what you saw while exploring. If they are wrong, or do not match the marked values, record again (one repeat is allowed): the person is not asked to approve such a Workflow.
+The recorder's own selectors are a guess, and the person cannot approve them: you choose how the List and Fields are found.
+
+1. `compare_entries`. Look for names that are the same on both visits and in the Recording's older sighting, and for one selector per mark that fits every entry shown, not only the marked ones.
+2. `propose_selectors`: one for the List, one for each Field.
+
+- Refused: read why, compare again if the page may have changed, and propose others.
+- Asked about a finding: usually another selector is needed. Confirm it only when the entries themselves show that the website is like that; the person sees the counts.
+- After three failed proposals, stop, and tell the person what you tried.
+
+Done when a proposal is accepted.
+
+## 5. Check with the person
+
+1. Tell them a window will open, then `watch_replay`. Compare the Items with what you saw while exploring. If they are wrong, or do not match the marked values, propose other selectors; if a step or mark is wrong, record again (one repeat is allowed). The person is not asked to approve such a Workflow.
 2. `request_approval`, and tell them to answer on the page that opened in their browser. If they decline, ask what should be different.
 3. `unattended_test`.
 
 When a tool answers "Still going", call `wait`.
 
-## 5. Hand over
+## 6. Hand over
 
 Give the Items as a table (the first 10 if there are more), how many there are, the Workflow's id and file, and that asking for this data again runs the Workflow. If the Unattended test failed, say so first: the Workflow then works only while someone watches.
 
