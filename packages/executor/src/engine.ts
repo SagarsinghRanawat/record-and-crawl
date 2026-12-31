@@ -14,7 +14,7 @@
  * - Memory and CPU are not measured. Crawlee does it to decide how many pages to open at once, and a Replay has one. On
  *   Windows it lists every process through PowerShell first, which held each Replay up for seconds, or a minute.
  */
-import { ConcurrencySystem, Configuration, PlaywrightCrawler, log, playwrightBrowserPool } from "crawlee";
+import { ConcurrencySystem, Configuration, PlaywrightCrawler, type ConcurrencySystemOptions, log, playwrightBrowserPool } from "crawlee";
 import { chromium, type Page } from "playwright";
 import type { RequestIdentity } from "@webcrawler/dsl";
 import { browserChannel, CHROME_SANDBOX } from "./browser.js";
@@ -50,15 +50,19 @@ function enginePool(opts: EngineOptions, configuration: Configuration) {
   });
 }
 
-const onePageAtATime = (): ConcurrencySystem =>
-  new ConcurrencySystem({ maxConcurrency: 1, loadSignals: { memory: false, cpu: false } });
+class OnePageCrawler extends PlaywrightCrawler {
+  protected override createDefaultConcurrencySystem(options: ConcurrencySystemOptions): ConcurrencySystem {
+    return super.createDefaultConcurrencySystem({ ...options, maxConcurrency: 1, loadSignals: { memory: false, cpu: false } });
+  }
+}
 
 function engineCrawler(
-  parts: { configuration: Configuration; browserPool: ReturnType<typeof enginePool>; concurrencySystem: ConcurrencySystem },
+  pool: { configuration: Configuration; browserPool: ReturnType<typeof enginePool> },
   run: (page: Page) => Promise<void>,
 ): PlaywrightCrawler {
-  return new PlaywrightCrawler({
-    ...parts,
+  return new OnePageCrawler({
+    configuration: pool.configuration,
+    browserPool: pool.browserPool,
     requestHandlerTimeoutSecs: HANDLER_TIMEOUT_SECS,
     requestHandler: ({ page }) => run(page),
   });
@@ -76,10 +80,9 @@ export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => 
   log.setLevel(log.LEVELS.ERROR);
   const configuration = new Configuration({ persistStorage: false, purgeOnStart: true, disableBrowserSandbox: !CHROME_SANDBOX });
   const browserPool = enginePool(opts, configuration);
-  const concurrencySystem = onePageAtATime();
   type Outcome = { ok: true; value: T } | { ok: false; error: unknown };
   let outcome = { ok: false, error: new Error("the browser did not open a page") } as Outcome;
-  const crawler = engineCrawler({ configuration, browserPool, concurrencySystem }, async (page) => {
+  const crawler = engineCrawler({ configuration, browserPool }, async (page) => {
     try {
       // Inside the try: a failure setting the identity headers ends the Replay with that error.
       if (opts.identity?.headers && Object.keys(opts.identity.headers).length) await page.setExtraHTTPHeaders(opts.identity.headers);
@@ -90,11 +93,9 @@ export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => 
     }
   });
   try {
-    await concurrencySystem.start(); // Crawlee starts and stops only one it made itself
     // The URL only names the job: with skipNavigation nothing is fetched.
     await crawler.run([{ url: "http://replay.invalid/", uniqueKey: `replay-${Date.now()}-${Math.random()}`, skipNavigation: true }]);
   } finally {
-    await concurrencySystem.stop();
     await browserPool.destroy();
   }
   if (!outcome.ok) throw outcome.error;

@@ -746,7 +746,7 @@ function assertNever(value) {
 import { errors } from "playwright";
 
 // packages/executor/src/engine.ts
-import { ConcurrencySystem, Configuration, PlaywrightCrawler, log, playwrightBrowserPool } from "crawlee";
+import { Configuration, PlaywrightCrawler, log, playwrightBrowserPool } from "crawlee";
 import { chromium as chromium2 } from "playwright";
 var HANDLER_TIMEOUT_SECS = 24 * 3600;
 function enginePool(opts, configuration) {
@@ -768,10 +768,15 @@ function enginePool(opts, configuration) {
     }
   });
 }
-var onePageAtATime = () => new ConcurrencySystem({ maxConcurrency: 1, loadSignals: { memory: false, cpu: false } });
-function engineCrawler(parts, run) {
-  return new PlaywrightCrawler({
-    ...parts,
+var OnePageCrawler = class extends PlaywrightCrawler {
+  createDefaultConcurrencySystem(options) {
+    return super.createDefaultConcurrencySystem({ ...options, maxConcurrency: 1, loadSignals: { memory: false, cpu: false } });
+  }
+};
+function engineCrawler(pool, run) {
+  return new OnePageCrawler({
+    configuration: pool.configuration,
+    browserPool: pool.browserPool,
     requestHandlerTimeoutSecs: HANDLER_TIMEOUT_SECS,
     requestHandler: ({ page: page2 }) => run(page2)
   });
@@ -786,9 +791,8 @@ async function onEnginePage(opts, use) {
   log.setLevel(log.LEVELS.ERROR);
   const configuration = new Configuration({ persistStorage: false, purgeOnStart: true, disableBrowserSandbox: !CHROME_SANDBOX });
   const browserPool = enginePool(opts, configuration);
-  const concurrencySystem = onePageAtATime();
   let outcome = { ok: false, error: new Error("the browser did not open a page") };
-  const crawler = engineCrawler({ configuration, browserPool, concurrencySystem }, async (page2) => {
+  const crawler = engineCrawler({ configuration, browserPool }, async (page2) => {
     try {
       if (opts.identity?.headers && Object.keys(opts.identity.headers).length) await page2.setExtraHTTPHeaders(opts.identity.headers);
       await closeOnAbort(page2, opts.signal);
@@ -798,10 +802,8 @@ async function onEnginePage(opts, use) {
     }
   });
   try {
-    await concurrencySystem.start();
     await crawler.run([{ url: "http://replay.invalid/", uniqueKey: `replay-${Date.now()}-${Math.random()}`, skipNavigation: true }]);
   } finally {
-    await concurrencySystem.stop();
     await browserPool.destroy();
   }
   if (!outcome.ok) throw outcome.error;
@@ -4917,7 +4919,7 @@ Workflow file: ${folder.workflowFile}`;
   }
   /** The markup an agent chooses selectors from. */
   async compareEntries(id, signal) {
-    const { folder } = this.find(id);
+    const { folder } = this.findMarked(id);
     const comparison = await compareEntries(folder, { signal, headless: this.opts.headless });
     if (comparison.status === "visit-failed" || comparison.status === "refused-by-website") {
       throw new Refusal(noteWindow(comparison, describeVisitFailure(comparison)));
@@ -4926,7 +4928,7 @@ Workflow file: ${folder.workflowFile}`;
   }
   /** Checks the agent's selectors, and keeps them in the Workflow only when the marked values come back. */
   async proposeSelectors(id, proposal, signal) {
-    const { folder } = this.find(id);
+    const { folder } = this.findMarked(id);
     const outcome = await checkProposal(folder, proposal, { signal, headless: this.opts.headless });
     if (outcome.status !== "accepted") {
       const isLast = isFailedProposal(outcome) && !proposalsLeft(folder);
@@ -4992,11 +4994,26 @@ ${describeResult(folder, test)}${advice}`;
 \u2026 and ${entries2.length - MAX_LISTED} older ones` : "";
     return `${lines.join("\n")}${more}`;
   }
-  find(id) {
+  findFolder(id) {
     const folder = findRecording(this.opts.recordingsDir, id);
-    const workflow = folder?.workflow();
-    if (!folder || !workflow) throw new Refusal(`There is no Workflow "${id}". Call list_workflows to see them.`);
-    return { folder, workflow };
+    if (!folder) throw new Refusal(`There is no Recording "${id}". Call list_workflows to see their ids.`);
+    return folder;
+  }
+  find(id) {
+    const folder = this.findFolder(id);
+    const workflow = folder.workflow();
+    if (workflow) return { folder, workflow };
+    throw new Refusal(
+      `The Recording "${id}" has no Workflow yet. Ask the person to run \`npm run wc -- replay "${folder.dir}"\`, which makes one, then try again.`
+    );
+  }
+  /** For choosing selectors: there is nothing to choose them for without a mark, with or without a Workflow. */
+  findMarked(id) {
+    const { list, fields } = this.findFolder(id).recording().annotations;
+    if (!list && !fields.length) {
+      throw new Refusal(`In the Recording "${id}" nothing was marked, so there are no selectors to choose. It has to be recorded again.`);
+    }
+    return this.find(id);
   }
   approved(id) {
     const found = this.find(id);
@@ -5068,9 +5085,15 @@ async function answer(work) {
     return { content: await work() };
   } catch (e) {
     if (e instanceof StillRunning) return { content: asText(e.message) };
-    const message = e instanceof Refusal ? e.message : `It did not work: ${e instanceof Error ? e.message : String(e)}`;
-    return { content: asText(message), isError: true };
+    return { content: asText(describeError(e)), isError: true };
   }
+}
+function describeError(e) {
+  if (e instanceof Refusal) return e.message;
+  const message = `It did not work: ${e instanceof Error ? e.message : String(e)}`;
+  if (!(e instanceof RecordingFolderError)) return message;
+  return `${message}
+Tell the person: that file has to be repaired, or the Recording made again.`;
 }
 async function stopEverything(toolbox) {
   await toolbox.turns.stop(() => toolbox.desk.attempts.withdrawQuestions());

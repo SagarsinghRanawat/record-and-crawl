@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { MAX_FAILED_PROPOSALS, Proposal } from "@webcrawler/recordings";
+import { MAX_FAILED_PROPOSALS, Proposal, RecordingFolderError } from "@webcrawler/recordings";
 import { startWebServer, type WebServer } from "@webcrawler/web";
 import { z } from "zod";
 import { Attempts, MAX_ACTIONS, type MarkRequest } from "./attempt.js";
@@ -120,9 +120,15 @@ async function answer(work: () => Promise<Content>): Promise<CallToolResult> {
     return { content: await work() };
   } catch (e) {
     if (e instanceof StillRunning) return { content: asText(e.message) };
-    const message = e instanceof Refusal ? e.message : `It did not work: ${e instanceof Error ? e.message : String(e)}`;
-    return { content: asText(message), isError: true };
+    return { content: asText(describeError(e)), isError: true };
   }
+}
+
+function describeError(e: unknown): string {
+  if (e instanceof Refusal) return e.message;
+  const message = `It did not work: ${e instanceof Error ? e.message : String(e)}`;
+  if (!(e instanceof RecordingFolderError)) return message;
+  return `${message}\nTell the person: that file has to be repaired, or the Recording made again.`;
 }
 
 async function stopEverything(toolbox: Toolbox): Promise<void> {
