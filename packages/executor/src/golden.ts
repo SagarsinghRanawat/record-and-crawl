@@ -107,17 +107,17 @@ function mismatchesOf(match: Match, actual: ItemValues): GoldenMismatch[] {
 
 export function compareWithGolden(workflow: Workflow, run: GoldenComparison): GoldenReport {
   const report: GoldenReport = { ok: true, checked: run.golden.length, missing: [], mismatches: [] };
-  const matched = new Set<ItemValues>();
+  const matches: Match[] = [];
   for (const g of run.golden) {
     const match = compareOne(workflow, expectedFromGolden(workflow, g, run.baseUrl), run.items);
-    if (match.actual) {
-      report.mismatches.push(...mismatchesOf(match, match.actual));
-      matched.add(match.actual);
-    } else report.missing.push(match.label);
+    matches.push(match);
+    if (match.actual) report.mismatches.push(...mismatchesOf(match, match.actual));
+    else report.missing.push(match.label);
   }
   report.ok = report.missing.length === 0 && report.mismatches.length === 0;
   if (!report.ok || !run.paths?.size) return report;
   const entries = [...run.paths].map(([item, paths]) => ({ item, paths }));
-  report.findings = findInEntries(entries, entries.filter(({ item }) => matched.has(item)));
+  const candidates = matches.map((match) => entries.filter(({ item }) => mismatchesOf(match, item).length === 0));
+  report.findings = findInEntries(entries, candidates);
   return report;
 }

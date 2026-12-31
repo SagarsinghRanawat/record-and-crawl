@@ -66,41 +66,47 @@ function isSameByClass(a: PathStep, b: PathStep): boolean | undefined {
   return a.otherClasses.includes(b.className) || b.otherClasses.includes(a.className) ? false : undefined;
 }
 
-/** The same for the order of the elements with one tag. It says nothing when there is one more or fewer of them. */
+/** The same for the order of the elements with one tag. It says nothing when one path has more of them than the other. */
 const isSameByPlace = (a: PathStep, b: PathStep): boolean | undefined =>
   a.tag === b.tag && a.of === b.of ? a.place === b.place : undefined;
 
-/** Everything there is to tell by agrees. With nothing to tell by they do not count as the same: then a person can be asked. */
-function isSameStep(a: PathStep, b: PathStep): boolean {
-  const evidence = [isSameByClass(a, b), isSameByPlace(a, b)].filter((says) => says !== undefined);
-  return evidence.length > 0 && evidence.every(Boolean);
+/**
+ * A class tells more than the place, which an optional element shifts. With nothing to tell by they do not count as the
+ * same: then the agent is asked. Nor does the place tell an element that only wraps others from one with something beside
+ * it, unless both paths end there.
+ */
+function isSameStep(a: PathStep, b: PathStep, areLast: boolean): boolean {
+  const isPlaceClear = areLast || a.isAlone === b.isAlone;
+  return isSameByClass(a, b) ?? (isPlaceClear && isSameByPlace(a, b) === true);
 }
 
-/** Follows both paths as far as they lead to the same part; an element that only wraps another may be on one of them only. */
-function followBoth(a: readonly PathStep[], b: readonly PathStep[]): { restOfA: PathStep[]; restOfB: PathStep[] } {
-  let [i, j] = [0, 0];
-  for (;;) {
-    const [stepA, stepB] = [a[i], b[j]];
-    if (!stepA || !stepB) break;
-    const isSame = (stepA.isAlone && stepB.isAlone) || isSameStep(stepA, stepB);
-    if (!isSame && !stepA.isAlone && !stepB.isAlone) break;
-    if (isSame || stepA.isAlone) i += 1;
-    if (isSame || !stepA.isAlone) j += 1;
+/**
+ * How many steps of `path` lead to the same part as all of `other`: none, one or several numbers, because an element that
+ * only wraps another may be on one of the two only. Every way to pair the steps is followed, since such an element on one
+ * path can look like the one inside it on the other.
+ */
+function stepsToSamePart(path: readonly PathStep[], other: readonly PathStep[]): number[] {
+  const all = [0, ...path.map((_step, i) => i + 1)];
+  let reached = all.map((count) => path.slice(0, count).every((step) => step.isAlone));
+  for (const [i, step] of other.entries()) {
+    const isLast = i === other.length - 1;
+    const next: boolean[] = [];
+    for (const count of all) {
+      const last = path[count - 1];
+      const isPaired = !!last && !!reached[count - 1] && isSameStep(last, step, isLast && count === path.length);
+      next.push(isPaired || (step.isAlone && !!reached[count]) || (!!last?.isAlone && !!next[count - 1]));
+    }
+    reached = next;
   }
-  return { restOfA: a.slice(i), restOfB: b.slice(j) };
+  return all.filter((count) => reached[count]);
 }
 
 /** Whether two paths, each from its own entry, lead to the same part. */
-export function isSamePart(a: readonly PathStep[], b: readonly PathStep[]): boolean {
-  const { restOfA, restOfB } = followBoth(a, b);
-  return [...restOfA, ...restOfB].every((step) => step.isAlone);
-}
+export const isSamePart = (a: readonly PathStep[], b: readonly PathStep[]): boolean => stepsToSamePart(a, b).includes(a.length);
 
 /** Whether the path from the page to an entry goes through the element that `container` leads to. */
-export function isInside(entry: readonly PathStep[], container: readonly PathStep[]): boolean {
-  const { restOfA, restOfB } = followBoth(entry, container);
-  return restOfB.length === 0 && restOfA.length > 0;
-}
+export const isInside = (entry: readonly PathStep[], container: readonly PathStep[]): boolean =>
+  stepsToSamePart(entry, container).some((count) => count < entry.length);
 
 /** The path to the closest element around all of these, which are on one page. */
 export function pathAround(entries: readonly (readonly PathStep[])[]): PathStep[] {

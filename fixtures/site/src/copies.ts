@@ -1,6 +1,7 @@
 /**
  * A list of notices, with another one above it that holds the same titles and links. `above` says which:
  *   popular    a "most read" list, whose entries hold the title only
+ *   newest     its first entry once more, on its own
  *   same       the same entries once more, so nothing tells the two lists apart
  *   the others the same entries, where nobody can see them
  * With `late` the list itself arrives a moment after the page, as from a script that loads it.
@@ -21,12 +22,14 @@ const HIDING = {
 export const HIDDEN_COPIES = Object.keys(HIDING) as (keyof typeof HIDING)[];
 
 const link = (title: string, i: number) => `<a href="/docs/notices/N-000${i + 1}.pdf">${title}</a>`;
-const entries = COPIED_NOTICES.map(({ title, date }, i) => `<li><h3>${link(title, i)}</h3><p>${date}</p></li>`).join("");
+const notices = COPIED_NOTICES.map(({ title, date }, i) => `<li><h3>${link(title, i)}</h3><p>${date}</p></li>`);
+const entries = notices.join("");
 const popular = COPIED_NOTICES.map(({ title }, i) => `<li>${link(title, i)}</li>`).join("");
 
 function listAbove(above: string | null): string {
   if (above === null) return "";
   if (above === "popular") return `<ul id="above">${popular}</ul>`;
+  if (above === "newest") return `<ul id="above">${notices[0]}</ul>`;
   const style = Object.entries(HIDING).find(([name]) => name === above)?.[1] ?? "";
   return `<div style="${style}"><ul id="above">${entries}</ul></div>`;
 }

@@ -34,8 +34,27 @@ function isReadElsewhere(field: string, { paths }: ReadEntry, marked: readonly R
   });
 }
 
-/** Everything found in at least one entry. `marked` are the entries that hold the marked values. */
-export function findInEntries(entries: readonly ReadEntry[], marked: readonly ReadEntry[]): EntryFinding[] {
+const depthAround = (entries: readonly ReadEntry[]): number => pathAround(entries.map(({ paths }) => paths.entry)).length;
+
+const deepestOf = (groups: ReadEntry[][]): ReadEntry[] =>
+  groups.reduce((best, group) => (depthAround(group) > depthAround(best) ? group : best), groups[0] ?? []);
+
+/**
+ * One entry for each marked one. A page may show some of them twice, such as the newest in a box of its own: the marked ones
+ * are those that are closest together.
+ */
+function closestTogether(candidates: readonly ReadEntry[][]): ReadEntry[] {
+  const [first = [], ...others] = candidates;
+  const groups = first.map((entry) => [
+    entry,
+    ...others.flatMap((sameValues) => deepestOf(sameValues.map((other) => [entry, other])).slice(1)),
+  ]);
+  return deepestOf(groups);
+}
+
+/** Everything found in at least one entry. `candidates`: for each marked entry, the entries that hold its values. */
+export function findInEntries(entries: readonly ReadEntry[], candidates: readonly ReadEntry[][]): EntryFinding[] {
+  const marked = closestTogether(candidates);
   const of = entries.length;
   const countOf = (isFound: (entry: ReadEntry) => boolean) => entries.filter(isFound).length;
   const fields = [...new Set(entries.flatMap(({ item }) => Object.keys(item)))];

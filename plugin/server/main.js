@@ -779,30 +779,27 @@ function isSameByClass(a, b) {
   return a.otherClasses.includes(b.className) || b.otherClasses.includes(a.className) ? false : void 0;
 }
 var isSameByPlace = (a, b) => a.tag === b.tag && a.of === b.of ? a.place === b.place : void 0;
-function isSameStep(a, b) {
-  const evidence = [isSameByClass(a, b), isSameByPlace(a, b)].filter((says) => says !== void 0);
-  return evidence.length > 0 && evidence.every(Boolean);
+function isSameStep(a, b, areLast) {
+  const isPlaceClear = areLast || a.isAlone === b.isAlone;
+  return isSameByClass(a, b) ?? (isPlaceClear && isSameByPlace(a, b) === true);
 }
-function followBoth(a, b) {
-  let [i, j] = [0, 0];
-  for (; ; ) {
-    const [stepA, stepB] = [a[i], b[j]];
-    if (!stepA || !stepB) break;
-    const isSame = stepA.isAlone && stepB.isAlone || isSameStep(stepA, stepB);
-    if (!isSame && !stepA.isAlone && !stepB.isAlone) break;
-    if (isSame || stepA.isAlone) i += 1;
-    if (isSame || !stepA.isAlone) j += 1;
+function stepsToSamePart(path, other) {
+  const all = [0, ...path.map((_step, i) => i + 1)];
+  let reached = all.map((count) => path.slice(0, count).every((step) => step.isAlone));
+  for (const [i, step] of other.entries()) {
+    const isLast = i === other.length - 1;
+    const next = [];
+    for (const count of all) {
+      const last = path[count - 1];
+      const isPaired = !!last && !!reached[count - 1] && isSameStep(last, step, isLast && count === path.length);
+      next.push(isPaired || step.isAlone && !!reached[count] || !!last?.isAlone && !!next[count - 1]);
+    }
+    reached = next;
   }
-  return { restOfA: a.slice(i), restOfB: b.slice(j) };
+  return all.filter((count) => reached[count]);
 }
-function isSamePart(a, b) {
-  const { restOfA, restOfB } = followBoth(a, b);
-  return [...restOfA, ...restOfB].every((step) => step.isAlone);
-}
-function isInside(entry2, container) {
-  const { restOfA, restOfB } = followBoth(entry2, container);
-  return restOfB.length === 0 && restOfA.length > 0;
-}
+var isSamePart = (a, b) => stepsToSamePart(a, b).includes(a.length);
+var isInside = (entry2, container) => stepsToSamePart(entry2, container).some((count) => count < entry2.length);
 function pathAround(entries2) {
   const [first = [], ...others] = entries2;
   const isShared = (step, i) => others.every((path) => path[i]?.tag === step.tag && path[i].place === step.place);
@@ -1400,7 +1397,18 @@ function isReadElsewhere(field, { paths }, marked) {
     return !!markedPath && isSamePart(path, markedPath);
   });
 }
-function findInEntries(entries2, marked) {
+var depthAround = (entries2) => pathAround(entries2.map(({ paths }) => paths.entry)).length;
+var deepestOf = (groups) => groups.reduce((best, group) => depthAround(group) > depthAround(best) ? group : best, groups[0] ?? []);
+function closestTogether(candidates) {
+  const [first = [], ...others] = candidates;
+  const groups = first.map((entry2) => [
+    entry2,
+    ...others.flatMap((sameValues) => deepestOf(sameValues.map((other) => [entry2, other])).slice(1))
+  ]);
+  return deepestOf(groups);
+}
+function findInEntries(entries2, candidates) {
+  const marked = closestTogether(candidates);
   const of = entries2.length;
   const countOf = (isFound) => entries2.filter(isFound).length;
   const fields = [...new Set(entries2.flatMap(({ item }) => Object.keys(item)))];
@@ -1462,18 +1470,18 @@ function mismatchesOf(match, actual) {
 }
 function compareWithGolden(workflow, run) {
   const report = { ok: true, checked: run.golden.length, missing: [], mismatches: [] };
-  const matched = /* @__PURE__ */ new Set();
+  const matches = [];
   for (const g of run.golden) {
     const match = compareOne(workflow, expectedFromGolden(workflow, g, run.baseUrl), run.items);
-    if (match.actual) {
-      report.mismatches.push(...mismatchesOf(match, match.actual));
-      matched.add(match.actual);
-    } else report.missing.push(match.label);
+    matches.push(match);
+    if (match.actual) report.mismatches.push(...mismatchesOf(match, match.actual));
+    else report.missing.push(match.label);
   }
   report.ok = report.missing.length === 0 && report.mismatches.length === 0;
   if (!report.ok || !run.paths?.size) return report;
   const entries2 = [...run.paths].map(([item, paths]) => ({ item, paths }));
-  report.findings = findInEntries(entries2, entries2.filter(({ item }) => matched.has(item)));
+  const candidates = matches.map((match) => entries2.filter(({ item }) => mismatchesOf(match, item).length === 0));
+  report.findings = findInEntries(entries2, candidates);
   return report;
 }
 
@@ -1590,11 +1598,13 @@ var HIDING = {
 };
 var HIDDEN_COPIES = Object.keys(HIDING);
 var link = (title2, i) => `<a href="/docs/notices/N-000${i + 1}.pdf">${title2}</a>`;
-var entries = COPIED_NOTICES.map(({ title: title2, date }, i) => `<li><h3>${link(title2, i)}</h3><p>${date}</p></li>`).join("");
+var notices = COPIED_NOTICES.map(({ title: title2, date }, i) => `<li><h3>${link(title2, i)}</h3><p>${date}</p></li>`);
+var entries = notices.join("");
 var popular = COPIED_NOTICES.map(({ title: title2 }, i) => `<li>${link(title2, i)}</li>`).join("");
 function listAbove(above) {
   if (above === null) return "";
   if (above === "popular") return `<ul id="above">${popular}</ul>`;
+  if (above === "newest") return `<ul id="above">${notices[0]}</ul>`;
   const style = Object.entries(HIDING).find(([name]) => name === above)?.[1] ?? "";
   return `<div style="${style}"><ul id="above">${entries}</ul></div>`;
 }
@@ -1967,7 +1977,8 @@ var VARIED_CARDS = [
   { title: "Report with a badge", date: "16-Dec-2026", file: "/docs/badge.pdf" },
   { title: "Report in bold", date: "15-Dec-2026", file: "/docs/bold.pdf" },
   { title: "Report without a frame", date: "14-Dec-2026", file: "/docs/frame.pdf" },
-  { title: "Report about another", file: "/docs/linked.pdf" }
+  { title: "Report about another", file: "/docs/linked.pdf" },
+  { title: "Report with a badge and no date", file: "/docs/badge-only.pdf" }
 ];
 var RELATED = [
   { title: "Related report", date: "01-Jan-2020", file: "/docs/related-1.pdf" },
@@ -1975,22 +1986,25 @@ var RELATED = [
 ];
 var framed = (html) => `<div class="frame">${html}</div>`;
 var title = (html) => `<div class="title">${html}</div>`;
-var rest = ({ date, file }) => `${date ? `<div class="date">${date}</div>` : ""}<a class="file" href="${file}">PDF</a>`;
+var day = (date, note = "") => `<div class="date"><time>${date}</time>${note}</div>`;
+var link2 = (file) => `<a class="file" href="${file}">PDF</a>`;
+var rest = ({ date, file }) => (date ? day(date) : "") + link2(file);
 var plain = (card) => framed(title(card.title) + rest(card));
 function cards() {
-  const [first, second, badge, bold, bare, linked] = VARIED_CARDS;
+  const [first, second, badge, bold, bare, linked, badgeOnly] = VARIED_CARDS;
   const html = [
     plain(first),
     plain(second),
     framed(`<div class="badge">New</div>${title(badge.title)}${rest(badge)}`),
-    framed(title(`<b><span>${bold.title}</span></b>`) + rest(bold)),
+    framed(title(`<b><span>${bold.title}</span></b>`) + day(bold.date, " <small>corrected</small>") + link2(bold.file)),
     title(bare.title) + rest(bare),
-    framed(title(`<a href="/docs/other.pdf">${linked.title}</a>`) + rest(linked))
+    title(`<a href="/docs/other.pdf">${linked.title}</a>`) + rest(linked),
+    framed(`<div class="badge">New</div>${title(badgeOnly.title)}${rest(badgeOnly)}`)
   ];
   return html.map((card) => `<li>${card}</li>`).join("\n");
 }
 function variedCardsPage(page2, hasNames) {
-  const link2 = `/varied-cards?${hasNames ? "" : "names=no&"}page=2`;
+  const next = `/varied-cards?${hasNames ? "" : "names=no&"}page=2`;
   const html = `<h1>Reports</h1>
 ${page2 === 2 ? "<p>You are on the second page.</p>" : ""}
 <ul>${cards()}</ul>
@@ -1998,7 +2012,7 @@ ${page2 === 2 ? "<p>You are on the second page.</p>" : ""}
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Reports</title></head>
 <body>${hasNames ? html : html.replace(/ class="\w+"/g, "")}
-${page2 === 2 ? "" : `<nav><a href="${link2}">Next</a></nav>`}
+${page2 === 2 ? "" : `<nav><a href="${next}">Next</a></nav>`}
 </body></html>`;
 }
 
