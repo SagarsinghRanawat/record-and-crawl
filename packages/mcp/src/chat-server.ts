@@ -245,7 +245,7 @@ function addSelectorTools(server: McpServer, toolbox: Toolbox): void {
     "compare_entries",
     {
       description:
-        "Visits the page again in a fresh hidden session, and returns the markup of the marked entries, of a few others of the same List and of what is around them. Compare them to choose selectors that fit every entry and do not rest on names that look generated.",
+        "Visits the page twice, each time in a fresh hidden session, and returns for each visit the markup of the marked entries, of a few others of the same List and of what is around them. Compare them to choose selectors that fit every entry and use only names that stayed the same.",
       inputSchema: WorkflowId,
       annotations: { readOnlyHint: true },
     },
