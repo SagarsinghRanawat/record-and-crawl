@@ -1,0 +1,32 @@
+# ADR 0006: The agent chooses how the List and Fields are found, and the code checks it
+
+Status: accepted, 2026-12-31
+
+The recorder writes selectors by fixed rules. Real pages broke them: ids generated anew for each visit, rows marked up in
+different ways, a second table of the same shape. Each fix was one more rule for one kind of element.
+
+The baseline from now on: finding what entries and visits have in common is the agent's work. The code follows the Workflow
+JSON and gives the result by a deterministic path. It gets no rules for one website or one kind of element.
+
+- **What the agent sees**: the markup of the marked entries, of a few others of the same List and of what is around them,
+  read on a fresh visit that runs the Workflow's own steps ([ADR 0004](0004-crawlee-runs-every-replay.md)). It arrives as
+  quoted website data. The marked entries are recognised by the marked values, not by a selector that may be out of date.
+- **What it may propose**: a Proposal holds one selector for the marked List and one for each marked Field, as standard CSS
+  or XPath. What a Field reads (its text or an attribute) stays as it was marked.
+- **One selector each**: it replaces all the automatic ones. With several candidates, the later ones would be saved without
+  ever having been checked.
+- **What the code checks**: it replays the Workflow with the proposed selectors, hidden, in a fresh session. They are saved
+  only when the marked values come back; otherwise the Workflow stays as it was and the agent is told why.
+- **Approval stays with the person** ([ADR 0005](0005-chat-agent-records-workflows.md)): an accepted Proposal makes a new version of the Workflow, which needs a new Watch
+  replay. An approved Workflow takes no Proposal.
+
+The agent may not give steps, addresses, values or code, because it reads the website's text while it chooses. A step nobody
+did could click anything; a value could be made up; code could do either. A selector can only point at something on
+the page, and the code sees whether it points at what was marked. Items come only from a Replay: no tool takes them.
+
+## Considered Options
+
+- **More rules in the recorder**: each one fits the page it was written for, and the next page needs another.
+- **The agent writes a script that extracts the data**: finds more, but nobody can check what it does before it runs, and it
+  would be a second way to run a Workflow.
+- **Several selectors for each mark, tried in order**: looks safer, but hides that the first one stopped working.

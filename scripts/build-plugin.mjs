@@ -43,6 +43,7 @@ const files = new Map([
   [`${OUT}/LICENSE`, read("LICENSE")],
   // Read at run time, next to the bundle's folder as next to each package's src/.
   [`${OUT}/injected/outline.js`, read("packages/mcp/injected/outline.js")],
+  [`${OUT}/injected/entries.js`, read("packages/recordings/injected/entries.js")],
   [`${OUT}/injected/recorder.js`, read("packages/recorder/injected/recorder.js")],
   [`${OUT}/public/index.html`, read("packages/web/public/index.html")],
   // An installed skill is called by its plugin's name.

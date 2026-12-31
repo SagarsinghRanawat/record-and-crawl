@@ -44,6 +44,10 @@ _Avoid_: pager, pagination button
 A **Replay** started by hand in a browser the person can see, needed for websites that refuse hidden browsers.
 _Avoid_: headed run, visible run
 
+**Proposal**:
+The selectors an agent chose for the marked **List** and **Fields**, one each. They are kept in the **Workflow** only when a **Replay** with them gives the marked values.
+_Avoid_: suggestion, patch, fix
+
 **Approval**:
 The person's yes, by a button on a local page, to one exact version of a **Workflow** an agent made. A changed **Workflow** needs a new one.
 _Avoid_: confirmation, sign-off

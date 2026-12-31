@@ -1,0 +1,115 @@
+/**
+ * An agent's Proposal: which selectors find the List and the Fields that were marked, and nothing else (ADR 0006). The
+ * check replays the Workflow with them in a fresh session, and keeps them only when the marked values come back. Until
+ * then nothing in the Recording folder changes.
+ */
+import type { Workflow } from "@webcrawler/dsl";
+import { findNonStandardSelectors, type ReplayEvent } from "@webcrawler/executor";
+import { z } from "zod";
+import { hashWorkflow, type RecordingFolder } from "./folder.js";
+import { listWaitId, withSelectors } from "./proposed-workflow.js";
+import type { Annotations, Recording } from "./recording.js";
+import { replayWorkflow, unattendedItemLimit, type ReplaySummary } from "./replay.js";
+
+const ProposedSelector = z.string().min(1).max(1000);
+
+/** Strict: a key that is not here (a step, an address, a value, a script) is refused, not ignored. */
+export const Proposal = z.strictObject({
+  /** Finds every entry of the List. Only when a List was marked. */
+  list: ProposedSelector.optional(),
+  /** One for each marked Field. A Field in the List is looked up inside its entry, any other in the page. */
+  fields: z.array(z.strictObject({ name: z.string(), selector: ProposedSelector })),
+});
+export type Proposal = z.infer<typeof Proposal>;
+
+export type ProposalOutcome =
+  /** Saved in the Workflow. `entries`: what the List selector found on the first page, beside the count while recording. */
+  | { status: "accepted"; replay: ReplaySummary; entries?: { found: number; counted: number } }
+  /** It does not have exactly one selector for each mark. */
+  | { status: "not-the-marks"; problems: string[] }
+  | { status: "not-standard"; selectors: string[] }
+  /** The person has approved the Workflow, before the check or while it ran. */
+  | { status: "approved" }
+  /** The Workflow was changed while the check ran. */
+  | { status: "changed" }
+  /** The List selector found no entry. */
+  | { status: "no-entries" }
+  | { status: "values-differ"; replay: ReplaySummary }
+  /** The Replay did not get to the end: the website refused it, a step failed, or it was stopped. */
+  | { status: "replay-failed"; error: string };
+
+export interface CheckProposalOptions {
+  signal?: AbortSignal;
+  /** Called with each thing the Replay reports. */
+  onEvent?: (e: ReplayEvent) => void;
+}
+
+/** Checks a Proposal for the folder's Workflow, and saves the Workflow with its selectors when it is accepted. */
+export async function checkProposal(
+  folder: RecordingFolder,
+  proposal: Proposal,
+  opts: CheckProposalOptions = {},
+): Promise<ProposalOutcome> {
+  const workflow = folder.workflow();
+  if (!workflow) throw new Error(`Cannot check a Proposal for ${folder.id}: it has no Workflow yet. Record it again.`);
+  if (folder.isApproved()) return { status: "approved" };
+  const recording = folder.recording();
+  const problems = differencesFromMarks(proposal, recording.annotations);
+  if (problems.length) return { status: "not-the-marks", problems };
+  const selectors = [...(proposal.list ? [proposal.list] : []), ...proposal.fields.map((field) => field.selector)];
+  const nonStandard = await findNonStandardSelectors(selectors);
+  if (nonStandard.length) return { status: "not-standard", selectors: nonStandard };
+
+  const fields = new Map(proposal.fields.map((field) => [field.name, field.selector]));
+  const proposed = withSelectors(workflow, { list: proposal.list, fields });
+  const outcome = await replayProposed(proposed, { folder, recording, opts });
+  if (outcome.status !== "accepted") return outcome;
+  if (folder.isApproved()) return { status: "approved" };
+  const current = folder.workflow();
+  if (!current || hashWorkflow(current) !== hashWorkflow(workflow)) return { status: "changed" };
+  folder.saveAcceptedProposal(folder.saveWorkflow(proposed));
+  return outcome;
+}
+
+/** What is missing from the Proposal, or in it without being marked. */
+function differencesFromMarks({ list, fields }: Proposal, annotations: Annotations): string[] {
+  const marked = new Set(annotations.fields.map((field) => field.field));
+  const names = fields.map((field) => field.name);
+  const problems: string[] = [];
+  if (annotations.list && !list) problems.push("The marked List has no selector.");
+  if (!annotations.list && list) problems.push("No List was marked, so there can be no selector for one.");
+  for (const name of marked) if (!names.includes(name)) problems.push(`The marked Field ${name} has no selector.`);
+  for (const name of new Set(names)) {
+    if (!marked.has(name)) problems.push(`No Field ${JSON.stringify(name)} was marked.`);
+    if (names.indexOf(name) !== names.lastIndexOf(name)) problems.push(`The Field ${JSON.stringify(name)} has more than one selector.`);
+  }
+  return problems;
+}
+
+interface CheckContext {
+  folder: RecordingFolder;
+  recording: Recording;
+  opts: CheckProposalOptions;
+}
+
+/** Replays the proposed Workflow, hidden and without saving anything. "accepted" here means that the marked values came back. */
+async function replayProposed(proposed: Workflow, { folder, recording, opts }: CheckContext): Promise<ProposalOutcome> {
+  let found: number | undefined;
+  const replay = await replayWorkflow(proposed, {
+    ...opts,
+    comparedWith: recording,
+    maxItems: folder.metadata()?.agent?.maxItems ?? unattendedItemLimit(recording),
+    onEvent: (e) => {
+      opts.onEvent?.(e);
+      if (e.type === "entries") found ??= e.count;
+    },
+  });
+  // First: a page that closes under the Replay can also look like values that are not there.
+  if (opts.signal?.aborted) return { status: "replay-failed", error: "It was stopped." };
+  if (replay.failedStep !== undefined && replay.failedStep === listWaitId(proposed)) return { status: "no-entries" };
+  if (!replay.endReason) return { status: "replay-failed", error: replay.error ?? replay.endedText };
+  if (!replay.items.length) return { status: "no-entries" };
+  if (!replay.comparison?.ok) return { status: "values-differ", replay };
+  const { list } = recording.annotations;
+  return list && found !== undefined ? { status: "accepted", replay, entries: { found, counted: list.count } } : { status: "accepted", replay };
+}

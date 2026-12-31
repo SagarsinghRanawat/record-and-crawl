@@ -21,6 +21,8 @@ export type ReplayEvent =
   | { type: "skipped"; id: string; stepType: string; reason: string }
   /** A page of the List is about to be read. `url`: the address it is at. */
   | { type: "page"; id: string; page: number; url: string }
+  /** The List was found on the page, with this many entries. The Item limit may leave some of them unread. */
+  | { type: "entries"; id: string; count: number }
   /** Pagination decided the list has ended on `page`. */
   | { type: "end"; id: string; page: number; reason: string }
   | { type: "missing-field"; id: string; field: string }
@@ -483,6 +485,7 @@ async function runForEach(step: StepOf<"forEach">, ctx: ReplayContext): Promise<
   // An empty list is not an error: a quiet day can be genuine. The replay ends with the no-items warning.
   if (!r) return;
   noteMatch(ctx, step.id, { selectors: step.itemSelectors, candidate: r.candidate });
+  ctx.emit({ type: "entries", id: step.id, count: r.count });
   const n = Math.min(r.count, step.maxItems ?? Infinity);
   for (let i = 0; i < n; i++) await readListEntry(step, ctx, r.locator.nth(i));
   ctx.vars.delete(step.as);
@@ -679,4 +682,14 @@ export async function replayWorkflow(workflow: Workflow, opts: ReplayOptions = {
   const ended = ctx.ended ?? "complete";
   const warnings = ctx.items.length === 0 && ended !== "stopped" ? [NO_ITEMS_WARNING] : [];
   return { items: ctx.items, events, durationMs: Date.now() - started, ended, warnings, staleSelectors: findStaleSelectors(ctx) };
+}
+
+/** Runs a Workflow's steps as a Replay does, then hands the page they lead to over to `use`. */
+export function onWorkflowPage<T>(workflow: Workflow, opts: ReplayOptions, use: (page: Page) => Promise<T>): Promise<T> {
+  const strategy = strategyFor(workflow, opts);
+  const headless = opts.headless ?? !opts.watch;
+  return onEnginePage(engineOptions(workflow, opts, headless), async (page) => {
+    await replayOnPage(page, { workflow, strategy, opts, events: [], headless });
+    return use(page);
+  });
 }

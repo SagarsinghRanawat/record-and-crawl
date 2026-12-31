@@ -15,6 +15,7 @@
  *   /search-notices?types=on-open → the same, with a drop-down that loads its options when it is opened
  *   /announcements → tables in tabs whose ids change for every new session, with rows marked up differently (see announcements.ts)
  *   /announcement-cards?class=stable → the same announcements as cards, whose id (and, without `class`, class) changes
+ *   /untidy-notices → entries whose markup is hard to quote: line breaks, scripts and very long texts (see untidy.ts)
  * No dependencies; every automated test of the recorder/executor runs against this, never a real website.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -27,6 +28,7 @@ import { NOTICES, noticesPage } from "./notices.js";
 import { twoRowPage } from "./two-row.js";
 import { searchPage } from "./search.js";
 import { surveyPage } from "./survey.js";
+import { untidyPage } from "./untidy.js";
 import { REGISTRY_COMPANY, REGISTRY_FILINGS, REGISTRY_TOTAL_PAGES, registryPage } from "./registry.js";
 
 export interface FixtureSiteOptions {
@@ -239,6 +241,7 @@ export async function startFixtureSite(opts: FixtureSiteOptions = {}): Promise<F
     } else if (path === "/notices") send(res, 200, "text/html; charset=utf-8", noticesPage());
     else if (path === "/filings-feed") send(res, 200, "text/html; charset=utf-8", feedPage(Number(url.searchParams.get("start") ?? 0)));
     else if (path === "/announcements" || path === "/announcement-cards") serveAnnouncements(req, res);
+    else if (path === "/untidy-notices") send(res, 200, "text/html; charset=utf-8", untidyPage());
     else if (path === "/two-row-filings") send(res, 200, "text/html; charset=utf-8", twoRowPage());
     else if (path === "/survey-notices") send(res, 200, "text/html; charset=utf-8", surveyPage(url.searchParams.get("survey") === "1"));
     else if (path === "/search-notices") send(res, 200, "text/html; charset=utf-8", searchPage(url.searchParams));
