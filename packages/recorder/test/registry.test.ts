@@ -31,7 +31,7 @@ describe("registry table recording (real-site regression)", () => {
   it("treats two cells of one row as that row, and the list as the data rows (header excluded)", () => {
     const list = recording.annotations.list!;
     expect(list.count).toBe(25);
-    expect(list.itemSelectors[0]![0]).toMatch(/tr:has\(> td\)/);
+    expect(list.itemSelectors[0]![0]).toMatch(/tr:has\(td\)/);
   });
 
   it("turns a document_url marked on the cell into the link's href", () => {

@@ -52,7 +52,7 @@ Done when every Field asked for is marked with the right value.
 
 ## 4. Check with the person
 
-1. Tell them a window will open, then `watch_replay`. Compare the Items with what you saw while exploring. If they are wrong, record again (one repeat is allowed).
+1. Tell them a window will open, then `watch_replay`. Compare the Items with what you saw while exploring. If they are wrong, or do not match the marked values, record again (one repeat is allowed): the person is not asked to approve such a Workflow.
 2. `request_approval`, and tell them to answer on the page that opened in their browser. If they decline, ask what should be different.
 3. `unattended_test`.
 

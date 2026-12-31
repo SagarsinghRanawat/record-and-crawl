@@ -73,7 +73,7 @@ describe("a list whose entries are every other row", () => {
   it("tells the person the number of filings, not of rows", () => {
     expect(twoRow.status).toContain(`${TWO_ROW_FILINGS.length} entries found`);
     expect(twoRow.list.count).toBe(TWO_ROW_FILINGS.length);
-    expect(twoRow.list.itemSelectors[0]![0]).toMatch(/tr:has\(> td\):has\(> td:nth-of-type\(6\)\)$/);
+    expect(twoRow.list.itemSelectors[0]![0]).toMatch(/tr:has\(td\):has\(> td:nth-of-type\(6\)\)$/);
   });
 
   it("replays exactly one Item per filing, none built from a company row", async () => {

@@ -93,7 +93,7 @@ Tooling: npm workspaces (pnpm/corepack not available on Node 26), TypeScript 6.0
     links. Fixed in the recorder:
     - table cells are lifted to their row;
     - two marks in one row use that row and the next one;
-    - header rows are excluded (`tr:has(> td)`);
+    - header rows are excluded (`tr:has(td)`);
     - a URL field marked on a cell uses the link's `href`;
     - a page number is refused as the next-page control;
     - the dedupe default follows the best marked field until the user picks one;

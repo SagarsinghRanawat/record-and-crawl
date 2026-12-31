@@ -6,11 +6,14 @@
  * - The Unattended test, straight after a Recording: compiles the Workflow with the Recording's real market and source,
  *   keeps it, and replays the first two pages' worth of Items hidden, the way a scheduled Replay runs.
  * - A full Replay: runs the folder's Workflow (compiling it only if there is none yet) to the end of the List.
+ *
+ * Either one loads the website again in a fresh session. Selectors it shows to be out of date (a generated id or class)
+ * leave the Workflow, in the same way for a Recording made by a person and one made by an agent.
  */
 import { compileDraft } from "@webcrawler/compiler";
-import { formatIssues, validateWorkflow, type Workflow } from "@webcrawler/dsl";
-import { compareWithGolden, replayWorkflow as replayInExecutor, type EndReason, type GoldenReport, type ReplayEvent, type ReplayOptions } from "@webcrawler/executor";
-import { PLACEHOLDER_MARKET, type Item, type RecordingFolder } from "./folder.js";
+import { formatIssues, validateWorkflow, type Workflow, type WorkflowStep } from "@webcrawler/dsl";
+import { compareWithGolden, replayWorkflow as replayInExecutor, type EndReason, type GoldenReport, type ReplayEvent, type ReplayOptions, type Selector } from "@webcrawler/executor";
+import { hashWorkflow, PLACEHOLDER_MARKET, type Item, type RecordingFolder } from "./folder.js";
 import type { Recording } from "./recording.js";
 
 export interface ReplayRecordingOptions {
@@ -56,7 +59,9 @@ export interface ReplaySummary {
   error?: string;
   /** Things to look at that did not stop it: from compiling, and from the Replay (such as no Items extracted). */
   warnings: string[];
-  /** The Workflow it ran. */
+  /** Selectors that found nothing this time, where another one of the same step did. */
+  staleSelectors: Selector[];
+  /** The Workflow it ran, without the selectors it showed to be out of date. */
   workflow?: Workflow;
 }
 
@@ -80,6 +85,7 @@ export async function runUnattendedTest(folder: RecordingFolder, opts: ReplayRec
     if (!saved) folder.saveWorkflow(compiled.workflow);
     const maxItems = opts.maxItems ?? Math.max(20, 2 * (recording.annotations.list?.count ?? 10));
     summary = await replayAndCompare(compiled.workflow, recording, { ...opts, maxItems, watch: false });
+    dropStaleSelectors(folder, summary);
     summary.warnings = [...compiled.warnings, ...summary.warnings];
     if (!summary.error && !summary.items.length) summary.error = "The Unattended test found no Items.";
     summary.ok = !summary.error;
@@ -106,6 +112,7 @@ export async function replayRecording(folder: RecordingFolder, opts: ReplayRecor
     warnings = compiled.warnings;
   }
   const summary = await replayAndCompare(workflow, recording, opts);
+  dropStaleSelectors(folder, summary);
   summary.warnings = [...warnings, ...summary.warnings];
   if (!summary.endReason) return summary;
   folder.saveItems(summary.items);
@@ -166,7 +173,41 @@ function compile(folder: RecordingFolder, recording: Recording): CompiledRecordi
 }
 
 function failed(error: string, warnings: string[] = []): ReplaySummary {
-  return { ok: false, items: [], pages: 0, pageUrls: [], durationMs: 0, endedText: "It did not run.", capped: false, error, warnings };
+  return { ok: false, items: [], pages: 0, pageUrls: [], durationMs: 0, endedText: "It did not run.", capped: false, error, warnings, staleSelectors: [] };
+}
+
+/** True when the Replay found the marked rows, so the selectors it used are the right ones. */
+const foundMarkedItems = ({ comparison }: ReplaySummary): boolean => !!comparison?.ok && comparison.checked > 0;
+
+/** True while the folder's Workflow may still change: nobody has approved it, or edited it since this version. */
+function isStillDraft(folder: RecordingFolder, version: Workflow): boolean {
+  const saved = folder.workflow();
+  return !!saved && !folder.isApproved() && hashWorkflow(saved) === hashWorkflow(version);
+}
+
+/** Drops the selectors this Replay showed to be out of date from the folder's Workflow, and from the summary's. */
+function dropStaleSelectors(folder: RecordingFolder, summary: ReplaySummary): void {
+  const { staleSelectors, workflow } = summary;
+  if (!workflow || !staleSelectors.length) return;
+  if (!foundMarkedItems(summary) || !isStillDraft(folder, workflow)) return;
+  const stale = new Set(staleSelectors.map((selector) => JSON.stringify(selector)));
+  const strategies = workflow.strategies.map((strategy) => ({ ...strategy, steps: withoutSelectors(strategy.steps, stale) }));
+  summary.workflow = folder.saveWorkflow({ ...workflow, strategies });
+}
+
+/** The same steps without the `stale` selectors (as JSON). A step always keeps at least one. */
+function withoutSelectors(steps: readonly WorkflowStep[], stale: ReadonlySet<string>): WorkflowStep[] {
+  const current = (selectors: Selector[]) => {
+    const left = selectors.filter((selector) => !stale.has(JSON.stringify(selector)));
+    return left.length ? left : selectors;
+  };
+  return steps.map((step) => {
+    const kept = { ...step };
+    if ("selectors" in kept && kept.selectors) kept.selectors = current(kept.selectors);
+    if ("itemSelectors" in kept) kept.itemSelectors = current(kept.itemSelectors);
+    if ("steps" in kept) kept.steps = withoutSelectors(kept.steps, stale);
+    return kept;
+  });
 }
 
 /** What the Replay has reached so far, counted from its events. */
@@ -214,9 +255,11 @@ function endedText(ended: EndReason, lastPageWhy: string, maxItems: number | und
 function compareWithMarked(summary: ReplaySummary, workflow: Workflow, recording: Recording): void {
   // With no Items there is nothing to compare: the "No items extracted" warning stands in for the comparison.
   if (!summary.items.length) return;
+  // The marked Items are the first of the List, in order: a Replay cut off before the last of them cannot have it.
+  const golden = summary.capped ? recording.golden.slice(0, summary.items.length) : recording.golden;
   summary.comparison = compareWithGolden(workflow, {
     items: summary.items,
-    golden: recording.golden,
+    golden,
     baseUrl: recording.annotations.list?.pageUrl ?? recording.finalUrl,
   });
   if (summary.comparison.ok) return;
@@ -247,6 +290,7 @@ async function replayAndCompare(
     endedText: endedText(result.ended, progress.lastPageWhy, opts.maxItems),
     capped: result.ended === "max-items" || result.ended === "max-pages",
     warnings: result.warnings,
+    staleSelectors: result.staleSelectors,
     workflow,
   };
   if (recording) compareWithMarked(summary, workflow, recording);

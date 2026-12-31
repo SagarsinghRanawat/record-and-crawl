@@ -3,6 +3,8 @@
  * Shared by the recorder test and the end-to-end test.
  */
 import type { Page } from "playwright";
+import { expect, vi } from "vitest";
+import type { RecordingSession } from "../src/index.js";
 
 async function markField(page: Page, target: ReturnType<Page["locator"]>, field: string, attribute: string, opts: { parent?: number; extraKey?: string } = {}) {
   await target.click();
@@ -74,5 +76,45 @@ export async function driveRegistryRecording(page: Page): Promise<void> {
   await page.locator("#pageNo2").click();
   await page.locator("#next-page .govuk-pagination__link-title").click();
 
+  await page.locator("#finish").click();
+}
+
+export interface AnnouncementField {
+  key: string;
+  /** The value in the first row. */
+  target: string;
+  attribute: string;
+  /** The click lands on the link's icon, so the person steps up to the link itself. */
+  isInsideLink?: boolean;
+}
+
+const announcementRow = (row: number) => `.tab-pane.active tr:nth-child(${row + 1})`; // after the header row
+const FIRST_ROW = announcementRow(1);
+
+export const ANNOUNCEMENT_FIELDS: readonly AnnouncementField[] = [
+  { key: "subject", target: `${FIRST_ROW} span[data-teams]`, attribute: "" },
+  { key: "announcement_date", target: `${FIRST_ROW} td:nth-child(2)`, attribute: "" },
+  { key: "attachment_url", target: `${FIRST_ROW} a`, attribute: "href", isInsideLink: true },
+  { key: "file_size", target: `${FIRST_ROW} span span`, attribute: "" },
+];
+
+async function markAnnouncementField(session: RecordingSession, field: AnnouncementField): Promise<void> {
+  const { page } = session;
+  await page.locator(field.target).click();
+  if (field.isInsideLink) await page.locator("#parent").click();
+  await page.locator("#field-key").fill(field.key);
+  await page.locator("#field-attr").selectOption(field.attribute);
+  await page.locator("#save-field").click();
+  await vi.waitFor(async () => expect((await session.current()).annotations.fields.map((mark) => mark.field)).toContain(field.key));
+}
+
+/** Marks the announcements table (/announcements) and its Fields, by the first two rows, and finishes the Recording. */
+export async function driveAnnouncementsRecording(session: RecordingSession): Promise<void> {
+  const { page } = session;
+  await page.locator('button[data-mode="list"]').click();
+  await page.locator(`${FIRST_ROW} span[data-teams]`).click();
+  await page.locator(`${announcementRow(2)} span[data-teams]`).click();
+  await page.locator("#status", { hasText: "List marked" }).waitFor();
+  for (const field of ANNOUNCEMENT_FIELDS) await markAnnouncementField(session, field);
   await page.locator("#finish").click();
 }

@@ -61,6 +61,8 @@ export interface ReplayResult {
   ended: EndReason;
   /** Things the person should look at that did not stop the replay, in plain words. */
   warnings: string[];
+  /** Selectors of steps that found nothing on any page, where a later candidate of the same step did. */
+  staleSelectors: Selector[];
 }
 
 /** A replay that finds no items still finishes: a quiet day can be genuine, so the person decides. */
@@ -90,6 +92,10 @@ interface ReplayContext {
   skipped: Set<string>;
   /** Optional pop-up clicks skipped because the pop-up did not appear, named if a later step fails. */
   absentPopups: string[];
+  /** Step selectors that found something, as JSON. */
+  matchedSelectors: Set<string>;
+  /** Step selectors that found nothing where a later candidate did, by their JSON. */
+  passedOverSelectors: Map<string, Selector>;
   ended?: EndReason;
 }
 
@@ -136,12 +142,23 @@ function timeoutFor(step: WorkflowStep, ctx: ReplayContext): number {
   return step.timeout ?? ctx.workflow.timeout ?? ctx.opts.timeoutMs ?? 30_000;
 }
 
+/** Notes which of a step's candidates found its element, and reports it when that was not the first one. */
+function noteMatch(ctx: ReplayContext, id: string, { selectors, candidate }: { selectors: Selector[]; candidate: number }): void {
+  const selector = selectors[candidate]!;
+  ctx.matchedSelectors.add(JSON.stringify(selector));
+  for (const earlier of selectors.slice(0, candidate)) ctx.passedOverSelectors.set(JSON.stringify(earlier), earlier);
+  if (candidate > 0) ctx.emit({ type: "fallback-selector", id, candidate, selector });
+}
+
+/** The selectors that never found anything in this Replay, on any page, although their step's element was there. */
+function staleSelectors({ matchedSelectors, passedOverSelectors }: ReplayContext): Selector[] {
+  return [...passedOverSelectors].filter(([json]) => !matchedSelectors.has(json)).map(([, selector]) => selector);
+}
+
 async function locate(ctx: ReplayContext, step: WorkflowStep & { selectors: Selector[] }, root: Root = ctx.page) {
   const r = await resolveWithin(root, step.selectors, timeoutFor(step, ctx));
   if (!r) throw new StepError(step.id, `no selector candidate matched within ${timeoutFor(step, ctx)} ms`);
-  if (r.candidate > 0) {
-    ctx.emit({ type: "fallback-selector", id: step.id, candidate: r.candidate, selector: step.selectors[r.candidate]! });
-  }
+  noteMatch(ctx, step.id, { selectors: step.selectors, candidate: r.candidate });
   return r.locator.first();
 }
 
@@ -465,9 +482,7 @@ async function runForEach(step: StepOf<"forEach">, ctx: ReplayContext): Promise<
   const r = await resolveWithin(ctx.page, step.itemSelectors, timeoutFor(step, ctx));
   // An empty list is not an error: a quiet day can be genuine. The replay ends with the no-items warning.
   if (!r) return;
-  if (r.candidate > 0) {
-    ctx.emit({ type: "fallback-selector", id: step.id, candidate: r.candidate, selector: step.itemSelectors[r.candidate]! });
-  }
+  noteMatch(ctx, step.id, { selectors: step.itemSelectors, candidate: r.candidate });
   const n = Math.min(r.count, step.maxItems ?? Infinity);
   for (let i = 0; i < n; i++) await readListEntry(step, ctx, r.locator.nth(i));
   ctx.vars.delete(step.as);
@@ -635,6 +650,8 @@ async function replayOnPage(page: Page, run: PageRun): Promise<ReplayContext> {
     opts,
     skipped: new Set(),
     absentPopups: [],
+    matchedSelectors: new Set(),
+    passedOverSelectors: new Map(),
     emit: (e) => {
       events.push(e);
       opts.onEvent?.(e);
@@ -661,5 +678,5 @@ export async function replayWorkflow(workflow: Workflow, opts: ReplayOptions = {
   );
   const ended = ctx.ended ?? "complete";
   const warnings = ctx.items.length === 0 && ended !== "stopped" ? [NO_ITEMS_WARNING] : [];
-  return { items: ctx.items, events, durationMs: Date.now() - started, ended, warnings };
+  return { items: ctx.items, events, durationMs: Date.now() - started, ended, warnings, staleSelectors: staleSelectors(ctx) };
 }

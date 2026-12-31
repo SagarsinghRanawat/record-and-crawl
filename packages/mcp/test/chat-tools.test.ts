@@ -120,6 +120,27 @@ describe("from a request to a tested Workflow", () => {
   });
 });
 
+describe("a website that generates its ids and classes anew for every session", () => {
+  it("has them dropped by the Watch replay, and the person approves the Workflow that leaves", async () => {
+    const url = `${site.url}/announcements`;
+    await chat.ok("explore", { url });
+    const outline = await chat.ok("start_recording", { url, asked: "the announcements" });
+    const first = refOf(outline, /"Notice about a material subsidiary"/);
+    await chat.ok("mark_list", { first, second: refOf(outline, /"Investor meeting on 15 December"/) });
+    await chat.ok("mark_field", { ref: first, name: "subject" });
+    await chat.ok("finish_recording");
+    const { id } = onlyFolder();
+    const recorded = readFileSync(onlyFolder().workflowFile, "utf8");
+    const generatedName = /[#.](tab-\w+)-/.exec(recorded)?.[1]; // an id or a class
+    expect(generatedName).toBeDefined();
+
+    expect(await chat.ok("watch_replay", { id })).toContain("Notice of the board meeting");
+    expect(readFileSync(onlyFolder().workflowFile, "utf8")).not.toContain(generatedName);
+    expect(await chat.ok("request_approval", { id })).toContain("The person approved");
+    expect(await chat.ok("unattended_test", { id })).toContain("The Unattended test passed.");
+  });
+});
+
 describe("only the person approves", () => {
   it("runs nothing by itself before they have, and again after the Workflow changed", async () => {
     const id = await recordFilings();
@@ -142,6 +163,25 @@ describe("only the person approves", () => {
     writeFileSync(workflowFile, readFileSync(workflowFile, "utf8").replace("/markets", "/filings"));
     expect((await chat.call("run_workflow", { id })).text).toContain("has not approved this version");
     expect((await chat.call("request_approval", { id })).text).toContain("Run the Watch replay first");
+  });
+
+  it("asks nobody while the Watch replay does not give the values that were marked", async () => {
+    const id = await recordFilings();
+    const folder = onlyFolder();
+    const recording = folder.recording();
+    folder.saveRecording({ ...recording, golden: recording.golden.map((item) => ({ ...item, title: "Another title" })) });
+
+    expect(await chat.ok("watch_replay", { id })).toContain("do not match the values you marked");
+    const refused = await chat.call("request_approval", { id });
+    expect(refused).toMatchObject({ isError: true });
+    expect(refused.text).toContain("did not give the marked values");
+    expect(chat.questions).toEqual([]);
+  });
+
+  it("asks for a Workflow limited to fewer Items than were marked", async () => {
+    const id = await recordFilings(1);
+    await chat.ok("watch_replay", { id });
+    expect(await chat.ok("request_approval", { id })).toContain("The person approved");
   });
 
   it("never tells the model where the approval page is, and has no tool that takes an approval", async () => {
