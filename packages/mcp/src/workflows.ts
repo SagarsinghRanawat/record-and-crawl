@@ -16,7 +16,7 @@ import {
   type ReplaySummary,
 } from "@webcrawler/recordings";
 import type { Workflow } from "@webcrawler/dsl";
-import { describeAccepted, describeComparison, describeRefusal } from "./describe-proposal.js";
+import { describeAccepted, describeComparison, describeRefusal, describeVisitFailure } from "./describe-proposal.js";
 import { describeWorkflow } from "./describe-workflow.js";
 import type { Person } from "./person.js";
 import { Refusal } from "./refusal.js";
@@ -57,7 +57,9 @@ export class Workflows {
   /** The markup an agent chooses selectors from. */
   async compareEntries(id: string, signal: AbortSignal): Promise<string> {
     const { folder } = this.find(id);
-    return describeComparison(folder.recording(), await compareEntries(folder, { signal }));
+    const comparison = await compareEntries(folder, { signal });
+    if (comparison.status === "visit-failed") throw new Refusal(describeVisitFailure(comparison.error));
+    return describeComparison(folder.recording(), comparison);
   }
 
   /** Checks the agent's selectors, and keeps them in the Workflow only when the marked values come back. */

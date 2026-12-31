@@ -38,6 +38,12 @@ export type ProposalOutcome =
   /** The Replay did not get to the end: the website refused it, a step failed, or it was stopped. */
   | { status: "replay-failed"; error: string };
 
+type Refused = Exclude<ProposalOutcome, { status: "accepted" }>;
+/** The marked values came back. Nothing is saved yet. */
+type Passed = Omit<Extract<ProposalOutcome, { status: "accepted" }>, "status"> & { status: "passed" };
+
+const STOPPED: Refused = { status: "replay-failed", error: "It was stopped." };
+
 export interface CheckProposalOptions {
   signal?: AbortSignal;
   /** Called with each thing the Replay reports. */
@@ -57,18 +63,22 @@ export async function checkProposal(
   const problems = differencesFromMarks(proposal, recording.annotations);
   if (problems.length) return { status: "not-the-marks", problems };
   const selectors = [...(proposal.list ? [proposal.list] : []), ...proposal.fields.map((field) => field.selector)];
-  const nonStandard = await findNonStandardSelectors(selectors);
+  const nonStandard = await findNonStandardSelectors(selectors, opts.signal).catch((e: unknown) => {
+    if (!opts.signal?.aborted) throw e;
+    return [];
+  });
+  if (opts.signal?.aborted) return STOPPED;
   if (nonStandard.length) return { status: "not-standard", selectors: nonStandard };
 
   const fields = new Map(proposal.fields.map((field) => [field.name, field.selector]));
   const proposed = withSelectors(workflow, { list: proposal.list, fields });
-  const outcome = await replayProposed(proposed, { folder, recording, opts });
-  if (outcome.status !== "accepted") return outcome;
+  const checked = await replayProposed(proposed, { folder, recording, opts });
+  if (checked.status !== "passed") return checked;
   if (folder.isApproved()) return { status: "approved" };
   const current = folder.workflow();
   if (!current || hashWorkflow(current) !== hashWorkflow(workflow)) return { status: "changed" };
   folder.saveAcceptedProposal(folder.saveWorkflow(proposed));
-  return outcome;
+  return { ...checked, status: "accepted" };
 }
 
 /** What is missing from the Proposal, or in it without being marked. */
@@ -92,8 +102,8 @@ interface CheckContext {
   opts: CheckProposalOptions;
 }
 
-/** Replays the proposed Workflow, hidden and without saving anything. "accepted" here means that the marked values came back. */
-async function replayProposed(proposed: Workflow, { folder, recording, opts }: CheckContext): Promise<ProposalOutcome> {
+/** Replays the proposed Workflow, hidden and without saving anything. */
+async function replayProposed(proposed: Workflow, { folder, recording, opts }: CheckContext): Promise<Passed | Refused> {
   let found: number | undefined;
   const replay = await replayWorkflow(proposed, {
     ...opts,
@@ -104,12 +114,11 @@ async function replayProposed(proposed: Workflow, { folder, recording, opts }: C
       if (e.type === "entries") found ??= e.count;
     },
   });
-  // First: a page that closes under the Replay can also look like values that are not there.
-  if (opts.signal?.aborted) return { status: "replay-failed", error: "It was stopped." };
+  if (opts.signal?.aborted) return STOPPED;
   if (replay.failedStep !== undefined && replay.failedStep === listWaitId(proposed)) return { status: "no-entries" };
   if (!replay.endReason) return { status: "replay-failed", error: replay.error ?? replay.endedText };
   if (!replay.items.length) return { status: "no-entries" };
   if (!replay.comparison?.ok) return { status: "values-differ", replay };
   const { list } = recording.annotations;
-  return list && found !== undefined ? { status: "accepted", replay, entries: { found, counted: list.count } } : { status: "accepted", replay };
+  return list && found !== undefined ? { status: "passed", replay, entries: { found, counted: list.count } } : { status: "passed", replay };
 }

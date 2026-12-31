@@ -27,15 +27,17 @@ function isListWait(step: WorkflowStep, list: Selector[] | undefined): boolean {
   return step.type === "waitForElement" && !!list && JSON.stringify(step.selectors) === JSON.stringify(list);
 }
 
+const uiStrategyOf = (workflow: Workflow) => workflow.strategies.find((strategy) => strategy.kind === "ui");
+
 function withUiSteps(workflow: Workflow, change: (steps: WorkflowStep[]) => WorkflowStep[]): Workflow {
-  const ui = workflow.strategies.find((strategy) => strategy.kind === "ui");
+  const ui = uiStrategyOf(workflow);
   const strategies = workflow.strategies.map((strategy) => (strategy === ui ? { ...strategy, steps: change(strategy.steps) } : strategy));
   return { ...workflow, strategies };
 }
 
 /** The id of the step that waits for the List. */
 export function listWaitId(workflow: Workflow): string | undefined {
-  const steps = workflow.strategies.find((strategy) => strategy.kind === "ui")?.steps ?? [];
+  const steps = uiStrategyOf(workflow)?.steps ?? [];
   const list = listSelectors(steps);
   return steps.find((step) => isListWait(step, list))?.id;
 }

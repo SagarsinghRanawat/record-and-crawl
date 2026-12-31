@@ -41,16 +41,23 @@ export interface Resolved {
   count: number;
 }
 
+const isClosed = (root: Root): boolean => ("page" in root ? root.page() : root).isClosed();
+
+/** Undefined when the selector is invalid on this page. Throws once the page is closed, so nobody waits for what cannot come. */
+async function countMatches(root: Root, selector: Selector): Promise<number | undefined> {
+  try {
+    return await toLocator(root, selector).count();
+  } catch (e) {
+    if (isClosed(root)) throw e;
+    return undefined;
+  }
+}
+
 /** First candidate that currently matches at least `min` elements, or undefined. */
 export async function resolveOnce(root: Root, selectors: Selector[], min = 1): Promise<Resolved | undefined> {
   for (const [i, s] of selectors.entries()) {
-    let count: number;
-    try {
-      count = await toLocator(root, s).count();
-    } catch {
-      continue; // invalid selector on this page; try the next candidate
-    }
-    if (count >= min) return { locator: toLocator(root, s), candidate: i, count };
+    const count = await countMatches(root, s);
+    if (count !== undefined && count >= min) return { locator: toLocator(root, s), candidate: i, count };
   }
   return undefined;
 }

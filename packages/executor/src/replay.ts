@@ -88,6 +88,7 @@ interface ReplayContext {
   vars: Map<string, Locator>;
   item: ItemValues | null;
   items: ItemValues[];
+  events: ReplayEvent[];
   opts: ReplayOptions;
   emit: (e: ReplayEvent) => void;
   /** Step ids already reported as skipped (report once, not per item). */
@@ -140,8 +141,11 @@ async function show(ctx: ReplayContext, el: Locator, kind: "action" | "item" = "
   await new Promise((r) => setTimeout(r, kind === "action" ? 700 : 250));
 }
 
+/** How long a step waits when neither it nor the Workflow says so. */
+export const DEFAULT_TIMEOUT_MS = 30_000;
+
 function timeoutFor(step: WorkflowStep, ctx: ReplayContext): number {
-  return step.timeout ?? ctx.workflow.timeout ?? ctx.opts.timeoutMs ?? 30_000;
+  return step.timeout ?? ctx.workflow.timeout ?? ctx.opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 }
 
 /** Notes which of a step's candidates found its element, and reports it when that was not the first one. */
@@ -610,7 +614,7 @@ function strategyFor(workflow: Workflow, opts: ReplayOptions): Strategy {
 }
 
 function engineOptions(workflow: Workflow, opts: ReplayOptions, headless: boolean): EngineOptions {
-  const engine: EngineOptions = { headless, identity: workflow.request };
+  const engine: EngineOptions = { headless, identity: workflow.request, signal: opts.signal };
   if (opts.watch) engine.slowMo = 120;
   if (opts.channel) engine.channel = opts.channel;
   return engine;
@@ -635,21 +639,20 @@ interface PageRun {
   workflow: Workflow;
   strategy: Strategy;
   opts: ReplayOptions;
-  events: ReplayEvent[];
   headless: boolean;
 }
 
 async function replayOnPage(page: Page, run: PageRun): Promise<ReplayContext> {
-  const { workflow, strategy, opts, events } = run;
+  const { workflow, strategy, opts } = run;
+  const events: ReplayEvent[] = [];
   if (opts.watch && !run.headless) await bringWindowToFront(page, "normal");
-  const stop = () => void page.close().catch(() => undefined); // already closed
-  opts.signal?.addEventListener("abort", stop, { once: true });
   const ctx: ReplayContext = {
     page,
     workflow,
     vars: new Map(),
     item: null,
     items: [],
+    events,
     opts,
     skipped: new Set(),
     absentPopups: [],
@@ -665,31 +668,29 @@ async function replayOnPage(page: Page, run: PageRun): Promise<ReplayContext> {
     if (opts.watch) await new Promise((r) => setTimeout(r, 1500)); // let the watcher see the end
   } catch (e) {
     keepFoundItems(e, ctx, page);
-  } finally {
-    opts.signal?.removeEventListener("abort", stop);
   }
   return ctx;
 }
 
-export async function replayWorkflow(workflow: Workflow, opts: ReplayOptions = {}): Promise<ReplayResult> {
+/** Runs a Workflow's steps on a page the engine opens, then `use` on the page they lead to. */
+function runOnEngine<T>(workflow: Workflow, opts: ReplayOptions, use: (page: Page, ctx: ReplayContext) => Promise<T>): Promise<T> {
   const strategy = strategyFor(workflow, opts);
-  const started = Date.now();
-  const events: ReplayEvent[] = [];
   const headless = opts.headless ?? !opts.watch;
-  const ctx = await onEnginePage(engineOptions(workflow, opts, headless), (page) =>
-    replayOnPage(page, { workflow, strategy, opts, events, headless }),
+  return onEnginePage(engineOptions(workflow, opts, headless), async (page) =>
+    use(page, await replayOnPage(page, { workflow, strategy, opts, headless })),
   );
+}
+
+export async function replayWorkflow(workflow: Workflow, opts: ReplayOptions = {}): Promise<ReplayResult> {
+  const started = Date.now();
+  const ctx = await runOnEngine(workflow, opts, async (_page, finished) => finished);
   const ended = ctx.ended ?? "complete";
   const warnings = ctx.items.length === 0 && ended !== "stopped" ? [NO_ITEMS_WARNING] : [];
-  return { items: ctx.items, events, durationMs: Date.now() - started, ended, warnings, staleSelectors: findStaleSelectors(ctx) };
+  const { items, events } = ctx;
+  return { items, events, durationMs: Date.now() - started, ended, warnings, staleSelectors: findStaleSelectors(ctx) };
 }
 
 /** Runs a Workflow's steps as a Replay does, then hands the page they lead to over to `use`. */
 export function onWorkflowPage<T>(workflow: Workflow, opts: ReplayOptions, use: (page: Page) => Promise<T>): Promise<T> {
-  const strategy = strategyFor(workflow, opts);
-  const headless = opts.headless ?? !opts.watch;
-  return onEnginePage(engineOptions(workflow, opts, headless), async (page) => {
-    await replayOnPage(page, { workflow, strategy, opts, events: [], headless });
-    return use(page);
-  });
+  return runOnEngine(workflow, opts, use);
 }

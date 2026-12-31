@@ -4,8 +4,8 @@
  */
 import { onEnginePage } from "./engine.js";
 
-export function findNonStandardSelectors(selectors: readonly string[]): Promise<string[]> {
-  return onEnginePage({ headless: true }, (page) =>
+export function findNonStandardSelectors(selectors: readonly string[], signal?: AbortSignal): Promise<string[]> {
+  return onEnginePage({ headless: true, signal }, (page) =>
     page.evaluate(
       (all) =>
         all.filter((selector) => {

@@ -77,12 +77,16 @@ export const ReplayResult = z.object({
 });
 export type ReplayResult = z.infer<typeof ReplayResult>;
 
+/** Names one exact version of the Workflow, and when something was decided about it. */
+const VersionStamp = z.object({ workflowHash: z.string(), at: z.string() });
+type VersionStamp = z.infer<typeof VersionStamp>;
+
 /** The person's approval. It holds for one exact version of the Workflow: any change to it needs a new approval. */
-export const Approval = z.object({ workflowHash: z.string(), at: z.string() });
-export type Approval = z.infer<typeof Approval>;
+export const Approval = VersionStamp;
+export type Approval = VersionStamp;
 
 /** The agent's accepted Proposal (proposal.ts). Its selectors are in the Workflow; this says in which exact version. */
-export const ProposalRecord = z.object({ accepted: z.object({ workflowHash: z.string(), at: z.string() }) });
+export const ProposalRecord = z.object({ accepted: VersionStamp });
 export type ProposalRecord = z.infer<typeof ProposalRecord>;
 
 /** Tells one version of a Workflow from any other. */
@@ -283,8 +287,7 @@ function isApproved(abs: string): boolean {
   return !!workflow && readOptional(abs, FILES.approval)?.workflowHash === hashWorkflow(workflow);
 }
 
-/** Names this exact version of the Workflow, now. */
-const thisVersion = (workflow: Workflow): Approval => ({ workflowHash: hashWorkflow(workflow), at: new Date().toISOString() });
+const stampOf = (workflow: Workflow): VersionStamp => ({ workflowHash: hashWorkflow(workflow), at: new Date().toISOString() });
 
 function makeCaptureFolders(abs: string): void {
   mkdirSync(join(abs, "snapshots"), { recursive: true });
@@ -314,9 +317,9 @@ export function openRecordingFolder(dir: string): RecordingFolder {
     replay: () => optional(FILES.replay),
     saveReplay: (result) => void save(abs, FILES.replay, result),
     isApproved: () => isApproved(abs),
-    saveApproval: (workflow) => void save(abs, FILES.approval, thisVersion(workflow)),
+    saveApproval: (workflow) => void save(abs, FILES.approval, stampOf(workflow)),
     proposal: () => optional(FILES.proposal),
-    saveAcceptedProposal: (workflow) => void save(abs, FILES.proposal, { accepted: thisVersion(workflow) }),
+    saveAcceptedProposal: (workflow) => void save(abs, FILES.proposal, { accepted: stampOf(workflow) }),
     items: () => optional(FILES.items) ?? [],
     saveItems: (items) => void save(abs, FILES.items, items),
     prepareForCapture: () => makeCaptureFolders(abs),
