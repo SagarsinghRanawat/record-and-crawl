@@ -16,11 +16,15 @@
  *   /announcements → tables in tabs whose ids change for every new session, with rows marked up differently (see announcements.ts)
  *   /announcement-cards?class=stable → the same announcements as cards, whose id (and, without `class`, class) changes
  *   /untidy-notices → entries whose markup is hard to quote: line breaks, scripts and very long texts (see untidy.ts)
+ *   /untidy-notices?around=heavy → the same, inside elements that are just as hard
+ *   /refused → 403, with a title that is hard to quote
+ *   /notice-copies?above=…&late=1 → a list, and another one above it with the same titles (see copies.ts)
  * No dependencies; every automated test of the recorder/executor runs against this, never a real website.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { announcementCardsPage, announcementsPage } from "./announcements.js";
+import { copiesPage } from "./copies.js";
 import { FILINGS, filingsPage, TOTAL_PAGES } from "./data.js";
 import { feedPage } from "./feed.js";
 import { hostilePage } from "./hostile.js";
@@ -28,7 +32,7 @@ import { NOTICES, noticesPage } from "./notices.js";
 import { twoRowPage } from "./two-row.js";
 import { searchPage } from "./search.js";
 import { surveyPage } from "./survey.js";
-import { untidyPage } from "./untidy.js";
+import { refusalPage, untidyPage } from "./untidy.js";
 import { REGISTRY_COMPANY, REGISTRY_FILINGS, REGISTRY_TOTAL_PAGES, registryPage } from "./registry.js";
 
 export interface FixtureSiteOptions {
@@ -241,7 +245,11 @@ export async function startFixtureSite(opts: FixtureSiteOptions = {}): Promise<F
     } else if (path === "/notices") send(res, 200, "text/html; charset=utf-8", noticesPage());
     else if (path === "/filings-feed") send(res, 200, "text/html; charset=utf-8", feedPage(Number(url.searchParams.get("start") ?? 0)));
     else if (path === "/announcements" || path === "/announcement-cards") serveAnnouncements(req, res);
-    else if (path === "/untidy-notices") send(res, 200, "text/html; charset=utf-8", untidyPage());
+    else if (path === "/untidy-notices") send(res, 200, "text/html; charset=utf-8", untidyPage(url.searchParams.get("around") === "heavy"));
+    else if (path === "/refused") send(res, 403, "text/html; charset=utf-8", refusalPage());
+    else if (path === "/notice-copies") {
+      send(res, 200, "text/html; charset=utf-8", copiesPage(url.searchParams.get("above"), url.searchParams.has("late")));
+    }
     else if (path === "/two-row-filings") send(res, 200, "text/html; charset=utf-8", twoRowPage());
     else if (path === "/survey-notices") send(res, 200, "text/html; charset=utf-8", surveyPage(url.searchParams.get("survey") === "1"));
     else if (path === "/search-notices") send(res, 200, "text/html; charset=utf-8", searchPage(url.searchParams));

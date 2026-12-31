@@ -22,6 +22,8 @@ export interface EngineOptions {
   channel?: string;
   slowMo?: number;
   identity?: RequestIdentity;
+  /** Closes the page, whatever is being done on it: that then fails at once. */
+  signal?: AbortSignal | undefined;
 }
 
 /** A Replay may take hours (many pages, polite gaps); Crawlee's own limit is 60 s. */
@@ -58,6 +60,13 @@ function engineCrawler(
   });
 }
 
+async function closeOnAbort(page: Page, signal: AbortSignal | undefined): Promise<void> {
+  if (signal?.aborted) await page.close();
+  const close = () => void page.close().catch(() => undefined); // already closed
+  signal?.addEventListener("abort", close, { once: true });
+  page.once("close", () => signal?.removeEventListener("abort", close));
+}
+
 /** Opens a page in a browser Crawlee launches, runs `use` on it and closes the browser, whatever happens. */
 export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => Promise<T>): Promise<T> {
   log.setLevel(log.LEVELS.ERROR);
@@ -69,6 +78,7 @@ export async function onEnginePage<T>(opts: EngineOptions, use: (page: Page) => 
     try {
       // Inside the try: a failure setting the identity headers ends the Replay with that error.
       if (opts.identity?.headers && Object.keys(opts.identity.headers).length) await page.setExtraHTTPHeaders(opts.identity.headers);
+      await closeOnAbort(page, opts.signal);
       outcome = { ok: true, value: await use(page) };
     } catch (error) {
       outcome = { ok: false, error };

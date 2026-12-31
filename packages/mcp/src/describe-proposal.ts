@@ -1,55 +1,76 @@
 /** What came of comparing entries and of checking a Proposal, in words the agent can act on. */
 import { assertNever } from "@webcrawler/dsl";
 import { describeReplay, MAX_MARKUP, type EntriesComparison, type MarkedMarkup, type ProposalOutcome, type Recording } from "@webcrawler/recordings";
-import { asWebsiteData } from "./website-data.js";
+import { asWebsiteData, MAX_QUOTE, withinSize } from "./website-data.js";
 
 type Accepted = Extract<ProposalOutcome, { status: "accepted" }>;
 type Refused = Exclude<ProposalOutcome, Accepted>;
-type Around = MarkedMarkup["fields"][number]["elements"][number]["around"];
+type FieldMarkup = MarkedMarkup["fields"][number];
+type Around = FieldMarkup["places"][number]["around"];
+type ListMarkup = NonNullable<MarkedMarkup["list"]>;
 
 const UNCHANGED = "The Workflow stays as it was.";
 
-export function describeComparison(recording: Recording, comparison: EntriesComparison): string {
+type Compared = Exclude<EntriesComparison, { status: "visit-failed" }>;
+
+export function describeVisitFailure(error: string): string {
+  return `The visit did not get to the entries, so there is nothing to compare.\n${asWebsiteData([`problem: ${error}`])}`;
+}
+
+export function describeComparison(recording: Recording, comparison: Compared): string {
+  const marks = [`page: ${comparison.url}`, ...readsLines(recording), ...markedLines(recording)];
   if (comparison.status === "not-found") {
-    const quoted = asWebsiteData(markedLines(recording));
-    return `Page: ${comparison.url}\nThe marked values are not on the page in this fresh session: the website may have changed since the Recording. They were:\n${quoted}`;
+    const quoted = asWebsiteData(withinSize(marks));
+    return `The marked values are not on the page in this fresh session: the website may have changed since the Recording. They were:\n${quoted}`;
   }
   const { list, fields } = comparison.markup;
-  const lines = [...(list ? listLines(list) : []), ...fields.flatMap(fieldLines)];
   return [
-    `Page: ${comparison.url}`,
-    `What each marked Field reads: ${readsOf(recording)}`,
-    `Scripts and styles are left out. Long texts and attributes are shortened, and each element is cut after ${MAX_MARKUP} characters; a note stands where that happened.`,
-    ...(list ? ["The entries are all elements of the marked entries' kind beside them, so a heading can be among them."] : []),
-    asWebsiteData([...markedLines(recording), ...lines]),
+    `Scripts and styles are left out. Long texts and attributes are shortened, an element is cut after at most ${MAX_MARKUP} characters, and the whole quote after ${MAX_QUOTE}; a note stands where that happened.`,
+    ...(list ? [howSure(list), "The entries are all elements of the same kind beside each other, so a heading can be among them."] : []),
+    asWebsiteData(withinSize([...marks, ...(list ? listLines(list) : []), ...fields.flatMap(fieldLines)])),
   ].join("\n");
 }
 
-/** What a Field reads stays as it was marked: a Proposal only says where. */
-function readsOf({ annotations }: Recording): string {
-  const reads = annotations.fields.map(({ field, attribute, inItem }) => {
-    const what = attribute ? `attribute ${JSON.stringify(attribute)}` : "text";
-    return `${field} (${what}, ${inItem ? "in the entry" : "in the page"})`;
-  });
-  return `${reads.join(", ")}.`;
+/** Whether these are the marked entries: the agent must not take a guess for a fact. */
+function howSure({ fits, hasRecordedText, places }: ListMarkup): string {
+  if (fits > 1) {
+    return `Not decided: the marks fit ${fits} places on this page, and the Recording does not tell which one was marked. The first ${places.length} are shown. Work out which one is meant, and ask the person if you cannot.`;
+  }
+  if (hasRecordedText) return "The marked entries were found by their values and their whole text.";
+  return "Only these entries hold the marked values, but their whole text is not as it was recorded. Check that they are the marked ones: another part of the page can hold the same values.";
 }
+
+/** What a Field reads stays as it was marked: a Proposal only says where. */
+const readsLines = ({ annotations }: Recording): string[] =>
+  annotations.fields.map(({ field, attribute, inItem }) => {
+    const what = attribute ? `attribute ${JSON.stringify(attribute)}` : "text";
+    return `Field ${field} reads: ${what}, ${inItem ? "in the entry" : "in the page"}`;
+  });
 
 const markedLines = ({ golden }: Recording): string[] => golden.map((values, i) => `marked values ${i + 1}: ${JSON.stringify(values)}`);
 
-const aroundLines = (around: Around): string[] => around.map(({ tag, place, of }) => `  ${tag} (child ${place} of ${of})`);
+const aroundLines = ({ leftOut, tags }: Around): string[] => [
+  ...(leftOut ? [`  (${leftOut} more elements further out left out)`] : []),
+  ...tags.map(({ tag, place, of }) => `  ${tag} (child ${place} of ${of})`),
+];
 
-function listLines({ around, count, marked, others }: NonNullable<MarkedMarkup["list"]>): string[] {
-  return [
-    "around the entries, from the outside in:",
+function listLines({ fits, places }: ListMarkup): string[] {
+  const name = fits > 1 ? "possible entry" : "marked entry";
+  return places.flatMap(({ around, count, fitting, others }, i) => [
+    `${fits > 1 ? `place ${i + 1}, ` : ""}around the entries, from the outside in:`,
     ...aroundLines(around),
-    ...marked.map(({ place, markup }) => `marked entry, ${place} of ${count}: ${markup}`),
+    ...fitting.map(({ place, markup }) => `${name}, ${place} of ${count}: ${markup}`),
     ...others.map(({ place, markup }) => `other entry, ${place} of ${count}: ${markup}`),
-  ];
+  ]);
 }
 
-function fieldLines({ name, elements }: MarkedMarkup["fields"][number]): string[] {
-  if (!elements.length) return [`Field ${name}: its marked value is not on the page now`];
-  return elements.flatMap(({ around, markup }) => [`Field ${name}, around it from the outside in:`, ...aroundLines(around), `Field ${name}: ${markup}`]);
+function fieldLines({ name, count, places }: FieldMarkup): string[] {
+  if (!count) return [`Field ${name}: its marked value is not on the page now`];
+  return places.flatMap(({ around, markup }, i) => [
+    `Field ${name}, place ${i + 1} of the ${count} with its value, around it from the outside in:`,
+    ...aroundLines(around),
+    `Field ${name}: ${markup}`,
+  ]);
 }
 
 export function describeAccepted({ replay, entries }: Accepted): string {

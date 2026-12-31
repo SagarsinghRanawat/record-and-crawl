@@ -169,7 +169,9 @@ describe("comparing entries", () => {
     const comparison = await compareEntries(folder);
 
     if (comparison.status !== "found") throw new Error("the marked entries were not found");
-    const { marked, others, count } = comparison.markup.list!;
+    const { fits, places } = comparison.markup.list!;
+    expect(fits).toBe(1);
+    const { fitting: marked, others, count } = places[0]!;
     expect(marked.map((entry) => entry.place)).toEqual([2, 3]); // after the heading row
     expect(marked[0]!.markup).toContain(ANNOUNCEMENTS[0]!.subject);
     expect(count).toBe(ANNOUNCEMENTS.length + 1);
