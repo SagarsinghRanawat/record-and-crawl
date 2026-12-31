@@ -22,8 +22,7 @@ beforeAll(async () => {
 afterAll(() => site.close());
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "wc-proposal-tools-"));
-  // Two visits, one after the other, can take longer than a chat app waits before it is told to call "wait".
-  chat = await openChat(root, { answerWithinMs: 110_000 });
+  chat = await openChat(root);
 });
 afterEach(async () => {
   await chat.close();
@@ -217,6 +216,19 @@ describe("a Proposal built on an id that changed", () => {
 
     expect(refused.text).toContain(`the selector ${JSON.stringify(subject)} of the Field subject found nothing`);
     expect(refused.text).not.toContain("of the Field date");
+  });
+
+  it("names a Field that is empty in the marked entries, also when another entry of the List has something there", async () => {
+    const folder = await record(TABLE);
+    const { visits } = comparisonOf(await chat.ok("compare_entries", { id: folder.id }));
+    // Takes in the heading row, the only one with a "th".
+    const list = `${stablePath(visits)} > tr`;
+    const fields = [{ name: "subject", selector: "td:nth-child(1)" }, { name: "date", selector: "th:nth-child(2)" }];
+
+    const refused = await chat.call("propose_selectors", { id: folder.id, list, fields });
+
+    expect(refused.text).toContain('the selector "th:nth-child(2)" of the Field date found nothing');
+    expect(refused.text).not.toContain("of the Field subject");
   });
 });
 

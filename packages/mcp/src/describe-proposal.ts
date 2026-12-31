@@ -8,11 +8,10 @@ type Refused = Exclude<ProposalOutcome, Accepted>;
 type FieldMarkup = MarkedMarkup["fields"][number];
 type Around = FieldMarkup["places"][number]["around"];
 type ListMarkup = NonNullable<MarkedMarkup["list"]>;
-type Visit = Extract<EntriesComparison, { status: "compared" }>["visits"][number];
+type Compared = Extract<EntriesComparison, { status: "compared" }>;
+type Visit = Compared["visits"][number];
 
 const UNCHANGED = "The Workflow stays as it was.";
-
-type Compared = Extract<EntriesComparison, { status: "compared" }>;
 
 export function describeVisitFailure(error: string): string {
   return `The visit did not get to the entries, so there is nothing to compare.\n${asWebsiteData([`problem: ${error}`])}`;
@@ -102,7 +101,9 @@ export function describeAccepted({ replay, entries }: Accepted): string {
 }
 
 function describeValuesDiffer({ replay, empty }: Extract<Refused, { status: "values-differ" }>): string {
-  const lines = empty.map(({ name, selector }) => `In a fresh session the selector ${JSON.stringify(selector)} of the Field ${name} found nothing in the marked entries.`);
+  const lines = empty.map(
+    ({ name, selector }) => `In a fresh session the selector ${JSON.stringify(selector)} of the Field ${name} found nothing where its marked value was expected.`,
+  );
   return [`Refused: the marked values did not come back in a fresh session. ${UNCHANGED}`, ...lines, asWebsiteData(describeReplay(replay))].join("\n");
 }
 

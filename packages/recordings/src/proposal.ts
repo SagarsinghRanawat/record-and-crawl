@@ -34,7 +34,7 @@ export type ProposalOutcome =
   | { status: "changed" }
   /** The List selector found no entry. */
   | { status: "no-entries"; selector?: string | undefined }
-  /** `empty`: the Fields whose selector gave nothing in any of the marked entries. */
+  /** `empty`: the Fields whose selector gave nothing in the marked entries. */
   | { status: "values-differ"; replay: ReplaySummary; empty: Proposal["fields"] }
   /** The Replay did not get to the end: the website refused it, a step failed, or it was stopped. */
   | { status: "replay-failed"; error: string };
@@ -82,10 +82,12 @@ export async function checkProposal(
   return { ...checked, status: "accepted" };
 }
 
-/** The marked Items are the first of the List, so a Field that is empty in all of those found nothing there. */
+/** A marked Field whose selector gave nothing: in every Item, or in the Item that agrees with a marked one on other Fields. */
 function emptyFields({ fields }: Proposal, { replay, recording }: { replay: ReplaySummary; recording: Recording }): Proposal["fields"] {
-  const marked = replay.items.slice(0, recording.golden.length);
-  return fields.filter(({ name }) => recording.golden.some((values) => values[name]) && marked.every((item) => !item[name]));
+  const isMarked = (name: string): boolean => recording.golden.some((values) => values[name]);
+  const isEmpty = (name: string): boolean =>
+    replay.items.every((item) => !item[name]) || !!replay.comparison?.mismatches.some(({ field, actual }) => field === name && !actual);
+  return fields.filter(({ name }) => isMarked(name) && isEmpty(name));
 }
 
 /** What is missing from the Proposal, or in it without being marked. */
