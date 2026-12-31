@@ -746,7 +746,7 @@ function assertNever(value) {
 import { errors } from "playwright";
 
 // packages/executor/src/engine.ts
-import { Configuration, PlaywrightCrawler, log, playwrightBrowserPool } from "crawlee";
+import { ConcurrencySystem, Configuration, PlaywrightCrawler, log, playwrightBrowserPool } from "crawlee";
 import { chromium as chromium2 } from "playwright";
 var HANDLER_TIMEOUT_SECS = 24 * 3600;
 function enginePool(opts, configuration) {
@@ -768,10 +768,10 @@ function enginePool(opts, configuration) {
     }
   });
 }
-function engineCrawler(pool, run) {
+var onePageAtATime = () => new ConcurrencySystem({ maxConcurrency: 1, loadSignals: { memory: false, cpu: false } });
+function engineCrawler(parts, run) {
   return new PlaywrightCrawler({
-    configuration: pool.configuration,
-    browserPool: pool.browserPool,
+    ...parts,
     requestHandlerTimeoutSecs: HANDLER_TIMEOUT_SECS,
     requestHandler: ({ page: page2 }) => run(page2)
   });
@@ -786,8 +786,9 @@ async function onEnginePage(opts, use) {
   log.setLevel(log.LEVELS.ERROR);
   const configuration = new Configuration({ persistStorage: false, purgeOnStart: true, disableBrowserSandbox: !CHROME_SANDBOX });
   const browserPool = enginePool(opts, configuration);
+  const concurrencySystem = onePageAtATime();
   let outcome = { ok: false, error: new Error("the browser did not open a page") };
-  const crawler = engineCrawler({ configuration, browserPool }, async (page2) => {
+  const crawler = engineCrawler({ configuration, browserPool, concurrencySystem }, async (page2) => {
     try {
       if (opts.identity?.headers && Object.keys(opts.identity.headers).length) await page2.setExtraHTTPHeaders(opts.identity.headers);
       await closeOnAbort(page2, opts.signal);
@@ -797,8 +798,10 @@ async function onEnginePage(opts, use) {
     }
   });
   try {
+    await concurrencySystem.start();
     await crawler.run([{ url: "http://replay.invalid/", uniqueKey: `replay-${Date.now()}-${Math.random()}`, skipNavigation: true }]);
   } finally {
+    await concurrencySystem.stop();
     await browserPool.destroy();
   }
   if (!outcome.ok) throw outcome.error;
