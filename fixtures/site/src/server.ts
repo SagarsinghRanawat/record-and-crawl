@@ -20,7 +20,8 @@
  *   /untidy-notices?around=heavy → the same, inside elements that are just as hard
  *   /refused → 403, with a title that is hard to quote
  *   /refused-once?visit=<name> → 403 for the first visit under that name, then the notices: as a website that refuses the
- *     hidden browser and serves the visible one, without depending on a real window
+ *     hidden browser and serves the visible one, without depending on a real window; with &announcements=1 it then leads
+ *     to /announcements
  *   /notice-copies?above=…&late=1 → a list, and another one above it with the same titles (see copies.ts)
  *   /varied-cards?page=2&names=no → cards that are not built alike, and a list of related ones below them (see varied-cards.ts)
  * No dependencies; every automated test of the recorder/executor runs against this, never a real website.
@@ -219,8 +220,10 @@ function announcementsServer(): (req: IncomingMessage, res: ServerResponse) => v
 function refusingOnceServer(): (req: IncomingMessage, res: ServerResponse) => void {
   const visited = new Set<string>();
   return (req, res) => {
-    const visit = new URL(req.url ?? "/", "http://fixture.local").searchParams.get("visit") ?? "";
-    if (visited.has(visit)) send(res, 200, "text/html; charset=utf-8", noticesPage());
+    const { searchParams } = new URL(req.url ?? "/", "http://fixture.local");
+    const visit = searchParams.get("visit") ?? "";
+    if (visited.has(visit) && searchParams.has("announcements")) res.writeHead(302, { location: "/announcements" }).end();
+    else if (visited.has(visit)) send(res, 200, "text/html; charset=utf-8", noticesPage());
     else send(res, 403, "text/html; charset=utf-8", refusalPage());
     visited.add(visit);
   };

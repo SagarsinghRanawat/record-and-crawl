@@ -11,8 +11,10 @@
  * - Errors are caught inside the handler: Crawlee never retries a Workflow behind the caller's back.
  * - A fresh incognito context per Replay (no stray about:blank tab from a persistent profile), with the Request
  *   identity's extra headers on it; Chrome's sandbox on (CHROME_SANDBOX); nothing is stored on disk.
+ * - Memory and CPU are not measured. Crawlee does it to decide how many pages to open at once, and a Replay has one. On
+ *   Windows it lists every process through PowerShell first, which held each Replay up for seconds, or a minute.
  */
-import { Configuration, PlaywrightCrawler, log, playwrightBrowserPool } from "crawlee";
+import { ConcurrencySystem, Configuration, PlaywrightCrawler, type ConcurrencySystemOptions, log, playwrightBrowserPool } from "crawlee";
 import { chromium, type Page } from "playwright";
 import type { RequestIdentity } from "@webcrawler/dsl";
 import { browserChannel, CHROME_SANDBOX } from "./browser.js";
@@ -48,11 +50,17 @@ function enginePool(opts: EngineOptions, configuration: Configuration) {
   });
 }
 
+class OnePageCrawler extends PlaywrightCrawler {
+  protected override createDefaultConcurrencySystem(options: ConcurrencySystemOptions): ConcurrencySystem {
+    return super.createDefaultConcurrencySystem({ ...options, maxConcurrency: 1, loadSignals: { memory: false, cpu: false } });
+  }
+}
+
 function engineCrawler(
   pool: { configuration: Configuration; browserPool: ReturnType<typeof enginePool> },
   run: (page: Page) => Promise<void>,
 ): PlaywrightCrawler {
-  return new PlaywrightCrawler({
+  return new OnePageCrawler({
     configuration: pool.configuration,
     browserPool: pool.browserPool,
     requestHandlerTimeoutSecs: HANDLER_TIMEOUT_SECS,

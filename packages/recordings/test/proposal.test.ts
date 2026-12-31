@@ -216,7 +216,7 @@ describe("a Proposal that gives the marked values, and something else in other e
   it("is a question and not a failed proposal, also when the website had to be opened in a window", async () => {
     const folder = fresh();
     folder.saveFailedProposal();
-    const refusing = JSON.stringify(folder.workflow()).replaceAll(`${site.url}/announcements"`, `${site.url}/refused-once?visit=asked"`);
+    const refusing = JSON.stringify(folder.workflow()).replaceAll(`${site.url}/announcements"`, `${site.url}/refused-once?visit=asked&announcements=1"`);
     folder.saveWorkflow(JSON.parse(refusing));
     expect(await checkProposal(folder, NEWEST_ONLY, { headless: true })).toEqual({ status: "unconfirmed", findings: [EMPTY], openedWindow: true });
     expect(folder.proposal()).toMatchObject({ failed: 1, asked: { findings: [EMPTY] } });
