@@ -95,7 +95,7 @@ export class SiteRefusedError extends StepError {}
 export class PageClosedError extends Error {
   override name = "PageClosedError";
   constructor(cause: unknown) {
-    super("the page was closed, or it crashed, before the visit was over. Try again, and leave its window open.", { cause });
+    super("the page was closed, or it crashed, before the visit was over. Try again.", { cause });
   }
 }
 
@@ -721,6 +721,8 @@ async function replayOnPage(page: Page, run: PageRun): Promise<ReplayContext> {
   closeOnCrash(ctx);
   try {
     await runSteps(strategy.steps, ctx);
+    // What was read while the page went away came back empty, without an error.
+    if (ctx.hasCrashed) throw new Error("the page crashed");
     if (opts.watch) await new Promise((r) => setTimeout(r, 1500)); // let the watcher see the end
   } catch (e) {
     keepFoundItems(e, ctx, page);
