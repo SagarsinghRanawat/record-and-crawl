@@ -22,7 +22,8 @@ beforeAll(async () => {
 afterAll(() => site.close());
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "wc-proposal-tools-"));
-  chat = await openChat(root);
+  // Two visits, one after the other, can take longer than a chat app waits before it is told to call "wait".
+  chat = await openChat(root, { answerWithinMs: 110_000 });
 });
 afterEach(async () => {
   await chat.close();
@@ -57,33 +58,94 @@ const [first, second] = ANNOUNCEMENTS as unknown as [(typeof ANNOUNCEMENTS)[numb
 const TABLE: ToRecord = { path: "/announcements", list: [first.subject, second.subject], fields: { subject: first.subject, date: first.date } };
 const CARDS: ToRecord = { ...TABLE, path: "/announcement-cards?class=stable" };
 const SELECTORS = {
-  table: {
-    list: '.tab-pane.active[role="tabpanel"] tr:has(td)',
-    fields: [{ name: "subject", selector: "td:nth-child(1)" }, { name: "date", selector: "td:nth-child(2)" }],
-  },
   cards: { list: "ul.announcement-list > li", fields: [{ name: "subject", selector: "h3" }, { name: "date", selector: "p" }] },
 };
 
-/** What stands between the rules, and nothing but that. */
-function quotedLines(answer: string): string[] {
+/** What stands between the rules of each quote, and nothing but that. */
+function quotes(answer: string): string[][] {
   const lines = answer.split("\n");
   const rules = lines.flatMap((line, i) => (line === "----" ? [i] : []));
-  expect(rules).toHaveLength(2);
-  return lines.slice(rules[0]! + 1, rules[1]);
+  expect(rules.length % 2).toBe(0);
+  return Array.from({ length: rules.length / 2 }, (_, i) => lines.slice(rules[2 * i]! + 1, rules[2 * i + 1]));
+}
+
+const quotedLines = (answer: string): string[] => quotes(answer).flat();
+
+/** compare_entries quotes what the Recording has, and then each of its two visits. */
+function comparisonOf(answer: string): { recorded: string[]; visits: string[][] } {
+  const [recorded, ...visits] = quotes(answer);
+  expect(visits).toHaveLength(2);
+  return { recorded: recorded!, visits };
+}
+
+/** The opening tags around the entries, from the outside in. */
+const tagsAround = (visit: readonly string[]): string[] => visit.flatMap((line) => /^ {2}(<.*>) \(child \d+ of \d+\)$/.exec(line)?.[1] ?? []);
+
+const attributesOf = (tag: string): string[] => tag.match(/[\w-]+="[^"]*"/g) ?? [];
+const nameOf = (tag: string): string => /^<([\w-]+)/.exec(tag)![1]!;
+
+/** A path of child steps down to the entries, with only the attributes that were the same on both visits. */
+function stablePath([first, second]: readonly string[][]): string {
+  const others = tagsAround(second!);
+  const steps = tagsAround(first!).map((tag, i) => {
+    const stable = attributesOf(tag).filter((attribute) => attributesOf(others[i]!).includes(attribute));
+    return `${nameOf(tag)}${stable.map((attribute) => `[${attribute}]`).join("")}`;
+  });
+  return steps.join(" > ");
+}
+
+/** The markup of each child element of an element. */
+function childrenOf(markup: string): string[] {
+  const children: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (const tag of markup.matchAll(/<(\/?)([\w-]+)[^>]*>/g)) {
+    const [whole, closing, name] = tag;
+    const isVoid = ["br", "img", "input"].includes(name!);
+    if (closing) depth -= 1;
+    else if (depth === 1) start = tag.index;
+    if ((closing && depth === 1) || (isVoid && depth === 1)) children.push(markup.slice(start, tag.index + whole.length));
+    if (!closing && !isVoid) depth += 1;
+  }
+  return children;
+}
+
+/** Selectors chosen as an agent would, from the answer of compare_entries alone. */
+function selectorsFrom(answer: string, values: Readonly<Record<string, string>>) {
+  const { visits } = comparisonOf(answer);
+  const entry = visits[0]!.find((line) => line.startsWith("marked entry, "))!.replace(/^[^<]*/, "");
+  const children = childrenOf(entry);
+  const list = `${stablePath(visits)} > ${nameOf(entry)}:has(> ${nameOf(children[0]!)})`;
+  const fields = Object.entries(values).map(([name, value]) => {
+    const place = children.findIndex((child) => child.includes(value)) + 1;
+    return { name, selector: `:scope > :nth-child(${place})` };
+  });
+  return { list, fields };
+}
+
+/** A copy of the page's address with these parameters, for the visits after the Recording. */
+function revisitAt(folder: RecordingFolder, from: string, to: string): void {
+  folder.saveWorkflow(JSON.parse(JSON.stringify(folder.workflow()).replaceAll(from, to)));
 }
 
 describe("from marks to selectors the agent chose", () => {
   it.each([
-    ["a table", TABLE, SELECTORS.table],
-    ["a List of cards", CARDS, SELECTORS.cards],
-  ])("compares, proposes, watches and gets approval for %s", async (_name, toRecord, selectors) => {
+    ["a table", TABLE],
+    ["a List of cards", CARDS],
+  ])("compares, proposes, watches and gets approval for %s", async (_name, toRecord) => {
     const folder = await record(toRecord);
     const { id } = folder;
 
-    const markup = quotedLines(await chat.ok("compare_entries", { id }));
-    expect(markup.filter((line) => line.startsWith("marked entry, "))).toHaveLength(2);
-    expect(markup.find((line) => line.startsWith("marked entry, "))).toContain(first.subject);
-    expect(markup.filter((line) => line.startsWith("other entry, ")).join("\n")).toContain(ANNOUNCEMENTS.at(-1)!.subject);
+    const answer = await chat.ok("compare_entries", { id });
+    expect(answer).toContain("two visits with the same id do not prove that it is stable");
+    const { recorded, visits } = comparisonOf(answer);
+    expect(recorded.filter((line) => line.startsWith("recorded List selector: "))).not.toEqual([]);
+    for (const markup of visits) {
+      expect(markup.filter((line) => line.startsWith("marked entry, "))).toHaveLength(2);
+      expect(markup.find((line) => line.startsWith("marked entry, "))).toContain(first.subject);
+      expect(markup.filter((line) => line.startsWith("other entry, ")).join("\n")).toContain(ANNOUNCEMENTS.at(-1)!.subject);
+    }
+    const selectors = selectorsFrom(answer, { subject: first.subject, date: first.date });
 
     // A Watch replay from before the Proposal does not count for the version after it.
     await chat.ok("watch_replay", { id });
@@ -104,9 +166,57 @@ describe("from marks to selectors the agent chose", () => {
 
   it("works for a page without a List", async () => {
     const { id } = await record({ path: "/notices", fields: { heading: "Notices" } });
-    expect(quotedLines(await chat.ok("compare_entries", { id })).join("\n")).toMatch(/^Field heading: <h1>Notices<\/h1>$/m);
+    for (const visit of comparisonOf(await chat.ok("compare_entries", { id })).visits) {
+      expect(visit.join("\n")).toMatch(/^Field heading: <h1>Notices<\/h1>$/m);
+    }
     expect(await chat.ok("propose_selectors", { id, fields: [{ name: "heading", selector: "h1" }] })).toContain("Accepted");
     expect((await chat.call("propose_selectors", { id, list: "li", fields: [{ name: "heading", selector: "h1" }] })).text).toContain("No List was marked");
+  });
+});
+
+describe("entries that are gone on a later visit", () => {
+  it.each([
+    [1, ["First visit: The marked entries were found", "Second visit: the marked values are not on the page"], [2, 0]],
+    [0, ["First visit: the marked values are not on the page", "Second visit: the marked values are not on the page"], [0, 0]],
+  ])("are said to be missing, when only %i visit has them", async (until, said, marked) => {
+    const folder = await record(CARDS);
+    revisitAt(folder, "class=stable", `class=stable&until=${until}`);
+
+    const answer = await chat.ok("compare_entries", { id: folder.id });
+
+    for (const words of said) expect(answer).toContain(words);
+    const { visits } = comparisonOf(answer);
+    expect(visits.map((visit) => visit.filter((line) => line.startsWith("marked entry, ")).length)).toEqual(marked);
+  });
+});
+
+describe("a Proposal built on an id that changed", () => {
+  it("is refused with the List selector that found nothing", async () => {
+    const folder = await record(TABLE);
+    const { visits } = comparisonOf(await chat.ok("compare_entries", { id: folder.id }));
+    const panel = tagsAround(visits[0]!).find((tag) => tag.includes('role="tabpanel"'))!;
+    const list = `[${attributesOf(panel).find((attribute) => attribute.startsWith("id="))}] tr:has(> td)`;
+    const before = folder.workflow();
+
+    const fields = [{ name: "subject", selector: "td:nth-child(1)" }, { name: "date", selector: "td:nth-child(2)" }];
+    const refused = await chat.call("propose_selectors", { id: folder.id, list, fields });
+
+    expect(refused.text).toContain(`the List selector ${JSON.stringify(list)} found no visible entry`);
+    expect(folder.workflow()).toEqual(before);
+  });
+
+  it("is refused with the Field selector that found nothing", async () => {
+    const folder = await record(TABLE);
+    const { visits } = comparisonOf(await chat.ok("compare_entries", { id: folder.id }));
+    const wrapper = tagsAround(visits[0]!).find((tag) => /^<div class="tab-\w+-first">$/.test(tag))!;
+    const subject = `.${/class="([^"]*)"/.exec(wrapper)![1]} td:nth-child(1)`;
+
+    const list = stablePath(visits) + " > tr:has(> td)";
+    const fields = [{ name: "subject", selector: subject }, { name: "date", selector: "td:nth-child(2)" }];
+    const refused = await chat.call("propose_selectors", { id: folder.id, list, fields });
+
+    expect(refused.text).toContain(`the selector ${JSON.stringify(subject)} of the Field subject found nothing`);
+    expect(refused.text).not.toContain("of the Field date");
   });
 });
 
@@ -151,7 +261,7 @@ describe("markup that is hard to quote", () => {
     const [one, two] = UNTIDY_NOTICES;
     const { id } = await record({ path: "/untidy-notices", list: [one, two], fields: { title: one }, role: "heading" });
     const answer = await chat.ok("compare_entries", { id });
-    const lines = quotedLines(answer);
+    const lines = comparisonOf(answer).visits[0]!;
     const marked = lines.filter((line) => line.startsWith("marked entry, "));
     // The same titles stand beside the List, so the values alone do not tell which are the entries.
     expect(marked[0]).toMatch(/^marked entry, 1 of 4: <li class="notice"><h3>Untidy notice 1</);
@@ -177,7 +287,7 @@ describe("markup that is hard to quote", () => {
     const answer = await chat.ok("compare_entries", { id: folder.id });
     expect(answer.length).toBeLessThan(62_000);
     const lines = quotedLines(answer);
-    expect(lines.filter((line) => line.startsWith("marked entry, "))).toHaveLength(2);
+    expect(lines.filter((line) => line.startsWith("marked entry, "))).toHaveLength(4);
     expect(lines.find((line) => line.includes("data-part-0"))).toMatch(/^.{0,700}$/);
     expect(answer).toMatch(/\(\d+ more elements further out left out\)/);
   });
@@ -193,7 +303,7 @@ describe("markup that is hard to quote", () => {
     folder.saveRecording({ ...recording, annotations: { ...recording.annotations, fields }, golden: recording.golden.map((item) => ({ ...item, ...values })) });
     const answer = await chat.ok("compare_entries", { id: folder.id });
     expect(answer.length).toBeLessThan(62_000);
-    expect(quotedLines(answer).at(-1)).toMatch(/^\(\d+ more lines left out: the answer is full\)$/);
+    for (const visit of comparisonOf(answer).visits) expect(visit.at(-1)).toMatch(/^\(\d+ more lines left out: the answer is full\)$/);
   });
 
   it("stays inside the quote when the website refuses the visit and names its page like the end of one", async () => {
@@ -219,9 +329,10 @@ describe("marks that fit more than one place on the page", () => {
     folder.saveWorkflow(JSON.parse(JSON.stringify(folder.workflow()).replaceAll("/notice-copies", "/notice-copies?above=same")));
     const answer = await chat.ok("compare_entries", { id: folder.id });
     expect(answer).toContain("Not decided: the marks fit 2 places");
-    const lines = quotedLines(answer);
-    expect(lines.filter((line) => line.startsWith("marked entry"))).toEqual([]);
-    expect(lines.filter((line) => line.startsWith("possible entry"))).toHaveLength(4);
-    expect(lines.filter((line) => /<ul id="(above|all)">/.test(line))).toHaveLength(2);
+    for (const lines of comparisonOf(answer).visits) {
+      expect(lines.filter((line) => line.startsWith("marked entry"))).toEqual([]);
+      expect(lines.filter((line) => line.startsWith("possible entry"))).toHaveLength(4);
+      expect(lines.filter((line) => /<ul id="(above|all)">/.test(line))).toHaveLength(2);
+    }
   });
 });

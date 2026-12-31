@@ -52,8 +52,8 @@ function revisiting(recorded: RecordingFolder, query: string): RecordingFolder {
 /** What the marks fit, and the ids of the lists shown for them. */
 async function whereMarksFit(folder: RecordingFolder): Promise<{ fits: number; hasRecordedText: boolean; lists: (string | undefined)[] }> {
   const comparison = await compareEntries(folder);
-  if (comparison.status !== "found") throw new Error(`the marked entries: ${comparison.status}`);
-  const { fits, hasRecordedText, places } = comparison.markup.list!;
+  if (comparison.status !== "compared") throw new Error(comparison.error);
+  const { fits, hasRecordedText, places } = comparison.visits[0].markup!.list!;
   return { fits, hasRecordedText, lists: places.map((place) => /id="(\w+)"/.exec(place.around.tags.at(-1)!.tag)?.[1]) };
 }
 

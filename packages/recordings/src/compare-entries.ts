@@ -1,7 +1,8 @@
 /**
- * What an agent needs to choose selectors: the markup of the marked entries and of others of the same List, on a fresh
- * visit. The Workflow's own steps lead to the page (ADR 0004), but its selector for the List does not decide whether the
- * entries are there, because it may already be out of date. The marked values do.
+ * What an agent needs to choose selectors: the markup of the marked entries and of others of the same List, on two visits,
+ * each in a fresh session, so it can see which names change. It does not say what differs (ADR 0006). The Workflow's own
+ * steps lead to the page (ADR 0004), but its selector for the List does not decide whether the entries are there, because it
+ * may already be out of date. The marked values do.
  */
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -33,9 +34,14 @@ const MarkedMarkup = z.object({
 });
 export type MarkedMarkup = z.infer<typeof MarkedMarkup>;
 
+export interface Visit {
+  url: string;
+  /** Missing when the marked entries, or without a List the marked Fields, are not on the page. */
+  markup?: MarkedMarkup;
+}
+
 export type EntriesComparison =
-  | { status: "found"; url: string; markup: MarkedMarkup }
-  | { status: "not-found"; url: string }
+  | { status: "compared"; visits: readonly [Visit, Visit] }
   /** The Workflow's steps did not lead to the page: the website refused it, a step failed, or it was stopped. */
   | { status: "visit-failed"; error: string };
 
@@ -45,17 +51,19 @@ interface MarkedValue {
   value: string;
 }
 
-/** Visits the website once, hidden, and reads the markup. Changes nothing in the folder. */
+/** Visits the website twice, one after the other, hidden, and reads the markup. Changes nothing in the folder. */
 export async function compareEntries(folder: RecordingFolder, opts: { signal?: AbortSignal } = {}): Promise<EntriesComparison> {
   const workflow = folder.workflow();
   if (!workflow) throw new Error(`Cannot compare the entries of ${folder.id}: it has no Workflow yet. Record it again.`);
   const expression = `(${ENTRIES_SCRIPT}).read(${JSON.stringify(whatToFind(folder.recording()))})`;
-  try {
-    return await onWorkflowPage(stepsBeforeReading(workflow), { ...opts, headless: true }, async (page) => {
+  const visit = (): Promise<Visit> =>
+    onWorkflowPage(stepsBeforeReading(workflow), { ...opts, headless: true }, async (page) => {
       const cdp = await page.context().newCDPSession(page);
       const markup = await readOnceThere(() => evaluateIsolated(cdp, { world: WORLD, expression }), timeoutOf(workflow));
-      return markup ? { status: "found", url: page.url(), markup } : { status: "not-found", url: page.url() };
+      return markup ? { url: page.url(), markup } : { url: page.url() };
     });
+  try {
+    return { status: "compared", visits: [await visit(), await visit()] };
   } catch (e) {
     if (opts.signal?.aborted) return { status: "visit-failed", error: "It was stopped." };
     if (e instanceof StepError) return { status: "visit-failed", error: e.message };

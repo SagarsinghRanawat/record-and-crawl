@@ -33,8 +33,9 @@ export type ProposalOutcome =
   /** The Workflow was changed while the check ran. */
   | { status: "changed" }
   /** The List selector found no entry. */
-  | { status: "no-entries" }
-  | { status: "values-differ"; replay: ReplaySummary }
+  | { status: "no-entries"; selector?: string | undefined }
+  /** `empty`: the Fields whose selector gave nothing in any of the marked entries. */
+  | { status: "values-differ"; replay: ReplaySummary; empty: Proposal["fields"] }
   /** The Replay did not get to the end: the website refused it, a step failed, or it was stopped. */
   | { status: "replay-failed"; error: string };
 
@@ -72,13 +73,19 @@ export async function checkProposal(
 
   const fields = new Map(proposal.fields.map((field) => [field.name, field.selector]));
   const proposed = withSelectors(workflow, { list: proposal.list, fields });
-  const checked = await replayProposed(proposed, { folder, recording, opts });
+  const checked = await replayProposed(proposed, { folder, recording, proposal, opts });
   if (checked.status !== "passed") return checked;
   if (folder.isApproved()) return { status: "approved" };
   const current = folder.workflow();
   if (!current || hashWorkflow(current) !== hashWorkflow(workflow)) return { status: "changed" };
   folder.saveAcceptedProposal(folder.saveWorkflow(proposed));
   return { ...checked, status: "accepted" };
+}
+
+/** The marked Items are the first of the List, so a Field that is empty in all of those found nothing there. */
+function emptyFields({ fields }: Proposal, { replay, recording }: { replay: ReplaySummary; recording: Recording }): Proposal["fields"] {
+  const marked = replay.items.slice(0, recording.golden.length);
+  return fields.filter(({ name }) => recording.golden.some((values) => values[name]) && marked.every((item) => !item[name]));
 }
 
 /** What is missing from the Proposal, or in it without being marked. */
@@ -99,11 +106,12 @@ function differencesFromMarks({ list, fields }: Proposal, annotations: Annotatio
 interface CheckContext {
   folder: RecordingFolder;
   recording: Recording;
+  proposal: Proposal;
   opts: CheckProposalOptions;
 }
 
 /** Replays the proposed Workflow, hidden and without saving anything. */
-async function replayProposed(proposed: Workflow, { folder, recording, opts }: CheckContext): Promise<Passed | Refused> {
+async function replayProposed(proposed: Workflow, { folder, recording, proposal, opts }: CheckContext): Promise<Passed | Refused> {
   let found: number | undefined;
   const replay = await replayWorkflow(proposed, {
     ...opts,
@@ -115,10 +123,11 @@ async function replayProposed(proposed: Workflow, { folder, recording, opts }: C
     },
   });
   if (opts.signal?.aborted) return STOPPED;
-  if (replay.failedStep !== undefined && replay.failedStep === listWaitId(proposed)) return { status: "no-entries" };
+  const noEntries: Refused = { status: "no-entries", selector: proposal.list };
+  if (replay.failedStep !== undefined && replay.failedStep === listWaitId(proposed)) return noEntries;
   if (!replay.endReason) return { status: "replay-failed", error: replay.error ?? replay.endedText };
-  if (!replay.items.length) return { status: "no-entries" };
-  if (!replay.comparison?.ok) return { status: "values-differ", replay };
+  if (!replay.items.length) return noEntries;
+  if (!replay.comparison?.ok) return { status: "values-differ", replay, empty: emptyFields(proposal, { replay, recording }) };
   const { list } = recording.annotations;
   return list && found !== undefined ? { status: "passed", replay, entries: { found, counted: list.count } } : { status: "passed", replay };
 }

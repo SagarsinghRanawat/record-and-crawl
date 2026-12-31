@@ -9,7 +9,8 @@ The baseline from now on: finding what entries and visits have in common is the 
 JSON and gives the result by a deterministic path. It gets no rules for one website or one kind of element.
 
 - **What the agent sees**: the markup of the marked entries, of a few others of the same List and of what is around them,
-  read on a fresh visit that runs the Workflow's own steps ([ADR 0004](0004-crawlee-runs-every-replay.md)). It arrives as
+  read on two visits, each in a fresh session, that run the Workflow's own steps
+  ([ADR 0004](0004-crawlee-runs-every-replay.md)). It arrives as
   quoted website data. The marked entries are recognised by the marked values, not by a selector that may be out of date.
 - **What it may propose**: a Proposal holds one selector for the marked List and one for each marked Field, as standard CSS
   or XPath. What a Field reads (its text or an attribute) stays as it was marked.
