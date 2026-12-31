@@ -873,7 +873,7 @@ function noteMatch(ctx, id, { selectors, candidate }) {
   for (const earlier of selectors.slice(0, candidate)) ctx.passedOverSelectors.set(JSON.stringify(earlier), earlier);
   if (candidate > 0) ctx.emit({ type: "fallback-selector", id, candidate, selector });
 }
-function staleSelectors({ matchedSelectors, passedOverSelectors }) {
+function findStaleSelectors({ matchedSelectors, passedOverSelectors }) {
   return [...passedOverSelectors].filter(([json]) => !matchedSelectors.has(json)).map(([, selector]) => selector);
 }
 async function locate(ctx, step, root = ctx.page) {
@@ -1292,7 +1292,7 @@ async function replayWorkflow(workflow, opts = {}) {
   );
   const ended = ctx.ended ?? "complete";
   const warnings = ctx.items.length === 0 && ended !== "stopped" ? [NO_ITEMS_WARNING] : [];
-  return { items: ctx.items, events, durationMs: Date.now() - started, ended, warnings, staleSelectors: staleSelectors(ctx) };
+  return { items: ctx.items, events, durationMs: Date.now() - started, ended, warnings, staleSelectors: findStaleSelectors(ctx) };
 }
 
 // packages/executor/src/golden.ts
@@ -1372,17 +1372,18 @@ var ARCHIVED = [
   { subject: "Another archived notice", date: "01-Jan-2024", file: "A-9002", size: "91KB", markup: "plain" }
 ];
 var GENERATED_IDS = ["kqzvbnwtrxp", "lg60esjglrg", "sidebar"];
+var generatedId = (edition) => `tab-${GENERATED_IDS[edition % GENERATED_IDS.length]}`;
 var announcementPath = (file) => `/announcements/${file}.pdf`;
-function subjectCell({ markup: markup2, subject }) {
-  if (markup2 === "wrapped") return `<p><span data-teams="true">${subject}</span></p>`;
-  if (markup2 === "linked-subject") return `<p><a href="/announcements/related.pdf"><span><span>${subject}</span></span></a></p>`;
-  return `<p>${subject}</p>`;
-}
+var SUBJECT_CELLS = {
+  wrapped: (subject) => `<p><span data-teams="true">${subject}</span></p>`,
+  plain: (subject) => `<p>${subject}</p>`,
+  "linked-subject": (subject) => `<p><a href="/announcements/related.pdf"><span><span>${subject}</span></span></a></p>`
+};
 function row(announcement) {
-  const { date, file, markup: markup2, size } = announcement;
+  const { subject, date, file, markup: markup2, size } = announcement;
   const sizeCell = markup2 === "wrapped" ? `<span><span>${size}</span></span>` : size;
   const attachment = file ? `<a href="${announcementPath(file)}" target="_blank"><img alt="application/pdf" width="18" height="18"></a>` : "";
-  return `<tr><td>${subjectCell(announcement)}</td><td>${date}</td><td>${attachment}&nbsp;</td><td>${sizeCell}</td></tr>`;
+  return `<tr><td>${SUBJECT_CELLS[markup2](subject)}</td><td>${date}</td><td>${attachment}&nbsp;</td><td>${sizeCell}</td></tr>`;
 }
 var table = (announcements) => `<table border="1"><tbody>
 <tr><th>Subject</th><th>Announcement Date</th><th>Attachment</th><th>File Size</th></tr>
@@ -1394,7 +1395,7 @@ var CONTACTS_TAB = `<div class="tab-content"><div class="tab-pane active"><div><
 <tr><td>South</td><td>01-Feb-2021</td><td><a href="/announcements/south.pdf">map</a></td><td>9</td></tr>
 </tbody></table></div></div></div>`;
 function announcementsPage(edition, olderRows) {
-  const id = `tab-${GENERATED_IDS[edition % GENERATED_IDS.length]}`;
+  const id = generatedId(edition);
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Announcements</title>
 <style>body { font-family: system-ui, sans-serif; margin: 2rem; } td, th { padding: .3rem .6rem; } .tab-pane:not(.active) { display: none; }</style></head>
@@ -1405,6 +1406,18 @@ ${edition % 2 ? CONTACTS_TAB : ""}
 <div class="tab-pane active" id="${id}-0" role="tabpanel"><div class="${id}-first">${table([...ANNOUNCEMENTS, ...olderAnnouncements(olderRows)])}</div></div>
 <div class="tab-pane" id="${id}-1" role="tabpanel"><div class="${id}-second">${table(ARCHIVED)}</div></div>
 </div></body></html>`;
+}
+var OFFICES = "<div><ul><li><h3>North office</h3></li><li><h3>South office</h3></li></ul></div>";
+function announcementCardsPage(edition, hasStableClass) {
+  const id = generatedId(edition);
+  const cards = ANNOUNCEMENTS.map(({ subject, date }) => `<li><h3>${subject}</h3><p>${date}</p></li>`).join("\n");
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Announcements</title></head>
+<body><h1>Announcements</h1>
+${hasStableClass && edition % 2 ? OFFICES : ""}
+<div><ul id="${id}" class="${hasStableClass ? "announcement-list" : `${id}-list`}">
+${cards}
+</ul></div></body></html>`;
 }
 
 // fixtures/site/src/data.ts
@@ -1932,12 +1945,13 @@ function otherSiteOf(req) {
 function announcementsServer() {
   let sessions = 0;
   return (req, res) => {
-    const query = new URL(req.url ?? "/", "http://fixture.local").searchParams;
-    const returning = /announcements=(\d+)/.exec(req.headers.cookie ?? "")?.[1];
-    const session = returning === void 0 ? sessions++ : Number(returning);
+    const { pathname, searchParams: query } = new URL(req.url ?? "/", "http://fixture.local");
+    const knownSession = /announcements=(\d+)/.exec(req.headers.cookie ?? "")?.[1];
+    const session = knownSession === void 0 ? sessions++ : Number(knownSession);
     const sessionsPerEdition = Number(query.get("shared") ?? 1);
     res.setHeader("set-cookie", `announcements=${session}`);
-    const html = announcementsPage(Math.floor(session / sessionsPerEdition), Number(query.get("older") ?? 0));
+    const edition = Math.floor(session / sessionsPerEdition);
+    const html = pathname === "/announcement-cards" ? announcementCardsPage(edition, query.get("class") === "stable") : announcementsPage(edition, Number(query.get("older") ?? 0));
     send(res, 200, "text/html; charset=utf-8", html);
   };
 }
@@ -1976,7 +1990,7 @@ async function startFixtureSite(opts = {}) {
       else send(res, 404, "text/plain", "not found");
     } else if (path === "/notices") send(res, 200, "text/html; charset=utf-8", noticesPage());
     else if (path === "/filings-feed") send(res, 200, "text/html; charset=utf-8", feedPage(Number(url.searchParams.get("start") ?? 0)));
-    else if (path === "/announcements") serveAnnouncements(req, res);
+    else if (path === "/announcements" || path === "/announcement-cards") serveAnnouncements(req, res);
     else if (path === "/two-row-filings") send(res, 200, "text/html; charset=utf-8", twoRowPage());
     else if (path === "/survey-notices") send(res, 200, "text/html; charset=utf-8", surveyPage(url.searchParams.get("survey") === "1"));
     else if (path === "/search-notices") send(res, 200, "text/html; charset=utf-8", searchPage(url.searchParams));
@@ -2672,28 +2686,28 @@ ${formatIssues(parsed.issues)}`, warnings: draft.warnings };
 function failed(error, warnings = []) {
   return { ok: false, items: [], pages: 0, pageUrls: [], durationMs: 0, endedText: "It did not run.", capped: false, error, warnings, staleSelectors: [] };
 }
-var foundMarkedItems = ({ comparison }) => !!comparison?.ok && comparison.checked > 0;
+var hasMarkedItems = ({ comparison }) => !!comparison?.ok && comparison.checked > 0;
 function isStillDraft(folder, version) {
   const saved = folder.workflow();
   return !!saved && !folder.isApproved() && hashWorkflow(saved) === hashWorkflow(version);
 }
 function dropStaleSelectors(folder, summary) {
-  const { staleSelectors: staleSelectors2, workflow } = summary;
-  if (!workflow || !staleSelectors2.length) return;
-  if (!foundMarkedItems(summary) || !isStillDraft(folder, workflow)) return;
-  const stale = new Set(staleSelectors2.map((selector) => JSON.stringify(selector)));
+  const { staleSelectors, workflow } = summary;
+  if (!workflow || !staleSelectors.length) return;
+  if (!hasMarkedItems(summary) || !isStillDraft(folder, workflow)) return;
+  const stale = new Set(staleSelectors.map((selector) => JSON.stringify(selector)));
   const strategies = workflow.strategies.map((strategy) => ({ ...strategy, steps: withoutSelectors(strategy.steps, stale) }));
   summary.workflow = folder.saveWorkflow({ ...workflow, strategies });
 }
 function withoutSelectors(steps, stale) {
-  const current2 = (selectors) => {
+  const keepCurrent = (selectors) => {
     const left = selectors.filter((selector) => !stale.has(JSON.stringify(selector)));
     return left.length ? left : selectors;
   };
   return steps.map((step) => {
     const kept = { ...step };
-    if ("selectors" in kept && kept.selectors) kept.selectors = current2(kept.selectors);
-    if ("itemSelectors" in kept) kept.itemSelectors = current2(kept.itemSelectors);
+    if ("selectors" in kept && kept.selectors) kept.selectors = keepCurrent(kept.selectors);
+    if ("itemSelectors" in kept) kept.itemSelectors = keepCurrent(kept.itemSelectors);
     if ("steps" in kept) kept.steps = withoutSelectors(kept.steps, stale);
     return kept;
   });

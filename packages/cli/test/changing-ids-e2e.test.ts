@@ -13,7 +13,7 @@ import type { Workflow } from "@webcrawler/dsl";
 import { replayWorkflow, type ReplayResult } from "@webcrawler/executor";
 import { ANNOUNCEMENTS, announcementPath, startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
 import { startRecording } from "@webcrawler/recorder";
-import { ANNOUNCEMENT_FIELDS, driveAnnouncementsRecording } from "../../recorder/test/drive.js";
+import { ANNOUNCEMENT_FIELDS, driveAnnouncementCardsRecording, driveAnnouncementsRecording } from "../../recorder/test/drive.js";
 
 let site: FixtureSite;
 let dir: string;
@@ -27,10 +27,10 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function recordAndReplay(path: string, name: string): Promise<ReplayResult> {
-  const outDir = join(dir, name);
+async function recordAndReplay(path: string, drive = driveAnnouncementsRecording): Promise<ReplayResult> {
+  const outDir = mkdtempSync(join(dir, "recording-"));
   const session = await startRecording({ url: `${site.url}${path}`, outDir, headless: true, openToolbarForTests: true, schema: "custom" });
-  await driveAnnouncementsRecording(session);
+  await drive(session);
   const { recording } = await session.finished;
   const { workflow } = compileDraft(recording, { country: "GB", sourceName: "Practice site" });
   return replayWorkflow(workflow as unknown as Workflow);
@@ -38,7 +38,7 @@ async function recordAndReplay(path: string, name: string): Promise<ReplayResult
 
 describe("a table in a tab whose id changes on every load, with rows marked up differently", () => {
   it("replays every row of the marked tab, with every Field read from its own column", async () => {
-    const { items } = await recordAndReplay("/announcements", "mixed-rows");
+    const { items } = await recordAndReplay("/announcements");
 
     const collected = items.map((item) => ANNOUNCEMENT_FIELDS.map(({ key }) => item[key]));
     expect(collected).toEqual(
@@ -48,9 +48,23 @@ describe("a table in a tab whose id changes on every load, with rows marked up d
 
   it("replays a table of hundreds of rows within the time limit of a test", async () => {
     const older = 250;
-    const { items } = await recordAndReplay(`/announcements?older=${older}`, "long-table");
+    const { items } = await recordAndReplay(`/announcements?older=${older}`);
 
     expect(items).toHaveLength(ANNOUNCEMENTS.length + older);
     expect(items.at(-1)?.subject).toBe(`Older notice ${older}`);
+  });
+});
+
+describe("a List that is not a table, whose id changes on every load", () => {
+  const subjects = ANNOUNCEMENTS.map(({ subject }) => subject);
+
+  it("is found by its class, even with another list above it", async () => {
+    const { items } = await recordAndReplay("/announcement-cards?class=stable", driveAnnouncementCardsRecording);
+    expect(items.map((item) => item.subject)).toEqual(subjects);
+  });
+
+  it("is found by its position when its class changes too", async () => {
+    const { items } = await recordAndReplay("/announcement-cards", driveAnnouncementCardsRecording);
+    expect(items.map((item) => item.subject)).toEqual(subjects);
   });
 });

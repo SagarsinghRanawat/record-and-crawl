@@ -162,7 +162,8 @@
   /** One step of a CSS path: tag + stable id/classes/attributes, plus :nth-of-type if needed among siblings. */
   function cssStep(el, preferUniqueIn, form) {
     const tag = tagOf(el).toLowerCase();
-    if (form === "ids" && idOf(el) && stableToken(idOf(el)) && unique(document, `#${cssEscape(idOf(el))}`)) return { sel: `#${cssEscape(idOf(el))}`, anchored: true };
+    const byId = form === "ids" && idOf(el) && stableToken(idOf(el)) ? `#${cssEscape(idOf(el))}` : null;
+    if (byId && unique(document, byId)) return { sel: byId, anchored: true };
     const classes = Array.from(classesOf(el)).filter(stableToken).slice(0, 3).map((c) => `.${cssEscape(c)}`).join("");
     let sel = tag + classes;
     const attr = CFG.selectorAttribute && attributeOf(el, CFG.selectorAttribute);
@@ -636,7 +637,9 @@
   /** The table's column headers as XPath's normalize-space() reads them; none when it has no header row. */
   function columnHeaders(table) {
     const headerRow = Array.from(table.rows).find(isHeaderRow);
-    const texts = headerRow ? Array.from(headerRow.cells).map((th) => th.textContent.replace(/[ \t\r\n]+/g, " ").replace(/^ | $/g, "")) : [];
+    if (!headerRow) return [];
+    const normalizeSpace = (text) => text.replace(/[ \t\r\n]+/g, " ").replace(/^ | $/g, "");
+    const texts = Array.from(headerRow.cells).map((cell) => normalizeSpace(cell.textContent));
     return texts.filter((t) => t && t.length <= MAX_TEXT && !t.includes('"'));
   }
 

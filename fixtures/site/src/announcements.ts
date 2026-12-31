@@ -38,19 +38,22 @@ const ARCHIVED: readonly Announcement[] = [
 /** One has no digits and one reads like a name: nothing in an id's spelling tells that it changes. */
 const GENERATED_IDS = ["kqzvbnwtrxp", "lg60esjglrg", "sidebar"] as const;
 
+const generatedId = (edition: number) => `tab-${GENERATED_IDS[edition % GENERATED_IDS.length]}`;
+
 export const announcementPath = (file: string) => `/announcements/${file}.pdf`;
 
-function subjectCell({ markup, subject }: Announcement): string {
-  if (markup === "wrapped") return `<p><span data-teams="true">${subject}</span></p>`;
-  if (markup === "linked-subject") return `<p><a href="/announcements/related.pdf"><span><span>${subject}</span></span></a></p>`;
-  return `<p>${subject}</p>`;
-}
+/** The subject cell of each kind of markup: a kind without one does not compile. */
+const SUBJECT_CELLS: Readonly<Record<Announcement["markup"], (subject: string) => string>> = {
+  wrapped: (subject) => `<p><span data-teams="true">${subject}</span></p>`,
+  plain: (subject) => `<p>${subject}</p>`,
+  "linked-subject": (subject) => `<p><a href="/announcements/related.pdf"><span><span>${subject}</span></span></a></p>`,
+};
 
 function row(announcement: Announcement): string {
-  const { date, file, markup, size } = announcement;
+  const { subject, date, file, markup, size } = announcement;
   const sizeCell = markup === "wrapped" ? `<span><span>${size}</span></span>` : size;
   const attachment = file ? `<a href="${announcementPath(file)}" target="_blank"><img alt="application/pdf" width="18" height="18"></a>` : "";
-  return `<tr><td>${subjectCell(announcement)}</td><td>${date}</td><td>${attachment}&nbsp;</td><td>${sizeCell}</td></tr>`;
+  return `<tr><td>${SUBJECT_CELLS[markup](subject)}</td><td>${date}</td><td>${attachment}&nbsp;</td><td>${sizeCell}</td></tr>`;
 }
 
 const table = (announcements: readonly Announcement[]) => `<table border="1"><tbody>
@@ -66,7 +69,7 @@ const CONTACTS_TAB = `<div class="tab-content"><div class="tab-pane active"><div
 
 /** `edition` picks the generated ids: the next one has others. */
 export function announcementsPage(edition: number, olderRows: number): string {
-  const id = `tab-${GENERATED_IDS[edition % GENERATED_IDS.length]}`;
+  const id = generatedId(edition);
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Announcements</title>
 <style>body { font-family: system-ui, sans-serif; margin: 2rem; } td, th { padding: .3rem .6rem; } .tab-pane:not(.active) { display: none; }</style></head>
@@ -77,4 +80,22 @@ ${edition % 2 ? CONTACTS_TAB : ""}
 <div class="tab-pane active" id="${id}-0" role="tabpanel"><div class="${id}-first">${table([...ANNOUNCEMENTS, ...olderAnnouncements(olderRows)])}</div></div>
 <div class="tab-pane" id="${id}-1" role="tabpanel"><div class="${id}-second">${table(ARCHIVED)}</div></div>
 </div></body></html>`;
+}
+
+const OFFICES = "<div><ul><li><h3>North office</h3></li><li><h3>South office</h3></li></ul></div>";
+
+/**
+ * The announcements as a list of cards, not a table, whose id is new in every edition. With a stable class, every other
+ * edition has a list of offices above it, so only the class finds the right list; without one, only its position does.
+ */
+export function announcementCardsPage(edition: number, hasStableClass: boolean): string {
+  const id = generatedId(edition);
+  const cards = ANNOUNCEMENTS.map(({ subject, date }) => `<li><h3>${subject}</h3><p>${date}</p></li>`).join("\n");
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Announcements</title></head>
+<body><h1>Announcements</h1>
+${hasStableClass && edition % 2 ? OFFICES : ""}
+<div><ul id="${id}" class="${hasStableClass ? "announcement-list" : `${id}-list`}">
+${cards}
+</ul></div></body></html>`;
 }

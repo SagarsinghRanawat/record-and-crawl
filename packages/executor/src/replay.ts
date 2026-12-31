@@ -151,7 +151,7 @@ function noteMatch(ctx: ReplayContext, id: string, { selectors, candidate }: { s
 }
 
 /** The selectors that never found anything in this Replay, on any page, although their step's element was there. */
-function staleSelectors({ matchedSelectors, passedOverSelectors }: ReplayContext): Selector[] {
+function findStaleSelectors({ matchedSelectors, passedOverSelectors }: ReplayContext): Selector[] {
   return [...passedOverSelectors].filter(([json]) => !matchedSelectors.has(json)).map(([, selector]) => selector);
 }
 
@@ -678,5 +678,5 @@ export async function replayWorkflow(workflow: Workflow, opts: ReplayOptions = {
   );
   const ended = ctx.ended ?? "complete";
   const warnings = ctx.items.length === 0 && ended !== "stopped" ? [NO_ITEMS_WARNING] : [];
-  return { items: ctx.items, events, durationMs: Date.now() - started, ended, warnings, staleSelectors: staleSelectors(ctx) };
+  return { items: ctx.items, events, durationMs: Date.now() - started, ended, warnings, staleSelectors: findStaleSelectors(ctx) };
 }

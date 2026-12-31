@@ -68,6 +68,18 @@ describe("an id that changes for every new session", () => {
     expect(summary.ok).toBe(false);
     expect(workflowText(folder)).toContain(FIRST_ID);
   });
+
+  it("stays when the Workflow is edited while its Replay runs, so the edit is not lost", async () => {
+    const folder = await record("/announcements");
+    const edit = () => void folder.saveWorkflow({ ...folder.workflow()!, title: "Edited meanwhile" });
+
+    const summary = await replayRecording(folder, { onEvent: edit });
+
+    expect(summary.ok).toBe(true);
+    expect(summary.staleSelectors).not.toEqual([]);
+    expect(folder.workflow()?.title).toBe("Edited meanwhile");
+    expect(workflowText(folder)).toContain(FIRST_ID);
+  });
 });
 
 describe("an id that changes only later, because the first sessions got the same copy of the page", () => {

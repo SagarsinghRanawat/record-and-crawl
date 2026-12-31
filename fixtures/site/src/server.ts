@@ -14,11 +14,12 @@
  *   /search-notices?q=…&type=… → a cookie notice, a search form and things an agent must leave alone (see search.ts)
  *   /search-notices?types=on-open → the same, with a drop-down that loads its options when it is opened
  *   /announcements → tables in tabs whose ids change for every new session, with rows marked up differently (see announcements.ts)
+ *   /announcement-cards?class=stable → the same announcements as cards, whose id (and, without `class`, class) changes
  * No dependencies; every automated test of the recorder/executor runs against this, never a real website.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { announcementsPage } from "./announcements.js";
+import { announcementCardsPage, announcementsPage } from "./announcements.js";
 import { FILINGS, filingsPage, TOTAL_PAGES } from "./data.js";
 import { feedPage } from "./feed.js";
 import { hostilePage } from "./hostile.js";
@@ -183,16 +184,20 @@ function otherSiteOf(req: IncomingMessage): string {
   return `http://localhost:${req.socket.localPort}`;
 }
 
-/** Serves /announcements, counting its sessions: a browser with the page's cookie is a session seen before. */
+/** Serves the announcement pages, counting their sessions: a browser with the page's cookie is a session seen before. */
 function announcementsServer(): (req: IncomingMessage, res: ServerResponse) => void {
   let sessions = 0;
   return (req, res) => {
-    const query = new URL(req.url ?? "/", "http://fixture.local").searchParams;
-    const returning = /announcements=(\d+)/.exec(req.headers.cookie ?? "")?.[1];
-    const session = returning === undefined ? sessions++ : Number(returning);
+    const { pathname, searchParams: query } = new URL(req.url ?? "/", "http://fixture.local");
+    const knownSession = /announcements=(\d+)/.exec(req.headers.cookie ?? "")?.[1];
+    const session = knownSession === undefined ? sessions++ : Number(knownSession);
     const sessionsPerEdition = Number(query.get("shared") ?? 1);
     res.setHeader("set-cookie", `announcements=${session}`);
-    const html = announcementsPage(Math.floor(session / sessionsPerEdition), Number(query.get("older") ?? 0));
+    const edition = Math.floor(session / sessionsPerEdition);
+    const html =
+      pathname === "/announcement-cards"
+        ? announcementCardsPage(edition, query.get("class") === "stable")
+        : announcementsPage(edition, Number(query.get("older") ?? 0));
     send(res, 200, "text/html; charset=utf-8", html);
   };
 }
@@ -233,7 +238,7 @@ export async function startFixtureSite(opts: FixtureSiteOptions = {}): Promise<F
       else send(res, 404, "text/plain", "not found");
     } else if (path === "/notices") send(res, 200, "text/html; charset=utf-8", noticesPage());
     else if (path === "/filings-feed") send(res, 200, "text/html; charset=utf-8", feedPage(Number(url.searchParams.get("start") ?? 0)));
-    else if (path === "/announcements") serveAnnouncements(req, res);
+    else if (path === "/announcements" || path === "/announcement-cards") serveAnnouncements(req, res);
     else if (path === "/two-row-filings") send(res, 200, "text/html; charset=utf-8", twoRowPage());
     else if (path === "/survey-notices") send(res, 200, "text/html; charset=utf-8", surveyPage(url.searchParams.get("survey") === "1"));
     else if (path === "/search-notices") send(res, 200, "text/html; charset=utf-8", searchPage(url.searchParams));

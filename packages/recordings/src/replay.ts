@@ -177,7 +177,7 @@ function failed(error: string, warnings: string[] = []): ReplaySummary {
 }
 
 /** True when the Replay found the marked rows, so the selectors it used are the right ones. */
-const foundMarkedItems = ({ comparison }: ReplaySummary): boolean => !!comparison?.ok && comparison.checked > 0;
+const hasMarkedItems = ({ comparison }: ReplaySummary): boolean => !!comparison?.ok && comparison.checked > 0;
 
 /** True while the folder's Workflow may still change: nobody has approved it, or edited it since this version. */
 function isStillDraft(folder: RecordingFolder, version: Workflow): boolean {
@@ -189,7 +189,7 @@ function isStillDraft(folder: RecordingFolder, version: Workflow): boolean {
 function dropStaleSelectors(folder: RecordingFolder, summary: ReplaySummary): void {
   const { staleSelectors, workflow } = summary;
   if (!workflow || !staleSelectors.length) return;
-  if (!foundMarkedItems(summary) || !isStillDraft(folder, workflow)) return;
+  if (!hasMarkedItems(summary) || !isStillDraft(folder, workflow)) return;
   const stale = new Set(staleSelectors.map((selector) => JSON.stringify(selector)));
   const strategies = workflow.strategies.map((strategy) => ({ ...strategy, steps: withoutSelectors(strategy.steps, stale) }));
   summary.workflow = folder.saveWorkflow({ ...workflow, strategies });
@@ -197,14 +197,14 @@ function dropStaleSelectors(folder: RecordingFolder, summary: ReplaySummary): vo
 
 /** The same steps without the `stale` selectors (as JSON). A step always keeps at least one. */
 function withoutSelectors(steps: readonly WorkflowStep[], stale: ReadonlySet<string>): WorkflowStep[] {
-  const current = (selectors: Selector[]) => {
+  const keepCurrent = (selectors: Selector[]) => {
     const left = selectors.filter((selector) => !stale.has(JSON.stringify(selector)));
     return left.length ? left : selectors;
   };
   return steps.map((step) => {
     const kept = { ...step };
-    if ("selectors" in kept && kept.selectors) kept.selectors = current(kept.selectors);
-    if ("itemSelectors" in kept) kept.itemSelectors = current(kept.itemSelectors);
+    if ("selectors" in kept && kept.selectors) kept.selectors = keepCurrent(kept.selectors);
+    if ("itemSelectors" in kept) kept.itemSelectors = keepCurrent(kept.itemSelectors);
     if ("steps" in kept) kept.steps = withoutSelectors(kept.steps, stale);
     return kept;
   });
