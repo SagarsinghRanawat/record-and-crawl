@@ -14,6 +14,7 @@ import {
   compareEntries,
   compileRecording,
   createRecordingFolder,
+  findingsToApprove,
   hashWorkflow,
   openRecordingFolder,
   replayRecording,
@@ -88,7 +89,7 @@ describe("a Proposal that finds the marked values", () => {
     const withoutSelectors = (workflow: unknown) =>
       JSON.stringify(workflow, (key, value: unknown) => (key === "selectors" || key === "itemSelectors" ? undefined : value));
     expect(withoutSelectors(saved)).toBe(withoutSelectors(before));
-    expect(folder.proposal()?.accepted.workflowHash).toBe(hashWorkflow(saved));
+    expect(folder.proposal()?.accepted?.workflowHash).toBe(hashWorkflow(saved));
 
     for (let session = 0; session < 2; session += 1) {
       const replay = await replayRecording(folder);
@@ -139,6 +140,79 @@ describe("a Proposal that is refused leaves the Workflow as it was", () => {
     const outcome = await checkProposal(folder, GOOD, { signal: stop.signal, onEvent: (e) => void (e.type === "entries" && stop.abort()) });
     expect(outcome.status).toBe("replay-failed");
     expect(hasProposalFile(folder)).toBe(false);
+  });
+});
+
+// Several Replays each, and other test files keep the computer busy.
+describe("a Proposal that gives the marked values, and something else in other entries", { timeout: 180_000 }, () => {
+  const NEWEST_ONLY = withField("subject", "span[data-teams]");
+  const EMPTY = { kind: "empty-field", field: "subject", count: 4, of: 6 } as const;
+  const confirmed = [{ kind: "empty-field", field: "subject" }] as const;
+
+  it.each([
+    ["a Field that only the newest rows have", NEWEST_ONLY, [EMPTY]],
+    ["the subject's own link instead of the attachment", withField("attachment_url", "a"), [{ kind: "other-part", field: "attachment_url", count: 2, of: 6 }]],
+    ["the rows of another tab", { ...GOOD, list: '[role="tabpanel"] tr:has(td)' }, [{ kind: "outside-list", count: 2, of: 8 }]],
+  ])("is not saved before the agent confirms it: %s", async (_name, proposal, findings) => {
+    const folder = fresh();
+    const before = folder.workflow();
+    expect(await checkProposal(folder, proposal)).toEqual({ status: "unconfirmed", findings });
+    expect(folder.workflow()).toEqual(before);
+    expect(folder.proposal()?.accepted).toBeUndefined();
+  });
+
+  it("counts every entry, however many there are", async () => {
+    const folder = fresh();
+    folder.saveWorkflow(JSON.parse(JSON.stringify(folder.workflow()).replaceAll("/announcements", "/announcements?older=9")));
+    expect(await checkProposal(folder, NEWEST_ONLY)).toEqual({ status: "unconfirmed", findings: [{ ...EMPTY, count: 13, of: 15 }] });
+  });
+
+  it("is saved with the finding and its count once that was asked and confirmed", async () => {
+    const folder = fresh();
+    // Before it was asked, a confirmation is of no use.
+    expect((await checkProposal(folder, NEWEST_ONLY, { confirmed })).status).toBe("unconfirmed");
+    expect(await checkProposal(folder, NEWEST_ONLY, { confirmed })).toMatchObject({ status: "accepted", confirmed: [EMPTY] });
+    expect(folder.proposal()).toMatchObject({ accepted: { workflowHash: hashWorkflow(folder.workflow()!), confirmed: [EMPTY] } });
+
+    // The Watch replay counts again, for the person; no other Replay does.
+    const watched = await replayRecording(folder, { watch: true, headless: true });
+    expect(findingsToApprove(folder, watched)).toEqual([EMPTY]);
+    expect((await replayRecording(folder)).comparison).not.toHaveProperty("findings");
+  });
+
+  it("still counts as confirmed when the Watch replay drops an out-of-date selector of a click", async () => {
+    const folder = fresh();
+    const workflow = folder.workflow()!;
+    const [ui] = workflow.strategies;
+    const [open, ...rest] = ui!.steps;
+    const click = { id: "open-tab", type: "click", selectors: ["#gone", "nav a"], offsetX: 1, offsetY: 1 };
+    folder.saveWorkflow({ ...workflow, strategies: [{ ...ui, steps: [open, ...rest.slice(0, 1), click, ...rest.slice(1)] }] });
+    await checkProposal(folder, NEWEST_ONLY);
+    await checkProposal(folder, NEWEST_ONLY, { confirmed });
+
+    const watched = await replayRecording(folder, { watch: true, headless: true });
+
+    expect(JSON.stringify(folder.workflow())).not.toContain("#gone");
+    expect(findingsToApprove(folder, watched)).toEqual([EMPTY]);
+  });
+
+  it("is asked again for other selectors, and for a finding that was not confirmed", async () => {
+    const folder = fresh();
+    await checkProposal(folder, NEWEST_ONLY);
+    const wrongLinkToo = { ...NEWEST_ONLY, fields: NEWEST_ONLY.fields.map((field) => (field.name === "attachment_url" ? { ...field, selector: "a" } : field)) };
+    const both = [EMPTY, { kind: "other-part", field: "attachment_url", count: 2, of: 6 }];
+    expect(await checkProposal(folder, wrongLinkToo, { confirmed })).toEqual({ status: "unconfirmed", findings: both });
+    expect(await checkProposal(folder, wrongLinkToo, { confirmed })).toEqual({ status: "unconfirmed", findings: both });
+    // The question is now about those selectors, no longer about the first ones.
+    expect((await checkProposal(folder, NEWEST_ONLY, { confirmed })).status).toBe("unconfirmed");
+  });
+
+  it("does not touch the Proposal that was accepted before it", async () => {
+    const folder = fresh();
+    await checkProposal(folder, GOOD);
+    const { accepted } = folder.proposal()!;
+    await checkProposal(folder, NEWEST_ONLY);
+    expect(folder.proposal()).toMatchObject({ accepted, asked: { findings: [EMPTY] } });
   });
 });
 

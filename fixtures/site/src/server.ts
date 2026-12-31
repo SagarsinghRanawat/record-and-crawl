@@ -19,6 +19,7 @@
  *   /untidy-notices?around=heavy → the same, inside elements that are just as hard
  *   /refused → 403, with a title that is hard to quote
  *   /notice-copies?above=…&late=1 → a list, and another one above it with the same titles (see copies.ts)
+ *   /varied-cards?page=2&names=no → cards that are not built alike, and a list of related ones below them (see varied-cards.ts)
  * No dependencies; every automated test of the recorder/executor runs against this, never a real website.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -33,6 +34,7 @@ import { twoRowPage } from "./two-row.js";
 import { searchPage } from "./search.js";
 import { surveyPage } from "./survey.js";
 import { refusalPage, untidyPage } from "./untidy.js";
+import { variedCardsPage } from "./varied-cards.js";
 import { REGISTRY_COMPANY, REGISTRY_FILINGS, REGISTRY_TOTAL_PAGES, registryPage } from "./registry.js";
 
 export interface FixtureSiteOptions {
@@ -246,7 +248,9 @@ export async function startFixtureSite(opts: FixtureSiteOptions = {}): Promise<F
     else if (path === "/filings-feed") send(res, 200, "text/html; charset=utf-8", feedPage(Number(url.searchParams.get("start") ?? 0)));
     else if (path === "/announcements" || path === "/announcement-cards") serveAnnouncements(req, res);
     else if (path === "/untidy-notices") send(res, 200, "text/html; charset=utf-8", untidyPage(url.searchParams.get("around") === "heavy"));
-    else if (path === "/refused") send(res, 403, "text/html; charset=utf-8", refusalPage());
+    else if (path === "/varied-cards") {
+      send(res, 200, "text/html; charset=utf-8", variedCardsPage(Number(url.searchParams.get("page") ?? 1), url.searchParams.get("names") !== "no"));
+    } else if (path === "/refused") send(res, 403, "text/html; charset=utf-8", refusalPage());
     else if (path === "/notice-copies") {
       send(res, 200, "text/html; charset=utf-8", copiesPage(url.searchParams.get("above"), url.searchParams.has("late")));
     }

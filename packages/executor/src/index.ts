@@ -3,6 +3,7 @@ export * from "./locators.js";
 export * from "./transforms.js";
 export * from "./replay.js";
 export * from "./golden.js";
+export * from "./entry-findings.js";
 export * from "./window.js";
 export * from "./engine.js";
 export * from "./isolated-world.js";

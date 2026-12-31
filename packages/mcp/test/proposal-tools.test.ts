@@ -110,6 +110,24 @@ describe("from marks to selectors the agent chose", () => {
   });
 });
 
+describe("a Proposal that fits the marked entries better than the others", () => {
+  it.each([
+    ["a table", TABLE, { ...SELECTORS.table, fields: [{ name: "subject", selector: "span[data-teams]" }, SELECTORS.table.fields[1]!] }, 4],
+    ["a List of cards", CARDS, { ...SELECTORS.cards, fields: [{ name: "subject", selector: ":scope:nth-child(-n + 2) h3" }, SELECTORS.cards.fields[1]!] }, 4],
+  ])("is asked about once, and the person sees what the agent confirmed: %s", async (_name, toRecord, selectors, empty) => {
+    const { id } = await record(toRecord);
+    const finding = `The Field subject is empty in ${empty} of ${ANNOUNCEMENTS.length} entries.`;
+    const asked = await chat.call("propose_selectors", { id, ...selectors });
+    expect(asked.isError).toBe(true);
+    expect(asked.text).toContain(finding);
+    const confirmed: unknown = JSON.parse(/"confirmed": (\[.*\])/.exec(asked.text)![1]!);
+    expect(await chat.ok("propose_selectors", { id, ...selectors, confirmed })).toContain(finding);
+    await chat.ok("watch_replay", { id });
+    await chat.ok("request_approval", { id });
+    expect(chat.questions.at(-1)).toContain(finding);
+  });
+});
+
 describe("what a Proposal cannot do", () => {
   it("is refused with a reason when a marked value does not come back", async () => {
     const folder = await record(CARDS);
@@ -130,6 +148,7 @@ describe("what a Proposal cannot do", () => {
       { steps: [{ type: "click", selector: "a" }] },
       { url: site.url },
       { script: "return []" },
+      { confirmed: [{ kind: "empty-field", field: "subject", value: "Made up" }] },
       { items: [{ subject: "Made up" }] },
       { fields: [{ ...subject, value: "Made up" }, date] },
       { fields: [{ ...subject, attribute: "title" }, date] },

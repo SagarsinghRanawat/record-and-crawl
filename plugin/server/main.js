@@ -745,6 +745,71 @@ function assertNever(value) {
 // packages/executor/src/replay.ts
 import { errors } from "playwright";
 
+// packages/executor/src/entry-path.ts
+function readPath(element, root) {
+  return element.evaluate((target2, from) => {
+    const path = [];
+    let current2 = target2;
+    while (current2 !== from) {
+      const parent = current2.parentNode;
+      if (!(parent instanceof Element || parent instanceof ShadowRoot)) return from ? null : path;
+      const tag = current2.tagName;
+      const className = (current2.getAttribute("class") ?? "").trim();
+      const siblings = [...parent.children];
+      const alike = siblings.filter((el) => el.tagName === tag);
+      const classes = siblings.map((el) => (el.getAttribute("class") ?? "").trim());
+      const hasText = [...parent.childNodes].some((node) => node instanceof Text && node.data.trim() !== "");
+      path.unshift({
+        tag,
+        className,
+        hasOwnClass: className !== "" && classes.filter((other) => other === className).length === 1,
+        // Limited, because a long List may give each entry a class of its own.
+        otherClasses: [...new Set(classes)].filter((other) => other !== "" && other !== className).slice(0, 100),
+        place: alike.indexOf(current2) + 1,
+        of: alike.length,
+        isAlone: siblings.length === 1 && !hasText
+      });
+      current2 = parent instanceof ShadowRoot ? parent.host : parent;
+    }
+    return path;
+  }, root);
+}
+function isSameByClass(a, b) {
+  if (a.className && a.className === b.className) return a.hasOwnClass && b.hasOwnClass ? true : void 0;
+  return a.otherClasses.includes(b.className) || b.otherClasses.includes(a.className) ? false : void 0;
+}
+var isSameByPlace = (a, b) => a.tag === b.tag && a.of === b.of ? a.place === b.place : void 0;
+function isSameStep(a, b) {
+  const evidence = [isSameByClass(a, b), isSameByPlace(a, b)].filter((says) => says !== void 0);
+  return evidence.length > 0 && evidence.every(Boolean);
+}
+function followBoth(a, b) {
+  let [i, j] = [0, 0];
+  for (; ; ) {
+    const [stepA, stepB] = [a[i], b[j]];
+    if (!stepA || !stepB) break;
+    const isSame = stepA.isAlone && stepB.isAlone || isSameStep(stepA, stepB);
+    if (!isSame && !stepA.isAlone && !stepB.isAlone) break;
+    if (isSame || stepA.isAlone) i += 1;
+    if (isSame || !stepA.isAlone) j += 1;
+  }
+  return { restOfA: a.slice(i), restOfB: b.slice(j) };
+}
+function isSamePart(a, b) {
+  const { restOfA, restOfB } = followBoth(a, b);
+  return [...restOfA, ...restOfB].every((step) => step.isAlone);
+}
+function isInside(entry2, container) {
+  const { restOfA, restOfB } = followBoth(entry2, container);
+  return restOfB.length === 0 && restOfA.length > 0;
+}
+function pathAround(entries2) {
+  const [first = [], ...others] = entries2;
+  const isShared = (step, i) => others.every((path) => path[i]?.tag === step.tag && path[i].place === step.place);
+  const end = first.findIndex((step, i) => !isShared(step, i));
+  return end === -1 ? first.slice(0, -1) : first.slice(0, end);
+}
+
 // packages/executor/src/engine.ts
 import { Configuration, PlaywrightCrawler, log, playwrightBrowserPool } from "crawlee";
 import { chromium as chromium2 } from "playwright";
@@ -965,6 +1030,7 @@ async function settle(page2) {
 function emitItem(ctx, item) {
   const full = { ...ctx.workflow.constants ?? {}, ...item };
   ctx.items.push(full);
+  if (ctx.entry) ctx.paths.set(full, ctx.entry.paths);
   ctx.emit({ type: "item", item: full });
   if (ctx.opts.maxItems !== void 0 && ctx.items.length >= ctx.opts.maxItems) {
     ctx.ended = "max-items";
@@ -1027,17 +1093,17 @@ async function runStep(step, ctx) {
 async function runSetViewport(step, ctx) {
   await ctx.page.setViewportSize({ width: step.width, height: step.height });
 }
-function navigateRefusal(status, title, watch) {
+function navigateRefusal(status, title2, watch) {
   let named = "";
-  if (title) named = ` (\u201C${title}\u201D)`;
+  if (title2) named = ` (\u201C${title2}\u201D)`;
   const advice = watch ? "It may be refusing automated browsers or limiting requests." : "Some sites refuse hidden (headless) browsers: try watching the replay in a visible browser.";
   return `the site answered ${status}${named} instead of the page. ${advice}`;
 }
 async function runNavigate(step, ctx) {
   const res = await ctx.page.goto(step.url, { waitUntil: "domcontentloaded", timeout: timeoutFor(step, ctx) });
   if (!res || res.status() < 400) return;
-  const title = await ctx.page.title().catch(() => "");
-  throw new StepError(step.id, navigateRefusal(res.status(), title, ctx.opts.watch === true));
+  const title2 = await ctx.page.title().catch(() => "");
+  throw new StepError(step.id, navigateRefusal(res.status(), title2, ctx.opts.watch === true));
 }
 var COUNT_CHECKS = {
   "==": (n, want) => n === want,
@@ -1137,15 +1203,23 @@ async function runScroll(step, ctx) {
   }
   await ctx.page.evaluate(([x, y]) => window.scrollTo(x ?? 0, y ?? 0), [step.x, step.y]);
 }
+async function openEntry(ctx, entry2) {
+  if (!ctx.opts.readPaths) return null;
+  const element = await entry2.elementHandle();
+  return { element, paths: { entry: await readPath(entry2, null) ?? [], fields: /* @__PURE__ */ new Map() } };
+}
 async function readListEntry(step, ctx, entry2) {
   ctx.vars.set(step.as, entry2);
   await show(ctx, entry2, "item");
-  const outer = ctx.item;
+  const outer = { item: ctx.item, entry: ctx.entry };
   ctx.item = {};
+  ctx.entry = await openEntry(ctx, entry2);
   await runSteps(step.steps, ctx);
   const found = ctx.item;
-  ctx.item = outer;
+  ctx.item = outer.item;
   if (Object.keys(found).length) emitItem(ctx, found);
+  await ctx.entry?.element.dispose();
+  ctx.entry = outer.entry;
 }
 async function runForEach(step, ctx) {
   const r = await resolveWithin(ctx.page, step.itemSelectors, timeoutFor(step, ctx));
@@ -1179,7 +1253,8 @@ async function runExtract(step, ctx) {
     const el = await fieldElement({ step, ctx, scope, field });
     let raw = null;
     if (el) raw = field.attribute ? await el.getAttribute(field.attribute) : await el.innerText();
-    else ctx.emit({ type: "missing-field", id: step.id, field: field.field });
+    if (el && ctx.entry && scope !== ctx.page) ctx.entry.paths.fields.set(field.field, await readPath(el, ctx.entry.element));
+    if (!el) ctx.emit({ type: "missing-field", id: step.id, field: field.field });
     item[field.field] = applyTransforms(applyRegex(raw, field.regex), field.transforms, ctx.page.url());
   }
   if (standalone) emitItem(ctx, item);
@@ -1273,6 +1348,8 @@ async function replayOnPage(page2, run) {
     vars: /* @__PURE__ */ new Map(),
     item: null,
     items: [],
+    entry: null,
+    paths: /* @__PURE__ */ new Map(),
     events,
     opts,
     skipped: /* @__PURE__ */ new Set(),
@@ -1305,11 +1382,37 @@ async function replayWorkflow(workflow, opts = {}) {
   const ctx = await runOnEngine(workflow, opts, async (_page, finished) => finished);
   const ended = ctx.ended ?? "complete";
   const warnings = ctx.items.length === 0 && ended !== "stopped" ? [NO_ITEMS_WARNING] : [];
-  const { items, events } = ctx;
-  return { items, events, durationMs: Date.now() - started, ended, warnings, staleSelectors: findStaleSelectors(ctx) };
+  const { items, events, paths } = ctx;
+  return { items, events, paths, durationMs: Date.now() - started, ended, warnings, staleSelectors: findStaleSelectors(ctx) };
 }
 function onWorkflowPage(workflow, opts, use) {
   return runOnEngine(workflow, opts, use);
+}
+
+// packages/executor/src/entry-findings.ts
+var isWorthAsking = (finding) => finding.kind !== "empty-field" || finding.count > finding.of / 2;
+var isEmpty = (value) => !value?.trim();
+function isReadElsewhere(field, { paths }, marked) {
+  const path = paths.fields.get(field);
+  if (path === void 0) return false;
+  return path === null || !marked.some((entry2) => {
+    const markedPath = entry2.paths.fields.get(field);
+    return !!markedPath && isSamePart(path, markedPath);
+  });
+}
+function findInEntries(entries2, marked) {
+  const of = entries2.length;
+  const countOf = (isFound) => entries2.filter(isFound).length;
+  const fields = [...new Set(entries2.flatMap(({ item }) => Object.keys(item)))];
+  const list = pathAround(marked.map(({ paths }) => paths.entry));
+  const findings = [
+    ...fields.flatMap((field) => [
+      { kind: "empty-field", field, count: countOf(({ item }) => isEmpty(item[field])), of },
+      { kind: "other-part", field, count: countOf((entry2) => isReadElsewhere(field, entry2, marked)), of }
+    ]),
+    { kind: "outside-list", count: countOf(({ paths }) => !isInside(paths.entry, list)), of }
+  ];
+  return findings.filter((finding) => finding.count > 0);
 }
 
 // packages/executor/src/golden.ts
@@ -1359,12 +1462,18 @@ function mismatchesOf(match, actual) {
 }
 function compareWithGolden(workflow, run) {
   const report = { ok: true, checked: run.golden.length, missing: [], mismatches: [] };
+  const matched = /* @__PURE__ */ new Set();
   for (const g of run.golden) {
     const match = compareOne(workflow, expectedFromGolden(workflow, g, run.baseUrl), run.items);
-    if (match.actual) report.mismatches.push(...mismatchesOf(match, match.actual));
-    else report.missing.push(match.label);
+    if (match.actual) {
+      report.mismatches.push(...mismatchesOf(match, match.actual));
+      matched.add(match.actual);
+    } else report.missing.push(match.label);
   }
   report.ok = report.missing.length === 0 && report.mismatches.length === 0;
+  if (!report.ok || !run.paths?.size) return report;
+  const entries2 = [...run.paths].map(([item, paths]) => ({ item, paths }));
+  report.findings = findInEntries(entries2, entries2.filter(({ item }) => matched.has(item)));
   return report;
 }
 
@@ -1456,13 +1565,13 @@ ${edition % 2 ? CONTACTS_TAB : ""}
 var OFFICES = "<div><ul><li><h3>North office</h3></li><li><h3>South office</h3></li></ul></div>";
 function announcementCardsPage(edition, hasStableClass) {
   const id = generatedId(edition);
-  const cards = ANNOUNCEMENTS.map(({ subject, date }) => `<li><h3>${subject}</h3><p>${date}</p></li>`).join("\n");
+  const cards2 = ANNOUNCEMENTS.map(({ subject, date }) => `<li><h3>${subject}</h3><p>${date}</p></li>`).join("\n");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Announcements</title></head>
 <body><h1>Announcements</h1>
 ${hasStableClass && edition % 2 ? OFFICES : ""}
 <div><ul id="${id}" class="${hasStableClass ? "announcement-list" : `${id}-list`}">
-${cards}
+${cards2}
 </ul></div></body></html>`;
 }
 
@@ -1480,9 +1589,9 @@ var HIDING = {
   "off-page": "position: absolute; left: -9999px"
 };
 var HIDDEN_COPIES = Object.keys(HIDING);
-var link = (title, i) => `<a href="/docs/notices/N-000${i + 1}.pdf">${title}</a>`;
-var entries = COPIED_NOTICES.map(({ title, date }, i) => `<li><h3>${link(title, i)}</h3><p>${date}</p></li>`).join("");
-var popular = COPIED_NOTICES.map(({ title }, i) => `<li>${link(title, i)}</li>`).join("");
+var link = (title2, i) => `<a href="/docs/notices/N-000${i + 1}.pdf">${title2}</a>`;
+var entries = COPIED_NOTICES.map(({ title: title2, date }, i) => `<li><h3>${link(title2, i)}</h3><p>${date}</p></li>`).join("");
+var popular = COPIED_NOTICES.map(({ title: title2 }, i) => `<li>${link(title2, i)}</li>`).join("");
 function listAbove(above) {
   if (above === null) return "";
   if (above === "popular") return `<ul id="above">${popular}</ul>`;
@@ -1660,12 +1769,12 @@ var TITLES = [
   "Director dealing notification",
   "Notice of share buyback"
 ];
-var NOTICES = TITLES.map((title, i) => {
+var NOTICES = TITLES.map((title2, i) => {
   const d = new Date(Date.UTC(2026, 10, 20) - i * 9 * 864e5);
   const id = `N-${String(600 - i * 17).padStart(4, "0")}`;
   return {
     id,
-    title,
+    title: title2,
     date: d.toISOString().slice(0, 10),
     displayDate: `${d.getUTCDate()} ${MONTHS2[d.getUTCMonth()]} ${d.getUTCFullYear()}`,
     file: `/docs/notices/${id}.pdf`
@@ -1673,7 +1782,7 @@ var NOTICES = TITLES.map((title, i) => {
 });
 var esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function noticesPage() {
-  const cards = NOTICES.map(
+  const cards2 = NOTICES.map(
     (n) => `<article class="notice">
       <h3 class="notice-title">${esc(n.title)}</h3>
       <p class="meta">Published <time datetime="${n.date}">${n.displayDate}</time></p>
@@ -1693,7 +1802,7 @@ function noticesPage() {
   <h1>Notices</h1>
   <p>All notices published by Example Holdings PLC this year.</p>
   <section class="notices" aria-label="Notices">
-    ${cards}
+    ${cards2}
   </section>
   <footer><p>${NOTICES.length} notices</p></footer>
 </body></html>`;
@@ -1827,7 +1936,7 @@ ${survey}
 // fixtures/site/src/untidy.ts
 var UNTIDY_NOTICES = ["Untidy notice 1", "Untidy notice 2", "Untidy notice 3", "Untidy notice 4"];
 var LONG_TEXT = "Long small print. ".repeat(600);
-var entry = (title) => `<li class="notice"><h3>${title}</h3>
+var entry = (title2) => `<li class="notice"><h3>${title2}</h3>
 <script>window.untidy = "script text";</script><style>.untidy { color: red; }</style>
 <svg width="9" height="9"><script>window.drawing = "drawing script";</script><style>.drawing { color: blue; }</style><g></g></svg>
 <pre title="first line
@@ -1851,13 +1960,55 @@ ${isHeavy ? heavily(list) : list}
 </body></html>`;
 }
 
+// fixtures/site/src/varied-cards.ts
+var VARIED_CARDS = [
+  { title: "Annual report", date: "18-Dec-2026", file: "/docs/annual.pdf" },
+  { title: "Half-year report", date: "17-Dec-2026", file: "/docs/half-year.pdf" },
+  { title: "Report with a badge", date: "16-Dec-2026", file: "/docs/badge.pdf" },
+  { title: "Report in bold", date: "15-Dec-2026", file: "/docs/bold.pdf" },
+  { title: "Report without a frame", date: "14-Dec-2026", file: "/docs/frame.pdf" },
+  { title: "Report about another", file: "/docs/linked.pdf" }
+];
+var RELATED = [
+  { title: "Related report", date: "01-Jan-2020", file: "/docs/related-1.pdf" },
+  { title: "Another related report", date: "02-Jan-2020", file: "/docs/related-2.pdf" }
+];
+var framed = (html) => `<div class="frame">${html}</div>`;
+var title = (html) => `<div class="title">${html}</div>`;
+var rest = ({ date, file }) => `${date ? `<div class="date">${date}</div>` : ""}<a class="file" href="${file}">PDF</a>`;
+var plain = (card) => framed(title(card.title) + rest(card));
+function cards() {
+  const [first, second, badge, bold, bare, linked] = VARIED_CARDS;
+  const html = [
+    plain(first),
+    plain(second),
+    framed(`<div class="badge">New</div>${title(badge.title)}${rest(badge)}`),
+    framed(title(`<b><span>${bold.title}</span></b>`) + rest(bold)),
+    title(bare.title) + rest(bare),
+    framed(title(`<a href="/docs/other.pdf">${linked.title}</a>`) + rest(linked))
+  ];
+  return html.map((card) => `<li>${card}</li>`).join("\n");
+}
+function variedCardsPage(page2, hasNames) {
+  const link2 = `/varied-cards?${hasNames ? "" : "names=no&"}page=2`;
+  const html = `<h1>Reports</h1>
+${page2 === 2 ? "<p>You are on the second page.</p>" : ""}
+<ul>${cards()}</ul>
+<aside><h2>Related</h2><ul>${RELATED.map((card) => `<li>${plain(card)}</li>`).join("")}</ul></aside>`;
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Reports</title></head>
+<body>${hasNames ? html : html.replace(/ class="\w+"/g, "")}
+${page2 === 2 ? "" : `<nav><a href="${link2}">Next</a></nav>`}
+</body></html>`;
+}
+
 // fixtures/site/src/server.ts
 import { createServer } from "node:http";
 
 // fixtures/site/src/search.ts
 var esc3 = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 var TYPES2 = ["All types", "Meetings", "Dividends", "Directors"];
-var typeOf = (title) => /meeting/i.test(title) ? "Meetings" : /dividend/i.test(title) ? "Dividends" : "Directors";
+var typeOf = (title2) => /meeting/i.test(title2) ? "Meetings" : /dividend/i.test(title2) ? "Dividends" : "Directors";
 var OPTIONS_LOAD_MS = 200;
 var LOAD_TYPES_ON_OPEN = `
   const select = document.querySelector("select");
@@ -1902,8 +2053,8 @@ ${query === null ? "<p>Search to see the notices.</p>" : table2}
 }
 
 // fixtures/site/src/server.ts
-var page = (title, body, script = "") => `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>${title}</title>
+var page = (title2, body, script = "") => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>${title2}</title>
 <style>
   body { font-family: system-ui, sans-serif; margin: 2rem; max-width: 60rem; }
   .tiles { display: flex; gap: 1rem; margin-top: 1rem; }
@@ -2099,7 +2250,9 @@ async function startFixtureSite(opts = {}) {
     else if (path === "/filings-feed") send(res, 200, "text/html; charset=utf-8", feedPage(Number(url.searchParams.get("start") ?? 0)));
     else if (path === "/announcements" || path === "/announcement-cards") serveAnnouncements(req, res);
     else if (path === "/untidy-notices") send(res, 200, "text/html; charset=utf-8", untidyPage(url.searchParams.get("around") === "heavy"));
-    else if (path === "/refused") send(res, 403, "text/html; charset=utf-8", refusalPage());
+    else if (path === "/varied-cards") {
+      send(res, 200, "text/html; charset=utf-8", variedCardsPage(Number(url.searchParams.get("page") ?? 1), url.searchParams.get("names") !== "no"));
+    } else if (path === "/refused") send(res, 403, "text/html; charset=utf-8", refusalPage());
     else if (path === "/notice-copies") {
       send(res, 200, "text/html; charset=utf-8", copiesPage(url.searchParams.get("above"), url.searchParams.has("late")));
     } else if (path === "/two-row-filings") send(res, 200, "text/html; charset=utf-8", twoRowPage());
@@ -2277,7 +2430,18 @@ var ReplayResult = z4.object({
 });
 var VersionStamp = z4.object({ workflowHash: z4.string(), at: z4.string() });
 var Approval = VersionStamp;
-var ProposalRecord = z4.object({ accepted: VersionStamp });
+var counts = { count: z4.int().min(0), of: z4.int().min(1) };
+var SavedFinding = z4.discriminatedUnion("kind", [
+  z4.object({ kind: z4.literal("empty-field"), field: z4.string(), ...counts }),
+  z4.object({ kind: z4.literal("other-part"), field: z4.string(), ...counts }),
+  z4.object({ kind: z4.literal("outside-list"), ...counts })
+]);
+var ProposalRecord = z4.object({
+  /** The accepted one. Its selectors are in the Workflow; this says in which exact version, and what the agent confirmed. */
+  accepted: VersionStamp.extend({ confirmed: z4.array(SavedFinding).default([]) }).optional(),
+  /** What the agent was asked last, and the version the Workflow would have with the selectors it was asked about. */
+  asked: VersionStamp.extend({ findings: z4.array(SavedFinding) }).optional()
+});
 var hashWorkflow = (workflow) => createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 var Item = z4.record(z4.string(), z4.string().nullable());
 var RecordingFolderError = class extends Error {
@@ -2379,7 +2543,8 @@ function openRecordingFolder(dir) {
     isApproved: () => isApproved(abs),
     saveApproval: (workflow) => void save(abs, FILES.approval, stampOf(workflow)),
     proposal: () => optional(FILES.proposal),
-    saveAcceptedProposal: (workflow) => void save(abs, FILES.proposal, { accepted: stampOf(workflow) }),
+    saveAcceptedProposal: (workflow, confirmed) => void save(abs, FILES.proposal, { accepted: { ...stampOf(workflow), confirmed } }),
+    saveProposalQuestion: (proposed, findings) => void save(abs, FILES.proposal, { ...optional(FILES.proposal), asked: { ...stampOf(proposed), findings } }),
     items: () => optional(FILES.items) ?? [],
     saveItems: (items) => void save(abs, FILES.items, items),
     prepareForCapture: () => makeCaptureFolders(abs),
@@ -2751,7 +2916,8 @@ async function replayRecording(folder, opts = {}) {
     workflow = folder.saveWorkflow(compiled.workflow);
     warnings = compiled.warnings;
   }
-  const summary = await replayAndCompare(workflow, recording, opts);
+  const readPaths = opts.watch === true && acceptedProposal(folder, workflow) !== void 0;
+  const summary = await replayAndCompare(workflow, recording, { ...opts, readPaths });
   dropStaleSelectors(folder, summary);
   summary.warnings = [...warnings, ...summary.warnings];
   if (!summary.endReason) return summary;
@@ -2802,6 +2968,10 @@ function failed(error, warnings = []) {
   return { ok: false, items: [], pages: 0, pageUrls: [], durationMs: 0, endedText: "It did not run.", capped: false, error, warnings, staleSelectors: [] };
 }
 var hasMarkedItems = ({ comparison }) => !!comparison?.ok && comparison.checked > 0;
+function acceptedProposal(folder, workflow) {
+  const accepted = folder.proposal()?.accepted;
+  return accepted?.workflowHash === hashWorkflow(workflow) ? accepted : void 0;
+}
 function isStillDraft(folder, version) {
   const saved = folder.workflow();
   return !!saved && !folder.isApproved() && hashWorkflow(saved) === hashWorkflow(version);
@@ -2812,7 +2982,9 @@ function dropStaleSelectors(folder, summary) {
   if (!hasMarkedItems(summary) || !isStillDraft(folder, workflow)) return;
   const stale = new Set(staleSelectors.map((selector) => JSON.stringify(selector)));
   const strategies = workflow.strategies.map((strategy) => ({ ...strategy, steps: withoutSelectors(strategy.steps, stale) }));
+  const accepted = acceptedProposal(folder, workflow);
   summary.workflow = folder.saveWorkflow({ ...workflow, strategies });
+  if (accepted) folder.saveAcceptedProposal(summary.workflow, accepted.confirmed);
 }
 function withoutSelectors(steps, stale) {
   const keepCurrent = (selectors) => {
@@ -2844,6 +3016,7 @@ function executorOptions(opts, progress) {
   if (opts.maxItems !== void 0) replayOpts.maxItems = opts.maxItems;
   if (opts.channel) replayOpts.channel = opts.channel;
   if (opts.watch) replayOpts.watch = true;
+  if (opts.readPaths) replayOpts.readPaths = true;
   if (opts.signal) replayOpts.signal = opts.signal;
   return replayOpts;
 }
@@ -2856,11 +3029,12 @@ function endedText(ended, lastPageWhy, maxItems) {
     stopped: "Stopped."
   }[ended];
 }
-function compareWithMarked(summary, workflow, recording) {
+function compareWithMarked(summary, recording, { workflow, paths }) {
   if (!summary.items.length) return;
   const golden = summary.capped ? recording.golden.slice(0, summary.items.length) : recording.golden;
   summary.comparison = compareWithGolden(workflow, {
     items: summary.items,
+    paths,
     golden,
     baseUrl: recording.annotations.list?.pageUrl ?? recording.finalUrl
   });
@@ -2890,7 +3064,7 @@ async function replayAndCompare(workflow, recording, opts) {
     staleSelectors: result.staleSelectors,
     workflow
   };
-  if (recording) compareWithMarked(summary, workflow, recording);
+  if (recording) compareWithMarked(summary, recording, { workflow, paths: result.paths });
   return summary;
 }
 
@@ -3022,6 +3196,11 @@ var Proposal = z6.strictObject({
   /** One for each marked Field. A Field in the List is looked up inside its entry, any other in the page. */
   fields: z6.array(z6.strictObject({ name: z6.string(), selector: ProposedSelector }))
 });
+var Confirmation = z6.discriminatedUnion("kind", [
+  z6.strictObject({ kind: z6.literal("empty-field"), field: z6.string() }),
+  z6.strictObject({ kind: z6.literal("other-part"), field: z6.string() }),
+  z6.strictObject({ kind: z6.literal("outside-list") })
+]);
 var STOPPED = { status: "replay-failed", error: "It was stopped." };
 async function checkProposal(folder, proposal, opts = {}) {
   const workflow = folder.workflow();
@@ -3044,8 +3223,30 @@ async function checkProposal(folder, proposal, opts = {}) {
   if (folder.isApproved()) return { status: "approved" };
   const current2 = folder.workflow();
   if (!current2 || hashWorkflow(current2) !== hashWorkflow(workflow)) return { status: "changed" };
-  folder.saveAcceptedProposal(folder.saveWorkflow(proposed));
-  return { ...checked, status: "accepted" };
+  const findings = checked.replay.comparison?.findings?.filter(isWorthAsking) ?? [];
+  if (!isConfirmed(findings, { folder, proposed, confirmed: opts.confirmed ?? [] })) {
+    folder.saveProposalQuestion(proposed, findings);
+    return { status: "unconfirmed", findings };
+  }
+  folder.saveAcceptedProposal(folder.saveWorkflow(proposed), findings);
+  return { ...checked, status: "accepted", confirmed: findings };
+}
+function isConfirmed(findings, { folder, proposed, confirmed }) {
+  const asked = folder.proposal()?.asked;
+  const askedNow = asked?.workflowHash === hashWorkflow(proposed) ? asked.findings : [];
+  return findings.every((finding) => [askedNow, confirmed].every((all) => all.some((other) => isSameFinding(finding, other))));
+}
+var isSameFinding = (a, b) => a.kind === b.kind && ("field" in a ? a.field : void 0) === ("field" in b ? b.field : void 0);
+function findingsToApprove(folder, watched) {
+  const workflow = folder.workflow();
+  const confirmed = (workflow && acceptedProposal(folder, workflow)?.confirmed) ?? [];
+  const found = watched.comparison?.findings ?? [];
+  const isKnown = (finding) => confirmed.some((other) => isSameFinding(finding, other));
+  const gone = confirmed.filter((finding) => !found.some((other) => isSameFinding(finding, other)));
+  return [
+    ...found.filter((finding) => isKnown(finding) || isWorthAsking(finding)),
+    ...gone.map((finding) => ({ ...finding, count: 0, of: watched.items.length }))
+  ];
 }
 function differencesFromMarks({ list, fields }, annotations) {
   const marked = new Set(annotations.fields.map((field) => field.field));
@@ -3064,6 +3265,7 @@ async function replayProposed(proposed, { folder, recording, opts }) {
   let found;
   const replay = await replayWorkflow2(proposed, {
     ...opts,
+    readPaths: true,
     comparedWith: recording,
     maxItems: folder.metadata()?.agent?.maxItems ?? unattendedItemLimit(recording),
     onEvent: (e) => {
@@ -3214,10 +3416,10 @@ function replayOptions(ctx, watch, { update }) {
 function startReplayJob(ctx, id, watch) {
   const recordingFolder = folderFor(ctx, id);
   const workflow = replayableWorkflow(recordingFolder);
-  const title = `${watch ? "Watching" : "Replaying"} ${workflow.title}`;
+  const title2 = `${watch ? "Watching" : "Replaying"} ${workflow.title}`;
   const message = watch ? "Opening a browser window: watch the crawler click through and read each entry\u2026" : "Starting a hidden browser\u2026";
   ctx.jobs.start(
-    { kind: "replay", id, title, phase: "replaying", message },
+    { kind: "replay", id, title: title2, phase: "replaying", message },
     async (job) => {
       const abort = new AbortController();
       const replayOpts = { ...replayOptions(ctx, watch, job), signal: abort.signal };
@@ -3876,17 +4078,17 @@ function buildRecording(s, status, end) {
 }
 async function pageUrlAndTitle(s) {
   let finalUrl = s.startUrl;
-  let title = "";
+  let title2 = "";
   try {
     finalUrl = s.page.url();
-    title = await s.page.title();
+    title2 = await s.page.title();
   } catch {
   }
-  return { finalUrl, title };
+  return { finalUrl, title: title2 };
 }
 async function current(s) {
-  const { finalUrl, title } = await pageUrlAndTitle(s);
-  return buildRecording(s, "aborted", { finalUrl, title, files: { har: s.folder.har.path } });
+  const { finalUrl, title: title2 } = await pageUrlAndTitle(s);
+  return buildRecording(s, "aborted", { finalUrl, title: title2, files: { har: s.folder.har.path } });
 }
 async function stopTrace(s, files) {
   try {
@@ -3899,11 +4101,11 @@ async function finalize(s, status) {
   if (s.done) return s.done;
   s.done = (async () => {
     await Promise.allSettled(s.pendingWork);
-    const { finalUrl, title } = await pageUrlAndTitle(s);
+    const { finalUrl, title: title2 } = await pageUrlAndTitle(s);
     const files = { har: s.folder.har.path };
     await stopTrace(s, files);
     await Promise.race([s.context.close().catch(() => void 0), sleep2(CONTEXT_CLOSE_TIMEOUT_MS)]);
-    const recording = buildRecording(s, status, { finalUrl, title, files });
+    const recording = buildRecording(s, status, { finalUrl, title: title2, files });
     await s.browser.close().catch(() => void 0);
     s.folder.saveRecording(recording);
     return { dir: s.folder.dir, recording };
@@ -4645,6 +4847,21 @@ var StillRunning = class extends Error {
   }
 };
 
+// packages/mcp/src/describe-finding.ts
+function describeFinding(finding) {
+  const counted = `${finding.count} of ${finding.of} entries`;
+  switch (finding.kind) {
+    case "empty-field":
+      return `The Field ${finding.field} is empty in ${counted}.`;
+    case "other-part":
+      return `The Field ${finding.field} is read from another part of the entry than in the marked ones, in ${counted}.`;
+    case "outside-list":
+      return `${counted} lie outside the part of the page that holds the marked ones.`;
+    default:
+      return assertNever(finding);
+  }
+}
+
 // packages/mcp/src/describe-proposal.ts
 var UNCHANGED = "The Workflow stays as it was.";
 function describeVisitFailure(error) {
@@ -4698,17 +4915,29 @@ function fieldLines({ name, count, places }) {
     `Field ${name}: ${markup2}`
   ]);
 }
-function describeAccepted({ replay, entries: entries2 }) {
+function describeQuestion({ findings }) {
+  const confirmed = findings.map((finding) => finding.kind === "outside-list" ? { kind: finding.kind } : { kind: finding.kind, field: finding.field });
+  return [
+    `Not saved yet: the marked values came back, but this stands out in the entries. ${UNCHANGED}`,
+    ...findings.map((finding) => `- ${describeFinding(finding)}`),
+    "Usually another selector is needed: look at the other entries with compare_entries, and propose again.",
+    `Only when you have seen that the website really is like this, propose the same selectors with "confirmed": ${JSON.stringify(confirmed)}. The person sees these counts before they approve.`
+  ].join("\n");
+}
+function describeAccepted({ replay, confirmed, entries: entries2 }) {
   const lines = ["Accepted: the marked values came back in a fresh session, and the selectors are saved in the Workflow."];
   if (entries2) {
     lines.push(
       `The List selector found ${entries2.found} entries on the first page; ${entries2.counted} were counted while recording. If that is far apart, it takes in something else, or misses entries.`
     );
   }
+  if (confirmed.length) lines.push("As you confirmed, and the person will see:", ...confirmed.map((finding) => `- ${describeFinding(finding)}`));
   return [...lines, `Items read for the check: ${replay.items.length}. Next: watch_replay.`].join("\n");
 }
 function describeRefusal(outcome) {
   switch (outcome.status) {
+    case "unconfirmed":
+      return describeQuestion(outcome);
     case "not-the-marks":
       return `Refused: give exactly one selector for each mark, and no other.
 ${outcome.problems.join("\n")}
@@ -4816,9 +5045,9 @@ Workflow file: ${folder.workflowFile}`;
     return describeComparison(folder.recording(), comparison);
   }
   /** Checks the agent's selectors, and keeps them in the Workflow only when the marked values come back. */
-  async proposeSelectors(id, proposal, signal) {
+  async proposeSelectors(id, { proposal, confirmed, signal }) {
     const { folder } = this.find(id);
-    const outcome = await checkProposal(folder, proposal, { signal });
+    const outcome = await checkProposal(folder, proposal, { signal, confirmed });
     if (outcome.status !== "accepted") throw new Refusal(describeRefusal(outcome));
     return `${describeAccepted(outcome)}
 ${sampleOf(outcome.replay.items)}`;
@@ -4840,7 +5069,8 @@ ${sampleOf(outcome.replay.items)}`;
     if (!watched.replay.ok) {
       throw new Refusal("The Watch replay did not give the marked values, so this Workflow is not ready for approval. Record it again.");
     }
-    const question = { kind: "workflow", recording: folder.recording(), replay: watched.replay };
+    const { replay } = watched;
+    const question = { kind: "workflow", recording: folder.recording(), replay, findings: findingsToApprove(folder, replay) };
     if (!await this.opts.person.approves(question, signal)) return false;
     if (hashWorkflow(this.find(id).workflow) !== version) {
       throw new Refusal("The Workflow changed while the person was deciding, so the approval does not count.");
@@ -5073,14 +5303,15 @@ function addSelectorTools(server, toolbox) {
   server.registerTool(
     "propose_selectors",
     {
-      description: "Proposes how the marked List and Fields are found, before the person approves: exactly one selector each, as standard CSS or as xpath/ followed by an XPath expression. A Replay in a fresh hidden session checks them, and they are saved only when the marked values come back. Afterwards the Watch replay is needed again.",
+      description: "Proposes how the marked List and Fields are found, before the person approves: exactly one selector each, as standard CSS or as xpath/ followed by an XPath expression. A Replay in a fresh hidden session checks them, and they are saved only when the marked values come back. It also counts, over all entries, Fields that are mostly empty or read from another part of the entry, and entries outside the List: then it asks you first. Afterwards the Watch replay is needed again.",
       inputSchema: Proposal.extend({
         id: WorkflowId.shape.id,
         list: Proposal.shape.list.describe("Finds every entry of the List and nothing else. Leave it out when no List was marked"),
-        fields: Proposal.shape.fields.describe("One for each marked Field. In the List it is looked up inside the entry (:scope is the entry itself), else in the page")
+        fields: Proposal.shape.fields.describe("One for each marked Field. In the List it is looked up inside the entry (:scope is the entry itself), else in the page"),
+        confirmed: z13.array(Confirmation).optional().describe("Only after this tool asked about these same selectors: what it found that you have seen is how the website is")
       })
     },
-    ({ id, ...proposal }) => run("checking the proposed selectors", (signal) => toolbox.desk.workflows.proposeSelectors(id, proposal, signal))
+    ({ id, confirmed, ...proposal }) => run("checking the proposed selectors", (signal) => toolbox.desk.workflows.proposeSelectors(id, { proposal, confirmed, signal }))
   );
 }
 function addApprovalTools(server, toolbox) {
@@ -5226,10 +5457,17 @@ function nextPageSection(recording, replay) {
   const warning = others.size ? `<p class="warning">It leaves the website you recorded (${escapeHtml(home)}) for: ${escapeHtml([...others].join(", "))}.</p>` : "";
   return `${warning}<p>${says}</p><p>In the Watch replay it went to:</p><ul>${visited}</ul>`;
 }
-function workflowQuestion({ recording, replay }) {
+function findingsSection(findings) {
+  if (!findings.length) return "";
+  const lines = findings.map((finding) => `<li>${escapeHtml(describeFinding(finding))}</li>`).join("");
+  return `<h2>Check this before you approve</h2>
+<div class="warning"><p>This stood out in the entries. Look at the Items below, or at the website, to see whether it is right.</p><ul>${lines}</ul></div>`;
+}
+function workflowQuestion({ recording, replay, findings }) {
   const problem = replay.error ? `<p class="warning">${escapeHtml(replay.error)}</p>` : "";
   return `<h1>Does this Workflow do what you want?</h1>
 <p>It starts at <code>${escapeHtml(recording.startUrl)}</code>.</p>${problem}
+${findingsSection(findings)}
 <h2>Next page</h2>${nextPageSection(recording, replay)}
 <h2>Items collected: ${replay.items.length}</h2>${itemsTable(replay.items)}`;
 }

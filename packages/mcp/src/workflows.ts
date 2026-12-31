@@ -4,11 +4,13 @@ import {
   compareEntries,
   compileRecording,
   describeReplay,
+  findingsToApprove,
   findRecording,
   hashWorkflow,
   listRecordings,
   replayRecording,
   runUnattendedTest,
+  type Confirmation,
   type Item,
   type Proposal,
   type RecordingFolder,
@@ -30,6 +32,13 @@ export interface WorkflowsOptions {
   person: Person;
   /** Hides the Watch replay too. For tests. */
   headless: boolean;
+}
+
+export interface ProposalToCheck {
+  proposal: Proposal;
+  /** What the agent was asked about these selectors, and says is how the website is. */
+  confirmed?: Confirmation[] | undefined;
+  signal: AbortSignal;
 }
 
 export class Workflows {
@@ -63,9 +72,9 @@ export class Workflows {
   }
 
   /** Checks the agent's selectors, and keeps them in the Workflow only when the marked values come back. */
-  async proposeSelectors(id: string, proposal: Proposal, signal: AbortSignal): Promise<string> {
+  async proposeSelectors(id: string, { proposal, confirmed, signal }: ProposalToCheck): Promise<string> {
     const { folder } = this.find(id);
-    const outcome = await checkProposal(folder, proposal, { signal });
+    const outcome = await checkProposal(folder, proposal, { signal, confirmed });
     if (outcome.status !== "accepted") throw new Refusal(describeRefusal(outcome));
     return `${describeAccepted(outcome)}\n${sampleOf(outcome.replay.items)}`;
   }
@@ -89,7 +98,8 @@ export class Workflows {
     if (!watched.replay.ok) {
       throw new Refusal("The Watch replay did not give the marked values, so this Workflow is not ready for approval. Record it again.");
     }
-    const question = { kind: "workflow" as const, recording: folder.recording(), replay: watched.replay };
+    const { replay } = watched;
+    const question = { kind: "workflow" as const, recording: folder.recording(), replay, findings: findingsToApprove(folder, replay) };
     if (!(await this.opts.person.approves(question, signal))) return false;
     if (hashWorkflow(this.find(id).workflow) !== version) {
       throw new Refusal("The Workflow changed while the person was deciding, so the approval does not count.");

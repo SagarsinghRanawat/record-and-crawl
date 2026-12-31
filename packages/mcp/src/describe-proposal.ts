@@ -1,6 +1,7 @@
 /** What came of comparing entries and of checking a Proposal, in words the agent can act on. */
 import { assertNever } from "@webcrawler/dsl";
 import { describeReplay, MAX_MARKUP, type EntriesComparison, type MarkedMarkup, type ProposalOutcome, type Recording } from "@webcrawler/recordings";
+import { describeFinding } from "./describe-finding.js";
 import { asWebsiteData, MAX_QUOTE, withinSize } from "./website-data.js";
 
 type Accepted = Extract<ProposalOutcome, { status: "accepted" }>;
@@ -73,18 +74,32 @@ function fieldLines({ name, count, places }: FieldMarkup): string[] {
   ]);
 }
 
-export function describeAccepted({ replay, entries }: Accepted): string {
+/** Only names of marks and counts, nothing the website wrote. */
+function describeQuestion({ findings }: Extract<Refused, { status: "unconfirmed" }>): string {
+  const confirmed = findings.map((finding) => (finding.kind === "outside-list" ? { kind: finding.kind } : { kind: finding.kind, field: finding.field }));
+  return [
+    `Not saved yet: the marked values came back, but this stands out in the entries. ${UNCHANGED}`,
+    ...findings.map((finding) => `- ${describeFinding(finding)}`),
+    "Usually another selector is needed: look at the other entries with compare_entries, and propose again.",
+    `Only when you have seen that the website really is like this, propose the same selectors with "confirmed": ${JSON.stringify(confirmed)}. The person sees these counts before they approve.`,
+  ].join("\n");
+}
+
+export function describeAccepted({ replay, confirmed, entries }: Accepted): string {
   const lines = ["Accepted: the marked values came back in a fresh session, and the selectors are saved in the Workflow."];
   if (entries) {
     lines.push(
       `The List selector found ${entries.found} entries on the first page; ${entries.counted} were counted while recording. If that is far apart, it takes in something else, or misses entries.`,
     );
   }
+  if (confirmed.length) lines.push("As you confirmed, and the person will see:", ...confirmed.map((finding) => `- ${describeFinding(finding)}`));
   return [...lines, `Items read for the check: ${replay.items.length}. Next: watch_replay.`].join("\n");
 }
 
 export function describeRefusal(outcome: Refused): string {
   switch (outcome.status) {
+    case "unconfirmed":
+      return describeQuestion(outcome);
     case "not-the-marks":
       return `Refused: give exactly one selector for each mark, and no other.\n${outcome.problems.join("\n")}\n${UNCHANGED}`;
     case "not-standard":

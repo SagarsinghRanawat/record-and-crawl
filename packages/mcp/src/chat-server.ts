@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { Proposal } from "@webcrawler/recordings";
+import { Confirmation, Proposal } from "@webcrawler/recordings";
 import { startWebServer, type WebServer } from "@webcrawler/web";
 import { z } from "zod";
 import { Attempts, MAX_ACTIONS, type MarkRequest } from "./attempt.js";
@@ -255,14 +255,19 @@ function addSelectorTools(server: McpServer, toolbox: Toolbox): void {
     "propose_selectors",
     {
       description:
-        "Proposes how the marked List and Fields are found, before the person approves: exactly one selector each, as standard CSS or as xpath/ followed by an XPath expression. A Replay in a fresh hidden session checks them, and they are saved only when the marked values come back. Afterwards the Watch replay is needed again.",
+        "Proposes how the marked List and Fields are found, before the person approves: exactly one selector each, as standard CSS or as xpath/ followed by an XPath expression. A Replay in a fresh hidden session checks them, and they are saved only when the marked values come back. It also counts, over all entries, Fields that are mostly empty or read from another part of the entry, and entries outside the List: then it asks you first. Afterwards the Watch replay is needed again.",
       inputSchema: Proposal.extend({
         id: WorkflowId.shape.id,
         list: Proposal.shape.list.describe("Finds every entry of the List and nothing else. Leave it out when no List was marked"),
         fields: Proposal.shape.fields.describe("One for each marked Field. In the List it is looked up inside the entry (:scope is the entry itself), else in the page"),
+        confirmed: z
+          .array(Confirmation)
+          .optional()
+          .describe("Only after this tool asked about these same selectors: what it found that you have seen is how the website is"),
       }),
     },
-    ({ id, ...proposal }) => run("checking the proposed selectors", (signal) => toolbox.desk.workflows.proposeSelectors(id, proposal, signal)),
+    ({ id, confirmed, ...proposal }) =>
+      run("checking the proposed selectors", (signal) => toolbox.desk.workflows.proposeSelectors(id, { proposal, confirmed, signal })),
   );
 }
 

@@ -7,7 +7,7 @@
  *   check.json           the result of the Unattended test
  *   replay.json          the result of the last Replay
  *   approval.json        the person's approval of one exact version of the Workflow
- *   proposal.json        which exact version of the Workflow has the selectors of an accepted Proposal
+ *   proposal.json        which exact version of the Workflow has the selectors of an accepted Proposal, and what the agent was asked
  *   records.json         the Items of the last Unattended test or Replay
  *   snapshots/NNNN.html  trimmed page at each action
  *   screenshots/NNNN.png page right after each action
@@ -23,6 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { FIELD_SCHEMAS, formatIssues, validateWorkflow, validateRequestIdentity, type Workflow, type RequestIdentity } from "@webcrawler/dsl";
+import type { EntryFinding } from "@webcrawler/executor";
 import { z } from "zod";
 import { Recording } from "./recording.js";
 
@@ -85,8 +86,20 @@ type VersionStamp = z.infer<typeof VersionStamp>;
 export const Approval = VersionStamp;
 export type Approval = VersionStamp;
 
-/** The agent's accepted Proposal (proposal.ts). Its selectors are in the Workflow; this says in which exact version. */
-export const ProposalRecord = z.object({ accepted: VersionStamp });
+const counts = { count: z.int().min(0), of: z.int().min(1) };
+const SavedFinding: z.ZodType<EntryFinding> = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("empty-field"), field: z.string(), ...counts }),
+  z.object({ kind: z.literal("other-part"), field: z.string(), ...counts }),
+  z.object({ kind: z.literal("outside-list"), ...counts }),
+]);
+
+/** What became of the agent's Proposals (proposal.ts). It holds nothing from the website. */
+export const ProposalRecord = z.object({
+  /** The accepted one. Its selectors are in the Workflow; this says in which exact version, and what the agent confirmed. */
+  accepted: VersionStamp.extend({ confirmed: z.array(SavedFinding).default([]) }).optional(),
+  /** What the agent was asked last, and the version the Workflow would have with the selectors it was asked about. */
+  asked: VersionStamp.extend({ findings: z.array(SavedFinding) }).optional(),
+});
 export type ProposalRecord = z.infer<typeof ProposalRecord>;
 
 /** Tells one version of a Workflow from any other. */
@@ -152,10 +165,12 @@ export interface RecordingFolder {
   isApproved(): boolean;
   /** Keeps the person's approval of `workflow`. */
   saveApproval(workflow: Workflow): void;
-  /** The accepted Proposal. It may be of an earlier version of the Workflow. */
+  /** The accepted Proposal and the last question. Each may be of another version of the Workflow than the saved one. */
   proposal(): ProposalRecord | undefined;
-  /** Keeps that `workflow` has the selectors of an accepted Proposal. */
-  saveAcceptedProposal(workflow: Workflow): void;
+  /** Keeps that `workflow` has the selectors of an accepted Proposal, and what the agent confirmed. Ends the question. */
+  saveAcceptedProposal(workflow: Workflow, confirmed: EntryFinding[]): void;
+  /** Keeps what the agent is asked about `proposed`, a Workflow that is not saved. */
+  saveProposalQuestion(proposed: Workflow, findings: EntryFinding[]): void;
   /** The Items of the last Unattended test or Replay. */
   items(): Item[];
   saveItems(items: Item[]): void;
@@ -319,7 +334,9 @@ export function openRecordingFolder(dir: string): RecordingFolder {
     isApproved: () => isApproved(abs),
     saveApproval: (workflow) => void save(abs, FILES.approval, stampOf(workflow)),
     proposal: () => optional(FILES.proposal),
-    saveAcceptedProposal: (workflow) => void save(abs, FILES.proposal, { accepted: stampOf(workflow) }),
+    saveAcceptedProposal: (workflow, confirmed) => void save(abs, FILES.proposal, { accepted: { ...stampOf(workflow), confirmed } }),
+    saveProposalQuestion: (proposed, findings) =>
+      void save(abs, FILES.proposal, { ...optional(FILES.proposal), asked: { ...stampOf(proposed), findings } }),
     items: () => optional(FILES.items) ?? [],
     saveItems: (items) => void save(abs, FILES.items, items),
     prepareForCapture: () => makeCaptureFolders(abs),

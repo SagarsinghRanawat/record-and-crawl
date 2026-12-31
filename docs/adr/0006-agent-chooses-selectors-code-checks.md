@@ -17,6 +17,11 @@ JSON and gives the result by a deterministic path. It gets no rules for one webs
   ever having been checked.
 - **What the code checks**: it replays the Workflow with the proposed selectors, hidden, in a fresh session. They are saved
   only when the marked values come back; otherwise the Workflow stays as it was and the agent is told why.
+- **Every entry counts**: values that repeat do not show that a selector fits, because the same wrong link comes back each
+  time. So the check also counts the entries where a Field is empty, where it is read from another part of the entry than in
+  the marked ones, and those outside the part of the page with the marked ones. "Part" is decided from the marked entries and
+  the structure of each entry, never from a kind of element. The code cannot know whether the website is like that, so it asks:
+  the agent confirms the exact findings for those selectors, and the person sees them, with their counts, before approving.
 - **Approval stays with the person** ([ADR 0005](0005-chat-agent-records-workflows.md)): an accepted Proposal makes a new version of the Workflow, which needs a new Watch
   replay. An approved Workflow takes no Proposal.
 

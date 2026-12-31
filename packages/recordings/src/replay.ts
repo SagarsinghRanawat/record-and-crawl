@@ -12,8 +12,8 @@
  */
 import { compileDraft } from "@webcrawler/compiler";
 import { formatIssues, validateWorkflow, type Workflow, type WorkflowStep } from "@webcrawler/dsl";
-import { compareWithGolden, StepError, replayWorkflow as replayInExecutor, type EndReason, type GoldenReport, type ReplayEvent, type ReplayOptions, type Selector } from "@webcrawler/executor";
-import { hashWorkflow, PLACEHOLDER_MARKET, type Item, type RecordingFolder } from "./folder.js";
+import { compareWithGolden, StepError, replayWorkflow as replayInExecutor, type EndReason, type GoldenReport, type ReplayEvent, type ReplayOptions, type ReplayResult, type Selector } from "@webcrawler/executor";
+import { hashWorkflow, PLACEHOLDER_MARKET, type Item, type ProposalRecord, type RecordingFolder } from "./folder.js";
 import type { Recording } from "./recording.js";
 
 export interface ReplayRecordingOptions {
@@ -36,6 +36,9 @@ export interface ReplayRecordingOptions {
   /** Stops it; the Items found so far are kept. */
   signal?: AbortSignal;
 }
+
+/** With `readPaths`, the comparison with the marked values covers every entry: only for checking selectors. */
+type ComparingOptions = ReplayRecordingOptions & { readPaths?: boolean };
 
 /** What an Unattended test or a Replay did, in plain words. `describeReplay` turns it into lines for a person. */
 export interface ReplaySummary {
@@ -116,7 +119,9 @@ export async function replayRecording(folder: RecordingFolder, opts: ReplayRecor
     workflow = folder.saveWorkflow(compiled.workflow);
     warnings = compiled.warnings;
   }
-  const summary = await replayAndCompare(workflow, recording, opts);
+  // The person approves what the Watch replay shows, so it counts again what the agent was asked about.
+  const readPaths = opts.watch === true && acceptedProposal(folder, workflow) !== undefined;
+  const summary = await replayAndCompare(workflow, recording, { ...opts, readPaths });
   dropStaleSelectors(folder, summary);
   summary.warnings = [...warnings, ...summary.warnings];
   if (!summary.endReason) return summary;
@@ -137,7 +142,7 @@ export async function replayRecording(folder: RecordingFolder, opts: ReplayRecor
  * A Replay of a Workflow kept outside a Recording folder, such as a file passed to the CLI. With `comparedWith`, its
  * Items are compared with that Recording's marked values. Nothing is saved.
  */
-type ReplayWorkflowOptions = ReplayRecordingOptions & { comparedWith?: Recording };
+type ReplayWorkflowOptions = ComparingOptions & { comparedWith?: Recording };
 
 export function replayWorkflow(workflow: Workflow, opts: ReplayWorkflowOptions = {}): Promise<ReplaySummary> {
   return replayAndCompare(workflow, opts.comparedWith, opts);
@@ -184,6 +189,12 @@ function failed(error: string, warnings: string[] = []): ReplaySummary {
 /** True when the Replay found the marked rows, so the selectors it used are the right ones. */
 const hasMarkedItems = ({ comparison }: ReplaySummary): boolean => !!comparison?.ok && comparison.checked > 0;
 
+/** The accepted Proposal of exactly this version of the Workflow. */
+export function acceptedProposal(folder: RecordingFolder, workflow: Workflow): ProposalRecord["accepted"] {
+  const accepted = folder.proposal()?.accepted;
+  return accepted?.workflowHash === hashWorkflow(workflow) ? accepted : undefined;
+}
+
 /** True while the folder's Workflow may still change: nobody has approved it, or edited it since this version. */
 function isStillDraft(folder: RecordingFolder, version: Workflow): boolean {
   const saved = folder.workflow();
@@ -197,7 +208,10 @@ function dropStaleSelectors(folder: RecordingFolder, summary: ReplaySummary): vo
   if (!hasMarkedItems(summary) || !isStillDraft(folder, workflow)) return;
   const stale = new Set(staleSelectors.map((selector) => JSON.stringify(selector)));
   const strategies = workflow.strategies.map((strategy) => ({ ...strategy, steps: withoutSelectors(strategy.steps, stale) }));
+  const accepted = acceptedProposal(folder, workflow);
   summary.workflow = folder.saveWorkflow({ ...workflow, strategies });
+  // A Proposal gives one selector each, and a step keeps its last one: the new version still has all of them.
+  if (accepted) folder.saveAcceptedProposal(summary.workflow, accepted.confirmed);
 }
 
 /** The same steps without the `stale` selectors (as JSON). A step always keeps at least one. */
@@ -224,7 +238,7 @@ interface ReplayProgress {
 }
 
 /** The executor's options for these, counting pages and Items into `progress` as the events come in. */
-function executorOptions(opts: ReplayRecordingOptions, progress: ReplayProgress): ReplayOptions {
+function executorOptions(opts: ComparingOptions, progress: ReplayProgress): ReplayOptions {
   const replayOpts: ReplayOptions = {
     headless: opts.headless ?? !opts.watch,
     onEvent: (e) => {
@@ -241,6 +255,7 @@ function executorOptions(opts: ReplayRecordingOptions, progress: ReplayProgress)
   if (opts.maxItems !== undefined) replayOpts.maxItems = opts.maxItems;
   if (opts.channel) replayOpts.channel = opts.channel;
   if (opts.watch) replayOpts.watch = true;
+  if (opts.readPaths) replayOpts.readPaths = true;
   if (opts.signal) replayOpts.signal = opts.signal;
   return replayOpts;
 }
@@ -257,13 +272,14 @@ function endedText(ended: EndReason, lastPageWhy: string, maxItems: number | und
 }
 
 /** Compares the summary's Items with the Recording's marked values, and fails the summary when they differ. */
-function compareWithMarked(summary: ReplaySummary, workflow: Workflow, recording: Recording): void {
+function compareWithMarked(summary: ReplaySummary, recording: Recording, { workflow, paths }: { workflow: Workflow; paths: ReplayResult["paths"] }): void {
   // With no Items there is nothing to compare: the "No items extracted" warning stands in for the comparison.
   if (!summary.items.length) return;
   // The marked Items are the first of the List, in order: a Replay cut off before the last of them cannot have it.
   const golden = summary.capped ? recording.golden.slice(0, summary.items.length) : recording.golden;
   summary.comparison = compareWithGolden(workflow, {
     items: summary.items,
+    paths,
     golden,
     baseUrl: recording.annotations.list?.pageUrl ?? recording.finalUrl,
   });
@@ -276,7 +292,7 @@ function compareWithMarked(summary: ReplaySummary, workflow: Workflow, recording
 async function replayAndCompare(
   workflow: Workflow,
   recording: Recording | undefined,
-  opts: ReplayRecordingOptions,
+  opts: ComparingOptions,
 ): Promise<ReplaySummary> {
   const progress: ReplayProgress = { pages: 1, pageUrls: [], found: 0, lastPageWhy: "" };
   let result: Awaited<ReturnType<typeof replayInExecutor>>;
@@ -299,6 +315,6 @@ async function replayAndCompare(
     staleSelectors: result.staleSelectors,
     workflow,
   };
-  if (recording) compareWithMarked(summary, workflow, recording);
+  if (recording) compareWithMarked(summary, recording, { workflow, paths: result.paths });
   return summary;
 }

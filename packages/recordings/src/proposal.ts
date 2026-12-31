@@ -1,15 +1,15 @@
 /**
  * An agent's Proposal: which selectors find the List and the Fields that were marked, and nothing else (ADR 0006). The
- * check replays the Workflow with them in a fresh session, and keeps them only when the marked values come back. Until
- * then nothing in the Recording folder changes.
+ * check replays the Workflow with them in a fresh session, and keeps them only when the marked values come back and nothing
+ * stands out in the other entries, or the agent confirms that the website is like that. Until then the Workflow stays.
  */
 import type { Workflow } from "@webcrawler/dsl";
-import { findNonStandardSelectors, type ReplayEvent } from "@webcrawler/executor";
+import { findNonStandardSelectors, isWorthAsking, type EntryFinding, type ReplayEvent } from "@webcrawler/executor";
 import { z } from "zod";
 import { hashWorkflow, type RecordingFolder } from "./folder.js";
 import { listWaitId, withSelectors } from "./proposed-workflow.js";
 import type { Annotations, Recording } from "./recording.js";
-import { replayWorkflow, unattendedItemLimit, type ReplaySummary } from "./replay.js";
+import { acceptedProposal, replayWorkflow, unattendedItemLimit, type ReplaySummary } from "./replay.js";
 
 const ProposedSelector = z.string().min(1).max(1000);
 
@@ -22,9 +22,22 @@ export const Proposal = z.strictObject({
 });
 export type Proposal = z.infer<typeof Proposal>;
 
+/** Names one finding the agent was asked about, as its answer that the website is like that. */
+export const Confirmation = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("empty-field"), field: z.string() }),
+  z.strictObject({ kind: z.literal("other-part"), field: z.string() }),
+  z.strictObject({ kind: z.literal("outside-list") }),
+]);
+export type Confirmation = z.infer<typeof Confirmation>;
+
 export type ProposalOutcome =
-  /** Saved in the Workflow. `entries`: what the List selector found on the first page, beside the count while recording. */
-  | { status: "accepted"; replay: ReplaySummary; entries?: { found: number; counted: number } }
+  /** Saved in the Workflow. `confirmed`: what stands out in its entries, as the agent confirmed. `entries`: what the List selector found on the first page, beside the count while recording. */
+  | { status: "accepted"; replay: ReplaySummary; confirmed: EntryFinding[]; entries?: { found: number; counted: number } }
+  /**
+   * The marked values came back, but this stands out in the other entries. A question, not a failure: the same Proposal is
+   * accepted when the agent confirms all of it.
+   */
+  | { status: "unconfirmed"; findings: EntryFinding[] }
   /** It does not have exactly one selector for each mark. */
   | { status: "not-the-marks"; problems: string[] }
   | { status: "not-standard"; selectors: string[] }
@@ -40,11 +53,13 @@ export type ProposalOutcome =
 
 type Refused = Exclude<ProposalOutcome, { status: "accepted" }>;
 /** The marked values came back. Nothing is saved yet. */
-type Passed = Omit<Extract<ProposalOutcome, { status: "accepted" }>, "status"> & { status: "passed" };
+type Passed = Omit<Extract<ProposalOutcome, { status: "accepted" }>, "status" | "confirmed"> & { status: "passed" };
 
 const STOPPED: Refused = { status: "replay-failed", error: "It was stopped." };
 
 export interface CheckProposalOptions {
+  /** Counts only for what the agent was asked about these same selectors. */
+  confirmed?: readonly Confirmation[] | undefined;
   signal?: AbortSignal;
   /** Called with each thing the Replay reports. */
   onEvent?: (e: ReplayEvent) => void;
@@ -77,8 +92,45 @@ export async function checkProposal(
   if (folder.isApproved()) return { status: "approved" };
   const current = folder.workflow();
   if (!current || hashWorkflow(current) !== hashWorkflow(workflow)) return { status: "changed" };
-  folder.saveAcceptedProposal(folder.saveWorkflow(proposed));
-  return { ...checked, status: "accepted" };
+  const findings = checked.replay.comparison?.findings?.filter(isWorthAsking) ?? [];
+  if (!isConfirmed(findings, { folder, proposed, confirmed: opts.confirmed ?? [] })) {
+    folder.saveProposalQuestion(proposed, findings);
+    return { status: "unconfirmed", findings };
+  }
+  folder.saveAcceptedProposal(folder.saveWorkflow(proposed), findings);
+  return { ...checked, status: "accepted", confirmed: findings };
+}
+
+interface Answered {
+  folder: RecordingFolder;
+  proposed: Workflow;
+  confirmed: readonly Confirmation[];
+}
+
+/** True when the agent was asked about each finding, for these selectors, and has confirmed it. */
+function isConfirmed(findings: readonly EntryFinding[], { folder, proposed, confirmed }: Answered): boolean {
+  const asked = folder.proposal()?.asked;
+  const askedNow = asked?.workflowHash === hashWorkflow(proposed) ? asked.findings : [];
+  return findings.every((finding) => [askedNow, confirmed].every((all) => all.some((other) => isSameFinding(finding, other))));
+}
+
+const isSameFinding = (a: Confirmation, b: Confirmation): boolean =>
+  a.kind === b.kind && ("field" in a ? a.field : undefined) === ("field" in b ? b.field : undefined);
+
+/**
+ * What the person should know before approving, with the counts of the Watch replay they saw: all that the agent confirmed,
+ * and anything else that would have been asked about.
+ */
+export function findingsToApprove(folder: RecordingFolder, watched: ReplaySummary): EntryFinding[] {
+  const workflow = folder.workflow();
+  const confirmed = (workflow && acceptedProposal(folder, workflow)?.confirmed) ?? [];
+  const found = watched.comparison?.findings ?? [];
+  const isKnown = (finding: EntryFinding) => confirmed.some((other) => isSameFinding(finding, other));
+  const gone = confirmed.filter((finding) => !found.some((other) => isSameFinding(finding, other)));
+  return [
+    ...found.filter((finding) => isKnown(finding) || isWorthAsking(finding)),
+    ...gone.map((finding) => ({ ...finding, count: 0, of: watched.items.length })),
+  ];
 }
 
 /** What is missing from the Proposal, or in it without being marked. */
@@ -107,6 +159,7 @@ async function replayProposed(proposed: Workflow, { folder, recording, opts }: C
   let found: number | undefined;
   const replay = await replayWorkflow(proposed, {
     ...opts,
+    readPaths: true,
     comparedWith: recording,
     maxItems: folder.metadata()?.agent?.maxItems ?? unattendedItemLimit(recording),
     onEvent: (e) => {
