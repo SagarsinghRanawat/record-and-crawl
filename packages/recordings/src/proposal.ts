@@ -97,9 +97,10 @@ export async function checkProposal(
     (headless) => replayProposed(proposed, { folder, recording, opts: { ...opts, headless } }),
     opts.headless,
   );
-  if (folder.isApproved()) return { status: "approved" };
+  const opened = checked.openedWindow && { openedWindow: true as const };
+  if (folder.isApproved()) return { status: "approved", ...opened };
   const current = folder.workflow();
-  if (!current || hashWorkflow(current) !== hashWorkflow(workflow)) return { status: "changed" };
+  if (!current || hashWorkflow(current) !== hashWorkflow(workflow)) return { status: "changed", ...opened };
   if (checked.status !== "passed") {
     if (isFailedProposal(checked)) folder.saveFailedProposal();
     return checked;

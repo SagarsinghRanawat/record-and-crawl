@@ -171,6 +171,14 @@ describe("failed proposals are counted in the Recording folder", () => {
     expect(folder.proposal()).toEqual({ failed: 3 });
   });
 
+  it("still says a window was opened when the approval arrives during the check there", async () => {
+    const folder = fresh();
+    const refusing = JSON.stringify(folder.workflow()).replaceAll(`${site.url}/announcements"`, `${site.url}/refused-once?visit=late"`);
+    const workflow = folder.saveWorkflow(JSON.parse(refusing));
+    const outcome = await checkProposal(folder, GOOD, { headless: true, onEvent: () => folder.saveApproval(workflow) });
+    expect(outcome).toEqual({ status: "approved", openedWindow: true });
+  });
+
   it("does not count a website that does not answer, which is visited a second time", async () => {
     const folder = fresh();
     const unanswered = JSON.stringify(folder.workflow()).replaceAll(`${site.url}/announcements"`, 'http://127.0.0.1:1/"');
