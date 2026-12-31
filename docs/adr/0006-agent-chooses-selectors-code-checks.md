@@ -25,9 +25,14 @@ JSON and gives the result by a deterministic path. It gets no rules for one webs
   the agent confirms the exact findings for those selectors, and the person sees them, with their counts, before approving.
 - **A refusal by the website is not the selectors' fault**: a website may refuse only hidden browsers, so the check is
   made once more in a visible window, and its refusal there is reported as such.
+- **A Recording made with an agent needs an accepted Proposal**: without one for exactly this version, the person is not
+  asked to approve. So the recorder leaves its rules for tables (a cell's column, the column headers) out of such a
+  Recording. They stay for Recordings a person makes on the command line, which have no agent, and are not extended.
+  Without the rules the recorder cannot always tell which value of the second marked entry belongs to a Field; it then
+  saves none, and the check does not ask for it.
 - **Three failed proposals end it**: the count is kept with the Recording, and the agent is told to stop and tell the
-  person. While the last proposal failed and none was accepted, the person is not asked to approve: the automatic
-  selectors never stand in silently.
+  person. A Recording a person made is approved without a Proposal, but not while the last one failed and none was
+  accepted: the automatic selectors never stand in silently.
 - **Approval stays with the person** ([ADR 0005](0005-chat-agent-records-workflows.md)): an accepted Proposal makes a new version of the Workflow, which needs a new Watch
   replay. An approved Workflow takes no Proposal.
 

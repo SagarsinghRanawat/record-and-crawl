@@ -34,6 +34,8 @@
   // The Field rules come from the format package (dsl `fieldRules()`), so a key accepted here is accepted in the
   // Workflow. Without them (no recorder session) every key is refused.
   const FIELDS = CFG.fields || { customKeyPattern: "(?!)", reserved: [], filingsFields: [], requiredFilingsFields: [], extraInfoPrefix: "", defaultDedupeKeys: [] };
+  /** An agent chooses the selectors afterwards (ADR 0006): the rules made for tables are then off. */
+  const AGENT_CHOOSES = CFG.agentChoosesSelectors === true;
   const CUSTOM_KEY = new RegExp(FIELDS.customKeyPattern);
   const HOST_ID = "__wc-overlay-host";
   const MAX_TEXT = 80;
@@ -273,7 +275,7 @@
     const tag = el.tagName.toLowerCase();
     Array.from(el.classList).filter(stableToken).forEach((c) => push(`${tag}.${cssEscape(c)}`));
     Array.from(el.classList).filter(stableToken).forEach((c) => push(`.${cssEscape(c)}`));
-    const column = columnSelector(el, scopeEl, attribute);
+    const column = AGENT_CHOOSES ? null : columnSelector(el, scopeEl, attribute);
     // Nothing looser may follow it: a row without this value must give no value, not one from another column.
     if (column && findsOnly(column, (found) => found.contains(el))) return [...out, [column]];
     Array.from(el.attributes)
@@ -282,6 +284,16 @@
     push(tag);
     PATH_FORMS.forEach((form) => push(cssPath(el, scopeEl, form)));
     return out;
+  }
+
+  /** The element of the other marked entry that holds the same Field as `el`. Null when none is there, or none is sure. */
+  function inOtherEntry(el, { item, other }, selectors) {
+    if (el === item) return other;
+    const found = selectors.map(([selector]) => other.querySelector(selector));
+    if (!AGENT_CHOOSES) return found[0];
+    // A loose selector, such as a tag, can find another value here. Saved as a marked value, no right selector could give it.
+    const samePlace = other.querySelector(`:scope > ${positionPath(el, item)}`);
+    return found.every((candidate) => candidate === samePlace) ? samePlace : null;
   }
 
   function nearLabel(el) {
@@ -709,7 +721,7 @@
     };
 
     const best = usable(inContainer(PATH_FORMS[0]));
-    const byHeaders = best.map((s) => headerSelector(Array.from(document.querySelectorAll(s)))).find(Boolean);
+    const byHeaders = !AGENT_CHOOSES && best.map((s) => headerSelector(Array.from(document.querySelectorAll(s)))).find(Boolean);
     // Nothing looser after the headers: when no table has them, a position could silently give another table's rows.
     return byHeaders ? [...best, byHeaders] : usable([...PATH_FORMS.flatMap(inContainer), ...shared]);
   }
@@ -817,8 +829,10 @@
       mark.relativeSelectors = relativeSelectors(el, inItem, attribute);
       if (!mark.relativeSelectors.length && el !== inItem.item) mark.relativeSelectors = [[cssPath(el, inItem.item)]];
       if (el === inItem.item) mark.relativeSelectors = []; // the item element itself
-      // Golden value for the other marked item, read through the relative selector.
-      const otherEl = el === inItem.item ? inItem.other : mark.relativeSelectors[0] && inItem.other.querySelector(mark.relativeSelectors[0][0]);
+      // Golden value for the other marked item. When nothing is found there, the item has none (null), except in an agent's
+      // Recording: its selectors are not chosen yet, so that is only not known.
+      const otherEl = inOtherEntry(el, inItem, mark.relativeSelectors);
+      if (!otherEl && !AGENT_CHOOSES) mark.otherItemRawValue = null;
       if (otherEl) mark.otherItemRawValue = attribute ? otherEl.getAttribute(attribute) : visibleText(otherEl);
     }
     return mark;

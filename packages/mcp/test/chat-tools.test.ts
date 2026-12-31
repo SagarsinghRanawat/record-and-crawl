@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
 import { listRecordings, openRecordingFolder, type RecordingFolder } from "@webcrawler/recordings";
-import { openChat, refOf, refOnceShown, type Chat } from "./chat.js";
+import { openChat, proposeAndWatch, refOf, refOnceShown, type Chat, type Selectors } from "./chat.js";
 
 // The longest of these records a Workflow and replays it three times: over a minute on a busy Windows or Mac.
 vi.setConfig({ testTimeout: 180_000 });
@@ -40,6 +40,9 @@ const onlyFolder = (): RecordingFolder => {
 const otherWebsite = () => site.url.replace("127.0.0.1", "localhost");
 const searchPage = () => `${site.url}/search-notices?partner=${encodeURIComponent(`${otherWebsite()}/notices`)}`;
 
+/** For what recordFilings marks. */
+const FILINGS: Selectors = { list: "li.filing", fields: { title: "a.title", published: "time" } };
+
 /** Records the Company filings List, and returns the Workflow's id. */
 async function recordFilings(maxItems = 15): Promise<string> {
   await chat.ok("explore", { url: `${site.url}/markets` });
@@ -63,7 +66,7 @@ describe("from a request to a tested Workflow", () => {
     expect(steps).toContain('Click "Company filings"');
     expect(steps).toContain("Collect title, published");
 
-    const watched = await chat.ok("watch_replay", { id });
+    const watched = await proposeAndWatch(chat, id, FILINGS);
     expect(watched).toContain('{"title":"Interim report 25","published":"2026-11-30"}');
     expect(await chat.ok("request_approval", { id })).toContain("The person approved");
     expect(chat.questions[0]).toContain("Interim report 25");
@@ -121,7 +124,7 @@ describe("from a request to a tested Workflow", () => {
 });
 
 describe("a website that generates its ids and classes anew for every session", () => {
-  it("has them dropped by the Watch replay, and the person approves the Workflow that leaves", async () => {
+  it("is collected with the selectors the agent chose, where the recorder's own find nothing", async () => {
     const url = `${site.url}/announcements`;
     await chat.ok("explore", { url });
     const outline = await chat.ok("start_recording", { url, asked: "the announcements" });
@@ -130,11 +133,15 @@ describe("a website that generates its ids and classes anew for every session", 
     await chat.ok("mark_field", { ref: first, name: "subject" });
     await chat.ok("finish_recording");
     const { id } = onlyFolder();
+    onlyFolder().saveWorkflow({ ...onlyFolder().workflow()!, timeout: 5000 }); // a short wait for what is not there
     const recorded = readFileSync(onlyFolder().workflowFile, "utf8");
     const generatedName = /[#.](tab-\w+)-/.exec(recorded)?.[1]; // an id or a class
     expect(generatedName).toBeDefined();
 
-    expect(await chat.ok("watch_replay", { id })).toContain("Notice of the board meeting");
+    expect(await chat.ok("watch_replay", { id })).toContain("Replaying the Recording failed");
+    expect(await chat.ok("compare_entries", { id })).toContain("The marked entries were found");
+    const chosen = { list: '.active[role="tabpanel"] tr:has(td)', fields: { subject: "td:nth-child(1)" } };
+    expect(await proposeAndWatch(chat, id, chosen)).toContain("Notice of the board meeting");
     expect(readFileSync(onlyFolder().workflowFile, "utf8")).not.toContain(generatedName);
     expect(await chat.ok("request_approval", { id })).toContain("The person approved");
     expect(await chat.ok("unattended_test", { id })).toContain("The Unattended test passed.");
@@ -145,8 +152,7 @@ describe("only the person approves", () => {
   it("runs nothing by itself before they have, and again after the Workflow changed", async () => {
     const id = await recordFilings();
     expect((await chat.call("unattended_test", { id })).text).toContain("has not approved this version");
-    expect((await chat.call("request_approval", { id })).text).toContain("Run the Watch replay first");
-    await chat.ok("watch_replay", { id });
+    await proposeAndWatch(chat, id, FILINGS);
 
     chat.person.presses = "Do not approve";
     expect(await chat.ok("request_approval", { id })).toContain("Not approved");
@@ -162,11 +168,12 @@ describe("only the person approves", () => {
     const { workflowFile } = onlyFolder();
     writeFileSync(workflowFile, readFileSync(workflowFile, "utf8").replace("/markets", "/filings"));
     expect((await chat.call("run_workflow", { id })).text).toContain("has not approved this version");
-    expect((await chat.call("request_approval", { id })).text).toContain("Run the Watch replay first");
+    expect((await chat.call("request_approval", { id })).text).toContain("changed since your proposal was accepted. Call propose_selectors again");
   });
 
   it("asks nobody while the Watch replay does not give the values that were marked", async () => {
     const id = await recordFilings();
+    await proposeAndWatch(chat, id, FILINGS);
     const folder = onlyFolder();
     const recording = folder.recording();
     folder.saveRecording({ ...recording, golden: recording.golden.map((item) => ({ ...item, title: "Another title" })) });
@@ -175,18 +182,19 @@ describe("only the person approves", () => {
     const refused = await chat.call("request_approval", { id });
     expect(refused).toMatchObject({ isError: true });
     expect(refused.text).toContain("did not give the marked values");
+    expect(refused.text).toContain("propose_selectors");
     expect(chat.questions).toEqual([]);
   });
 
   it("asks for a Workflow limited to fewer Items than were marked", async () => {
     const id = await recordFilings(1);
-    await chat.ok("watch_replay", { id });
+    await proposeAndWatch(chat, id, FILINGS);
     expect(await chat.ok("request_approval", { id })).toContain("The person approved");
   });
 
   it("never tells the model where the approval page is, and has no tool that takes an approval", async () => {
     const id = await recordFilings();
-    await chat.ok("watch_replay", { id });
+    await proposeAndWatch(chat, id, FILINGS);
     const answer = await chat.ok("request_approval", { id });
     expect(answer).not.toMatch(/http|127\.0\.0\.1/);
     expect((await chat.toolNames()).filter((name) => /approv/.test(name))).toEqual(["request_approval"]);
@@ -267,7 +275,7 @@ describe("what the program refuses", () => {
 describe("work that takes longer than a chat app waits", () => {
   it("goes on, takes no other work meanwhile, and can be collected or stopped", async () => {
     const id = await recordFilings();
-    await chat.ok("watch_replay", { id });
+    await proposeAndWatch(chat, id, FILINGS);
     const impatient = await openChat(root, { answerWithinMs: 500 });
     try {
       expect(await impatient.ok("watch_replay", { id })).toContain("Still going: the Watch replay");

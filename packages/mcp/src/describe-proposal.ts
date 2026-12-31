@@ -1,6 +1,15 @@
 /** What came of comparing entries and of checking a Proposal, in words the agent can act on. */
 import { assertNever } from "@webcrawler/dsl";
-import { describeReplay, MAX_FAILED_PROPOSALS, MAX_MARKUP, type EntriesComparison, type MarkedMarkup, type ProposalOutcome, type Recording } from "@webcrawler/recordings";
+import {
+  describeReplay,
+  MAX_FAILED_PROPOSALS,
+  MAX_MARKUP,
+  type EntriesComparison,
+  type MarkedMarkup,
+  type ProposalOutcome,
+  type ProposalRecord,
+  type Recording,
+} from "@webcrawler/recordings";
 import { describeFinding } from "./describe-finding.js";
 import { asWebsiteData, MAX_QUOTE, withinSize } from "./website-data.js";
 
@@ -15,6 +24,9 @@ type Visit = Compared["visits"][number];
 const UNCHANGED = "The Workflow stays as it was.";
 const STOP =
   "No more proposals are accepted for this Recording. Stop, and tell the person what you tried and that they can record again or show the steps themselves.";
+export const LAST_FAILED =
+  "Your last proposal failed. This Workflow has the automatic selectors, not ones you proposed. Get a proposal accepted, or tell the person that none was.";
+const NO_MORE = `${MAX_FAILED_PROPOSALS} proposals have failed. ${STOP}`;
 const WINDOW_OPENED =
   "The website refused the hidden browser, so this was tried again in a window that opened on the person's computer. Let them know.";
 
@@ -134,6 +146,17 @@ function describeValuesDiffer({ replay, empty }: Extract<Refused, { status: "val
   return [`Refused: the marked values did not come back in a fresh session. ${UNCHANGED}`, ...lines, asWebsiteData(describeReplay(replay))].join("\n");
 }
 
+/** Why no accepted Proposal belongs to the Workflow as it is, and what to call. `record`: what the Recording folder has. */
+export function describeNotAccepted(record: ProposalRecord | undefined): string {
+  if (record && record.failed >= MAX_FAILED_PROPOSALS) return NO_MORE;
+  if (record?.asked) {
+    return "propose_selectors asked you about selectors you proposed, and you have not confirmed that. Call it again: with other selectors, or with the same ones and what you confirm.";
+  }
+  if (record?.failed) return LAST_FAILED;
+  if (record?.accepted) return "The Workflow has changed since your proposal was accepted. Call propose_selectors again.";
+  return "This Workflow has the automatic selectors: you have not proposed any yet. Call compare_entries, then propose_selectors.";
+}
+
 /** `isLast`: this was the last failed proposal that is taken. */
 export function describeRefusal(outcome: Refused, isLast: boolean): string {
   return isLast ? `${refusalOf(outcome)}\n${STOP}` : refusalOf(outcome);
@@ -158,7 +181,7 @@ function refusalOf(outcome: Refused): string {
     case "refused-by-website":
       return `The website refused the visit, so the selectors were not checked. This says nothing against them and does not count as a failed proposal. ${UNCHANGED}\n${asWebsiteData([`problem: ${outcome.error}`])}`;
     case "no-more-proposals":
-      return `Refused: ${MAX_FAILED_PROPOSALS} proposals have failed. ${STOP}`;
+      return `Refused: ${NO_MORE}`;
     case "replay-failed":
       return `Refused: the Replay that checks the selectors did not finish. ${UNCHANGED}\n${asWebsiteData([`problem: ${outcome.error}`])}`;
     default:

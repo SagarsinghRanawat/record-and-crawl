@@ -44,8 +44,9 @@ Your Workflows are kept in `webcrawler/recordings` in your home folder. Updating
 **In a checkout of this project** no plugin is needed: open the folder in Claude Code after `npm install`, allow the
 `webcrawler` server when it asks, and the command is `/extract-data`. Workflows are then kept in the checkout's `recordings/`.
 
-The agent finds the data in a browser window you can see, records the steps, replays them while you watch, and asks for
-your approval on a page in your own browser. The result is a saved Workflow. Ask for the same data later and
+The agent finds the data in a browser window you can see, records the steps, and chooses how the values are found again, which
+the program checks on the website. It then replays the steps while you watch, and asks for your approval on a page in your own
+browser. The result is a saved Workflow. Ask for the same data later and
 the Workflow runs without the agent browsing again. The agent stays on the website you named unless you allow another, and the
 program refuses to type into password and payment fields. When the agent goes a while without getting closer to the data,
 the program pauses it and asks you, on a page in your browser, whether to let it go on: you can stop it there, or tell it

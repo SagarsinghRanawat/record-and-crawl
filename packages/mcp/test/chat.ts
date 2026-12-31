@@ -74,6 +74,19 @@ export async function openChat(recordingsDir: string, opts: { answerWithinMs?: n
   };
 }
 
+/** One selector for the marked List and for each Field, by its name. */
+export interface Selectors {
+  list?: string;
+  fields: Readonly<Record<string, string>>;
+}
+
+/** The two steps before approval: a Proposal that is accepted, then the Watch replay. Returns what the Watch replay says. */
+export async function proposeAndWatch(chat: Chat, id: string, { list, fields }: Selectors): Promise<string> {
+  const named = Object.entries(fields).map(([name, selector]) => ({ name, selector }));
+  await chat.ok("propose_selectors", { id, list, fields: named });
+  return chat.ok("watch_replay", { id });
+}
+
 /** The reference of the first outline line that matches. */
 export function refOf(outline: string, line: RegExp): string {
   const found = outline.split("\n").find((text) => line.test(text));
