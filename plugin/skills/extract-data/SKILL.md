@@ -44,7 +44,7 @@ Done when you can list the few steps to the data, the first two entries of the L
 `start_recording`, then repeat only those steps: every `act` becomes part of the Workflow. The window is fresh, so a cookie notice is back. Then:
 
 1. `mark_list` with the same value in the first two entries. A page about one thing has no List; skip this.
-2. `mark_field` for each Field, from the first entry. Compare the value it returns with the page.
+2. `mark_field` for each Field, from the first entry. Compare the values it returns, one for each entry you marked the List by, with the page. When the second one is wrong, do step 1 again with two entries that are built alike, and then mark every Field again.
 3. `mark_next_page`, if there is one.
 4. `finish_recording`, and show the person the steps it returns.
 

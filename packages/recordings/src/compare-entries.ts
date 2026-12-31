@@ -7,10 +7,10 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Workflow } from "@webcrawler/dsl";
-import { DEFAULT_TIMEOUT_MS, evaluateIsolated, onWorkflowPage, SiteRefusedError, StepError } from "@webcrawler/executor";
+import { DEFAULT_TIMEOUT_MS, evaluateIsolated, onWorkflowPage, PageClosedError, SiteRefusedError, StepError } from "@webcrawler/executor";
 import { z } from "zod";
 import type { RecordingFolder } from "./folder.js";
-import { inWindowIfRefused } from "./in-window.js";
+import { inWindowIfRefused, type RefusedByWebsite } from "./in-window.js";
 import { stepsBeforeReading } from "./proposed-workflow.js";
 import type { FieldAnnotation, Recording } from "./recording.js";
 
@@ -42,9 +42,8 @@ export interface Visit {
 }
 
 type NotVisited =
-  /** The website did not serve an address the Workflow opens. */
-  | { status: "refused-by-website"; error: string }
-  /** The Workflow's steps did not lead to the page: a step failed, or it was stopped. */
+  | RefusedByWebsite
+  /** The Workflow's steps did not lead to the page: a step failed, its window was closed, or it was stopped. */
   | { status: "visit-failed"; error: string };
 
 /** `openedWindow`: the website refused the hidden browser, so a visit was made again in a visible one. */
@@ -88,7 +87,7 @@ async function visitEntries(workflow: Workflow, expression: string, opts: Compar
   } catch (e) {
     if (opts.signal?.aborted) return { status: "visit-failed", error: "It was stopped." };
     if (e instanceof SiteRefusedError) return { status: "refused-by-website", error: e.message };
-    if (e instanceof StepError) return { status: "visit-failed", error: e.message };
+    if (e instanceof StepError || e instanceof PageClosedError) return { status: "visit-failed", error: e.message };
     throw e;
   }
 }

@@ -1,7 +1,6 @@
 /** What came of comparing entries and of checking a Proposal, in words the agent can act on. */
 import { assertNever } from "@webcrawler/dsl";
 import {
-  describeReplay,
   MAX_FAILED_PROPOSALS,
   MAX_MARKUP,
   type EntriesComparison,
@@ -11,6 +10,7 @@ import {
   type Recording,
 } from "@webcrawler/recordings";
 import { describeFinding } from "./describe-finding.js";
+import { quoteReplay } from "./describe-replay.js";
 import { asWebsiteData, MAX_QUOTE, withinSize } from "./website-data.js";
 
 type Accepted = Extract<ProposalOutcome, { status: "accepted" }>;
@@ -22,9 +22,10 @@ type Compared = Extract<EntriesComparison, { status: "compared" }>;
 type Visit = Compared["visits"][number];
 
 const UNCHANGED = "The Workflow stays as it was.";
+const TRY_AGAIN = "Try again; if a window opens for it, ask the person to leave it open. If it goes wrong once more, tell them.";
 const STOP =
   "No more proposals are accepted for this Recording. Stop, and tell the person what you tried and that they can record again or show the steps themselves.";
-export const LAST_FAILED =
+const LAST_FAILED =
   "Your last proposal failed. This Workflow has the automatic selectors, not ones you proposed. Get a proposal accepted, or tell the person that none was.";
 const NO_MORE = `${MAX_FAILED_PROPOSALS} proposals have failed. ${STOP}`;
 const WINDOW_OPENED =
@@ -40,7 +41,7 @@ export function describeVisitFailure({ status, error }: NotCompared): string {
   const what =
     status === "refused-by-website"
       ? "The website refused the visit, so there is nothing to compare."
-      : "The visit did not get to the entries, so there is nothing to compare.";
+      : `The visit did not get to the entries, so there is nothing to compare. ${TRY_AGAIN}`;
   return `${what}\n${asWebsiteData([`problem: ${error}`])}`;
 }
 
@@ -143,13 +144,13 @@ function describeValuesDiffer({ replay, empty }: Extract<Refused, { status: "val
   const lines = empty.map(
     ({ name, selector }) => `In a fresh session the selector ${JSON.stringify(selector)} of the Field ${name} found nothing where its marked value was expected.`,
   );
-  return [`Refused: the marked values did not come back in a fresh session. ${UNCHANGED}`, ...lines, asWebsiteData(describeReplay(replay))].join("\n");
+  return [`Refused: the marked values did not come back in a fresh session. ${UNCHANGED}`, ...lines, quoteReplay(replay)].join("\n");
 }
 
 /** Why no accepted Proposal belongs to the Workflow as it is, and what to call. `record`: what the Recording folder has. */
 export function describeNotAccepted(record: ProposalRecord | undefined): string {
   if (record && record.failed >= MAX_FAILED_PROPOSALS) return NO_MORE;
-  if (record?.asked) {
+  if (record?.asked && !record.asked.hasFailedSince) {
     return "propose_selectors asked you about selectors you proposed, and you have not confirmed that. Call it again: with other selectors, or with the same ones and what you confirm.";
   }
   if (record?.failed) return LAST_FAILED;
@@ -183,7 +184,7 @@ function refusalOf(outcome: Refused): string {
     case "no-more-proposals":
       return `Refused: ${NO_MORE}`;
     case "replay-failed":
-      return `Refused: the Replay that checks the selectors did not finish. ${UNCHANGED}\n${asWebsiteData([`problem: ${outcome.error}`])}`;
+      return `The Replay that checks the selectors did not finish. This says nothing against them and does not count as a failed proposal. ${TRY_AGAIN} ${UNCHANGED}\n${asWebsiteData([`problem: ${outcome.error}`])}`;
     default:
       return assertNever(outcome);
   }

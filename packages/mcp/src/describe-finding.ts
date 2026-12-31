@@ -8,7 +8,7 @@ export function describeFinding(finding: EntryFinding): string {
     case "empty-field":
       return `The Field ${finding.field} is empty in ${counted}.`;
     case "other-part":
-      return `The Field ${finding.field} is read from another part of the entry than in the marked ones, in ${counted}.`;
+      return `The Field ${finding.field} is read from another part of the entry than its marked value, in ${counted}.`;
     case "outside-list":
       return `${counted} lie outside the part of the page that holds the marked ones.`;
     default:

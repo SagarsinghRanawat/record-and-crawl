@@ -8,7 +8,7 @@ import type { Workflow } from "@webcrawler/dsl";
 import { findNonStandardSelectors, isWorthAsking, type EntryFinding, type ReplayEvent } from "@webcrawler/executor";
 import { z } from "zod";
 import { hashWorkflow, type RecordingFolder } from "./folder.js";
-import { inWindowIfRefused } from "./in-window.js";
+import { inWindowIfRefused, type RefusedByWebsite } from "./in-window.js";
 import { listWaitId, withSelectors } from "./proposed-workflow.js";
 import type { Annotations, Recording } from "./recording.js";
 import { acceptedProposal, replayWorkflow, unattendedItemLimit, type ReplaySummary } from "./replay.js";
@@ -54,9 +54,9 @@ type Checked =
   | { status: "no-entries"; selector?: string | undefined }
   /** `empty`: the Fields whose selector gave nothing in the marked entries. */
   | { status: "values-differ"; replay: ReplaySummary; empty: Proposal["fields"] }
-  /** The website did not serve an address the Workflow opens, so the selectors were not checked. */
-  | { status: "refused-by-website"; error: string }
-  /** The Replay did not get to the end: a step failed, or it was stopped. */
+  /** The selectors were not checked. */
+  | RefusedByWebsite
+  /** The Replay did not get to the end: a step failed, its window was closed, or it was stopped. */
   | { status: "replay-failed"; error: string }
   /** MAX_FAILED_PROPOSALS have failed: this one was not looked at. */
   | { status: "no-more-proposals" };
@@ -88,9 +88,8 @@ export const proposalsLeft = (folder: RecordingFolder): number => Math.max(0, MA
  * automatic ones, not what the agent meant to use.
  */
 export function hasUnresolvedFailure(folder: RecordingFolder): boolean {
-  const record = folder.proposal();
   const workflow = folder.workflow();
-  return !!record?.failed && !!workflow && record.accepted?.workflowHash !== hashWorkflow(workflow);
+  return !!folder.proposal()?.failed && !!workflow && !acceptedProposal(folder, workflow);
 }
 
 /** True for an outcome that counts against the Recording: the check looked at the page and turned the selectors down. */

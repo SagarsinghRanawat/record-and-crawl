@@ -150,21 +150,33 @@ export function replayWorkflow(workflow: Workflow, opts: ReplayWorkflowOptions =
   return replayAndCompare(workflow, opts.comparedWith, opts);
 }
 
+export interface ReplayLine {
+  text: string;
+  /** It holds, or may hold, words of the website: a marked value, or why a step failed. */
+  isFromWebsite: boolean;
+}
+
 /** Plain-English lines describing an Unattended test or a Replay, the same wording everywhere. */
-export function describeReplay(s: ReplaySummary): string[] {
-  const lines: string[] = [];
+export const describeReplay = (s: ReplaySummary): string[] => replayLines(s).map((line) => line.text);
+
+/** The same lines, each with whose words they are: an agent gets those of the website as quoted data. */
+export function replayLines(s: ReplaySummary): ReplayLine[] {
+  const lines: ReplayLine[] = [];
+  const own = (text: string) => lines.push({ text, isFromWebsite: false });
+  const website = (text: string) => lines.push({ text, isFromWebsite: true });
   if (s.endReason) {
     const n = `${s.items.length}${s.capped ? "+" : ""}`;
-    lines.push(`${n} Item${n === "1" ? "" : "s"} from ${s.pages} page${s.pages === 1 ? "" : "s"} in ${(s.durationMs / 1000).toFixed(1)} s`);
-    lines.push(`Ended: ${s.endedText}`);
+    own(`${n} Item${n === "1" ? "" : "s"} from ${s.pages} page${s.pages === 1 ? "" : "s"} in ${(s.durationMs / 1000).toFixed(1)} s`);
+    own(`Ended: ${s.endedText}`);
   }
   if (s.comparison) {
-    if (s.comparison.ok) lines.push(`✓ your ${s.comparison.checked} marked Items match`);
-    for (const k of s.comparison.missing) lines.push(`✗ marked Item ${k ?? "(no key)"} was not found`);
-    for (const m of s.comparison.mismatches) lines.push(`✗ ${m.field}: expected ${JSON.stringify(m.expected)}, got ${JSON.stringify(m.actual)}`);
+    if (s.comparison.ok) own(`✓ your ${s.comparison.checked} marked Items match`);
+    for (const k of s.comparison.missing) website(`✗ marked Item ${k ?? "(no key)"} was not found`);
+    for (const m of s.comparison.mismatches) website(`✗ ${m.field}: expected ${JSON.stringify(m.expected)}, got ${JSON.stringify(m.actual)}`);
   }
-  if (s.error) lines.push(`✗ ${s.error}`);
-  for (const w of s.warnings) lines.push(`warning: ${w}`);
+  // Once a Replay has ended, what is wrong with its Items is said in our own words; what stopped it may quote the page.
+  if (s.error) (s.endReason ? own : website)(`✗ ${s.error}`);
+  for (const w of s.warnings) own(`warning: ${w}`);
   return lines;
 }
 
@@ -301,7 +313,7 @@ async function replayAndCompare(
   try {
     result = await replayInExecutor(workflow, executorOptions(opts, progress));
   } catch (e) {
-    const summary = { ...failed(`Replaying the Recording failed: ${(e as Error).message}`), workflow };
+    const summary = { ...failed(`Replaying the Recording failed: ${e instanceof Error ? e.message : String(e)}`), workflow };
     if (!(e instanceof StepError)) return summary;
     return { ...summary, failedStep: e.stepId, refusedByWebsite: e instanceof SiteRefusedError };
   }

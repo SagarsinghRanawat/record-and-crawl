@@ -4,7 +4,6 @@ import {
   checkProposal,
   compareEntries,
   compileRecording,
-  describeReplay,
   findingsToApprove,
   findRecording,
   hashWorkflow,
@@ -28,9 +27,9 @@ import {
   describeNotAccepted,
   describeRefusal,
   describeVisitFailure,
-  LAST_FAILED,
   noteWindow,
 } from "./describe-proposal.js";
+import { quoteReplay } from "./describe-replay.js";
 import { describeWorkflow } from "./describe-workflow.js";
 import type { Person } from "./person.js";
 import { Refusal } from "./refusal.js";
@@ -198,8 +197,8 @@ const isMadeByAgent = (folder: RecordingFolder): boolean => folder.metadata()?.a
  */
 function selectorsProblem(folder: RecordingFolder, workflow: Workflow): string | undefined {
   if (folder.isApproved()) return undefined;
-  if (!isMadeByAgent(folder)) return hasUnresolvedFailure(folder) ? LAST_FAILED : undefined;
-  return acceptedProposal(folder, workflow) ? undefined : describeNotAccepted(folder.proposal());
+  const needsProposal = isMadeByAgent(folder) ? !acceptedProposal(folder, workflow) : hasUnresolvedFailure(folder);
+  return needsProposal ? describeNotAccepted(folder.proposal()) : undefined;
 }
 
 /** The Item limit the agent stated; none for a Recording a person made. */
@@ -211,7 +210,7 @@ function replayOptions(folder: RecordingFolder, signal: AbortSignal): ReplayReco
 }
 
 function describeResult(folder: RecordingFolder, replay: ReplaySummary): string {
-  const lines = describeReplay(replay);
+  const lines = [quoteReplay(replay)];
   if (replay.items.length) lines.push(`All Items: ${folder.itemsFile}`, sampleOf(replay.items));
   return lines.join("\n");
 }

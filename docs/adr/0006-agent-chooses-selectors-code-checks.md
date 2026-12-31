@@ -19,17 +19,19 @@ JSON and gives the result by a deterministic path. It gets no rules for one webs
 - **What the code checks**: it replays the Workflow with the proposed selectors, hidden, in a fresh session. They are saved
   only when the marked values come back; otherwise the Workflow stays as it was and the agent is told why.
 - **Every entry counts**: values that repeat do not show that a selector fits, because the same wrong link comes back each
-  time. So the check also counts the entries where a Field is empty, where it is read from another part of the entry than in
-  the marked ones, and those outside the part of the page with the marked ones. "Part" is decided from the marked entries and
-  the structure of each entry, never from a kind of element. The code cannot know whether the website is like that, so it asks:
-  the agent confirms the exact findings for those selectors, and the person sees them, with their counts, before approving.
+  time. So the check also counts the entries where a Field is empty, where it is read from another part of the entry than
+  its marked value, and those outside the part of the page with the marked ones. Only a marked entry whose value is known says
+  where a Field is read. "Part" is decided from the marked entries and the structure of each entry, never from a kind of
+  element. The code cannot know whether the website is like that, so it asks: the agent confirms the exact findings for those selectors, and the person sees them, with their counts, before approving.
 - **A refusal by the website is not the selectors' fault**: a website may refuse only hidden browsers, so the check is
   made once more in a visible window, and its refusal there is reported as such.
 - **A Recording made with an agent needs an accepted Proposal**: without one for exactly this version, the person is not
   asked to approve. So the recorder leaves its rules for tables (a cell's column, the column headers) out of such a
   Recording. They stay for Recordings a person makes on the command line, which have no agent, and are not extended.
   Without the rules the recorder cannot always tell which value of the second marked entry belongs to a Field; it then
-  saves none, and the check does not ask for it.
+  saves none, and the check does not ask for it. On a page without classes every automatic selector goes by position, so
+  they can agree on a wrong value for the second entry, and the right selectors are then refused. The agent sees both
+  values, and marks the List again by two entries that are built alike, then the Fields.
 - **Three failed proposals end it**: the count is kept with the Recording, and the agent is told to stop and tell the
   person. A Recording a person made is approved without a Proposal, but not while the last one failed and none was
   accepted: the automatic selectors never stand in silently.

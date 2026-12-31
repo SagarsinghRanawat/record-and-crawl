@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { validateWorkflow, type Workflow } from "@webcrawler/dsl";
 import { FILINGS, startFixtureSite, type FixtureSite } from "@webcrawler/fixture-site";
-import { compareWithGolden, replayWorkflow, StepError } from "../src/index.js";
+import { compareWithGolden, onWorkflowPage, PageClosedError, replayWorkflow, StepError } from "../src/index.js";
 
 let site: FixtureSite;
 
@@ -135,6 +135,14 @@ describe("minimal replay on the fixture site", () => {
     });
     expect(items).toHaveLength(10);
     expect(outlined).toContain("click");
+  });
+
+  it("says that the page is gone when it crashes, instead of waiting for an answer", async () => {
+    const crashing = onWorkflowPage(fixtureWorkflow({ maxPages: 1 }), {}, async (page) => {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Page.crash");
+    });
+    await expect(crashing).rejects.toThrow(PageClosedError);
   });
 
   it("stops on the abort signal and keeps the items found so far", async () => {
