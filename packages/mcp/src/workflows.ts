@@ -56,7 +56,7 @@ export class Workflows {
 
   /** The markup an agent chooses selectors from. */
   async compareEntries(id: string, signal: AbortSignal): Promise<string> {
-    const { folder } = this.find(id);
+    const { folder } = this.findMarked(id);
     const comparison = await compareEntries(folder, { signal });
     if (comparison.status === "visit-failed") throw new Refusal(describeVisitFailure(comparison.error));
     return describeComparison(folder.recording(), comparison);
@@ -64,7 +64,7 @@ export class Workflows {
 
   /** Checks the agent's selectors, and keeps them in the Workflow only when the marked values come back. */
   async proposeSelectors(id: string, proposal: Proposal, signal: AbortSignal): Promise<string> {
-    const { folder } = this.find(id);
+    const { folder } = this.findMarked(id);
     const outcome = await checkProposal(folder, proposal, { signal });
     if (outcome.status !== "accepted") throw new Refusal(describeRefusal(outcome));
     return `${describeAccepted(outcome)}\n${sampleOf(outcome.replay.items)}`;
@@ -126,11 +126,28 @@ export class Workflows {
     return `${lines.join("\n")}${more}`;
   }
 
-  private find(id: string): { folder: RecordingFolder; workflow: Workflow } {
+  private findFolder(id: string): RecordingFolder {
     const folder = findRecording(this.opts.recordingsDir, id);
-    const workflow = folder?.workflow();
-    if (!folder || !workflow) throw new Refusal(`There is no Workflow "${id}". Call list_workflows to see them.`);
-    return { folder, workflow };
+    if (!folder) throw new Refusal(`There is no Recording "${id}". Call list_workflows to see their ids.`);
+    return folder;
+  }
+
+  private find(id: string): { folder: RecordingFolder; workflow: Workflow } {
+    const folder = this.findFolder(id);
+    const workflow = folder.workflow();
+    if (workflow) return { folder, workflow };
+    throw new Refusal(
+      `The Recording "${id}" has no Workflow yet. Ask the person to run \`npm run wc -- replay "${folder.dir}"\`, which makes one, then try again.`,
+    );
+  }
+
+  /** For choosing selectors: there is nothing to choose them for without a mark, with or without a Workflow. */
+  private findMarked(id: string): { folder: RecordingFolder; workflow: Workflow } {
+    const { list, fields } = this.findFolder(id).recording().annotations;
+    if (!list && !fields.length) {
+      throw new Refusal(`In the Recording "${id}" nothing was marked, so there are no selectors to choose. It has to be recorded again.`);
+    }
+    return this.find(id);
   }
 
   private approved(id: string): { folder: RecordingFolder; workflow: Workflow } {

@@ -4838,14 +4838,14 @@ Workflow file: ${folder.workflowFile}`;
   }
   /** The markup an agent chooses selectors from. */
   async compareEntries(id, signal) {
-    const { folder } = this.find(id);
+    const { folder } = this.findMarked(id);
     const comparison = await compareEntries(folder, { signal });
     if (comparison.status === "visit-failed") throw new Refusal(describeVisitFailure(comparison.error));
     return describeComparison(folder.recording(), comparison);
   }
   /** Checks the agent's selectors, and keeps them in the Workflow only when the marked values come back. */
   async proposeSelectors(id, proposal, signal) {
-    const { folder } = this.find(id);
+    const { folder } = this.findMarked(id);
     const outcome = await checkProposal(folder, proposal, { signal });
     if (outcome.status !== "accepted") throw new Refusal(describeRefusal(outcome));
     return `${describeAccepted(outcome)}
@@ -4903,11 +4903,26 @@ ${describeResult(folder, test)}${advice}`;
 \u2026 and ${entries2.length - MAX_LISTED} older ones` : "";
     return `${lines.join("\n")}${more}`;
   }
-  find(id) {
+  findFolder(id) {
     const folder = findRecording(this.opts.recordingsDir, id);
-    const workflow = folder?.workflow();
-    if (!folder || !workflow) throw new Refusal(`There is no Workflow "${id}". Call list_workflows to see them.`);
-    return { folder, workflow };
+    if (!folder) throw new Refusal(`There is no Recording "${id}". Call list_workflows to see their ids.`);
+    return folder;
+  }
+  find(id) {
+    const folder = this.findFolder(id);
+    const workflow = folder.workflow();
+    if (workflow) return { folder, workflow };
+    throw new Refusal(
+      `The Recording "${id}" has no Workflow yet. Ask the person to run \`npm run wc -- replay "${folder.dir}"\`, which makes one, then try again.`
+    );
+  }
+  /** For choosing selectors: there is nothing to choose them for without a mark, with or without a Workflow. */
+  findMarked(id) {
+    const { list, fields } = this.findFolder(id).recording().annotations;
+    if (!list && !fields.length) {
+      throw new Refusal(`In the Recording "${id}" nothing was marked, so there are no selectors to choose. It has to be recorded again.`);
+    }
+    return this.find(id);
   }
   approved(id) {
     const found = this.find(id);
@@ -4979,9 +4994,15 @@ async function answer(work) {
     return { content: await work() };
   } catch (e) {
     if (e instanceof StillRunning) return { content: asText(e.message) };
-    const message = e instanceof Refusal ? e.message : `It did not work: ${e instanceof Error ? e.message : String(e)}`;
-    return { content: asText(message), isError: true };
+    return { content: asText(describeError(e)), isError: true };
   }
+}
+function describeError(e) {
+  if (e instanceof Refusal) return e.message;
+  const message = `It did not work: ${e instanceof Error ? e.message : String(e)}`;
+  if (!(e instanceof RecordingFolderError)) return message;
+  return `${message}
+Tell the person: that file has to be repaired, or the Recording made again.`;
 }
 async function stopEverything(toolbox) {
   await toolbox.turns.stop(() => toolbox.desk.attempts.withdrawQuestions());
