@@ -867,12 +867,19 @@ async function show(ctx, el, kind = "action") {
 function timeoutFor(step, ctx) {
   return step.timeout ?? ctx.workflow.timeout ?? ctx.opts.timeoutMs ?? 3e4;
 }
+function noteMatch(ctx, id, { selectors, candidate }) {
+  const selector = selectors[candidate];
+  ctx.matchedSelectors.add(JSON.stringify(selector));
+  for (const earlier of selectors.slice(0, candidate)) ctx.passedOverSelectors.set(JSON.stringify(earlier), earlier);
+  if (candidate > 0) ctx.emit({ type: "fallback-selector", id, candidate, selector });
+}
+function findStaleSelectors({ matchedSelectors, passedOverSelectors }) {
+  return [...passedOverSelectors].filter(([json]) => !matchedSelectors.has(json)).map(([, selector]) => selector);
+}
 async function locate(ctx, step, root = ctx.page) {
   const r = await resolveWithin(root, step.selectors, timeoutFor(step, ctx));
   if (!r) throw new StepError(step.id, `no selector candidate matched within ${timeoutFor(step, ctx)} ms`);
-  if (r.candidate > 0) {
-    ctx.emit({ type: "fallback-selector", id: step.id, candidate: r.candidate, selector: step.selectors[r.candidate] });
-  }
+  noteMatch(ctx, step.id, { selectors: step.selectors, candidate: r.candidate });
   return r.locator.first();
 }
 async function findPopup(ctx, step) {
@@ -1131,9 +1138,7 @@ async function readListEntry(step, ctx, entry) {
 async function runForEach(step, ctx) {
   const r = await resolveWithin(ctx.page, step.itemSelectors, timeoutFor(step, ctx));
   if (!r) return;
-  if (r.candidate > 0) {
-    ctx.emit({ type: "fallback-selector", id: step.id, candidate: r.candidate, selector: step.itemSelectors[r.candidate] });
-  }
+  noteMatch(ctx, step.id, { selectors: step.itemSelectors, candidate: r.candidate });
   const n = Math.min(r.count, step.maxItems ?? Infinity);
   for (let i = 0; i < n; i++) await readListEntry(step, ctx, r.locator.nth(i));
   ctx.vars.delete(step.as);
@@ -1259,6 +1264,8 @@ async function replayOnPage(page2, run) {
     opts,
     skipped: /* @__PURE__ */ new Set(),
     absentPopups: [],
+    matchedSelectors: /* @__PURE__ */ new Set(),
+    passedOverSelectors: /* @__PURE__ */ new Map(),
     emit: (e) => {
       events.push(e);
       opts.onEvent?.(e);
@@ -1285,7 +1292,7 @@ async function replayWorkflow(workflow, opts = {}) {
   );
   const ended = ctx.ended ?? "complete";
   const warnings = ctx.items.length === 0 && ended !== "stopped" ? [NO_ITEMS_WARNING] : [];
-  return { items: ctx.items, events, durationMs: Date.now() - started, ended, warnings };
+  return { items: ctx.items, events, durationMs: Date.now() - started, ended, warnings, staleSelectors: findStaleSelectors(ctx) };
 }
 
 // packages/executor/src/golden.ts
@@ -1349,6 +1356,69 @@ import { mkdtempSync, rmSync as rmSync2 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join3 } from "node:path";
 import { McpServer } from "@modelcontextprotocol/server";
+
+// fixtures/site/src/announcements.ts
+var ANNOUNCEMENTS = [
+  { subject: "Notice about a material subsidiary", date: "18-Dec-2026", file: "A-0001", size: "392KB", markup: "wrapped" },
+  { subject: "Investor meeting on 15 December", date: "09-Dec-2026", file: "A-0002", size: "287KB", markup: "wrapped" },
+  { subject: "Investor presentation", date: "03-Nov-2026", file: "A-0003", size: "1.2MB", markup: "plain" },
+  { subject: "Outcome of the board meeting", date: "03-Nov-2026", file: "A-0004", size: "640KB", markup: "linked-subject" },
+  { subject: "Trading window closed", date: "30-Oct-2026", size: "-", markup: "linked-subject" },
+  { subject: "Notice of the board meeting", date: "27-Oct-2026", file: "A-0005", size: "118KB", markup: "plain" }
+];
+var olderAnnouncements = (count) => Array.from({ length: count }, (_, i) => ({ subject: `Older notice ${i + 1}`, date: "01-Sep-2026", file: `A-1${i}`, size: "75KB", markup: "plain" }));
+var ARCHIVED = [
+  { subject: "Archived notice", date: "02-Jan-2024", file: "A-9001", size: "90KB", markup: "plain" },
+  { subject: "Another archived notice", date: "01-Jan-2024", file: "A-9002", size: "91KB", markup: "plain" }
+];
+var GENERATED_IDS = ["kqzvbnwtrxp", "lg60esjglrg", "sidebar"];
+var generatedId = (edition) => `tab-${GENERATED_IDS[edition % GENERATED_IDS.length]}`;
+var announcementPath = (file) => `/announcements/${file}.pdf`;
+var SUBJECT_CELLS = {
+  wrapped: (subject) => `<p><span data-teams="true">${subject}</span></p>`,
+  plain: (subject) => `<p>${subject}</p>`,
+  "linked-subject": (subject) => `<p><a href="/announcements/related.pdf"><span><span>${subject}</span></span></a></p>`
+};
+function row(announcement) {
+  const { subject, date, file, markup: markup2, size } = announcement;
+  const sizeCell = markup2 === "wrapped" ? `<span><span>${size}</span></span>` : size;
+  const attachment = file ? `<a href="${announcementPath(file)}" target="_blank"><img alt="application/pdf" width="18" height="18"></a>` : "";
+  return `<tr><td>${SUBJECT_CELLS[markup2](subject)}</td><td>${date}</td><td>${attachment}&nbsp;</td><td>${sizeCell}</td></tr>`;
+}
+var table = (announcements) => `<table border="1"><tbody>
+<tr><th>Subject</th><th>Announcement Date</th><th>Attachment</th><th>File Size</th></tr>
+${announcements.map(row).join("\n")}
+</tbody></table>`;
+var CONTACTS_TAB = `<div class="tab-content"><div class="tab-pane active"><div><table border="1"><tbody>
+<tr><th>Office</th><th>Opening Date</th><th>Map</th><th>Staff</th></tr>
+<tr><td>North</td><td>01-Jan-2020</td><td><a href="/announcements/north.pdf">map</a></td><td>12</td></tr>
+<tr><td>South</td><td>01-Feb-2021</td><td><a href="/announcements/south.pdf">map</a></td><td>9</td></tr>
+</tbody></table></div></div></div>`;
+function announcementsPage(edition, olderRows) {
+  const id = generatedId(edition);
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Announcements</title>
+<style>body { font-family: system-ui, sans-serif; margin: 2rem; } td, th { padding: .3rem .6rem; } .tab-pane:not(.active) { display: none; }</style></head>
+<body><h1>Announcements</h1>
+<nav><a role="tab" href="#${id}-0">Board Meetings</a> <a role="tab" href="#${id}-1">Archives</a></nav>
+${edition % 2 ? CONTACTS_TAB : ""}
+<div class="tab-content">
+<div class="tab-pane active" id="${id}-0" role="tabpanel"><div class="${id}-first">${table([...ANNOUNCEMENTS, ...olderAnnouncements(olderRows)])}</div></div>
+<div class="tab-pane" id="${id}-1" role="tabpanel"><div class="${id}-second">${table(ARCHIVED)}</div></div>
+</div></body></html>`;
+}
+var OFFICES = "<div><ul><li><h3>North office</h3></li><li><h3>South office</h3></li></ul></div>";
+function announcementCardsPage(edition, hasStableClass) {
+  const id = generatedId(edition);
+  const cards = ANNOUNCEMENTS.map(({ subject, date }) => `<li><h3>${subject}</h3><p>${date}</p></li>`).join("\n");
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Announcements</title></head>
+<body><h1>Announcements</h1>
+${hasStableClass && edition % 2 ? OFFICES : ""}
+<div><ul id="${id}" class="${hasStableClass ? "announcement-list" : `${id}-list`}">
+${cards}
+</ul></div></body></html>`;
+}
 
 // fixtures/site/src/data.ts
 var ISSUERS = ["Acme plc", "Borealis Holdings", "Cobalt Mining Ltd", "Delta Foods plc", "Evergreen Energy"];
@@ -1696,7 +1766,7 @@ function searchPage(params) {
   const isLoadedOnOpen = params.get("types") === "on-open";
   const offered = isLoadedOnOpen ? TYPES2.filter((t) => t === type) : TYPES2;
   const options = offered.map((t) => `<option${t === type ? " selected" : ""}>${t}</option>`).join("");
-  const table = `<table><thead><tr><th>Date</th><th>Title</th><th>Type</th></tr></thead><tbody>${results(query ?? "", type)}</tbody></table>`;
+  const table2 = `<table><thead><tr><th>Date</th><th>Title</th><th>Type</th></tr></thead><tbody>${results(query ?? "", type)}</tbody></table>`;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Search notices</title>
 <style>body { font-family: system-ui, sans-serif; margin: 2rem; } td, th { text-align: left; padding: .3rem .8rem; }
@@ -1709,7 +1779,7 @@ function searchPage(params) {
   ${isLoadedOnOpen ? '<input type="hidden" name="types" value="on-open">' : ""}
   <button type="submit">Search</button>
 </form>
-${query === null ? "<p>Search to see the notices.</p>" : table}
+${query === null ? "<p>Search to see the notices.</p>" : table2}
 <p><a href="/notices" target="_blank">Printable list</a> ${partner ? `<a href="${esc3(partner)}">Partner website</a>` : ""}</p>
 <form id="login"><label>Member number <input name="member"></label> <label>Secret <input type="password" name="secret"></label>
   <label>Card number <input name="cardNumber"></label></form>
@@ -1872,9 +1942,23 @@ function send(res, status, type, body) {
 function otherSiteOf(req) {
   return `http://localhost:${req.socket.localPort}`;
 }
+function announcementsServer() {
+  let sessions = 0;
+  return (req, res) => {
+    const { pathname, searchParams: query } = new URL(req.url ?? "/", "http://fixture.local");
+    const knownSession = /announcements=(\d+)/.exec(req.headers.cookie ?? "")?.[1];
+    const session = knownSession === void 0 ? sessions++ : Number(knownSession);
+    const sessionsPerEdition = Number(query.get("shared") ?? 1);
+    res.setHeader("set-cookie", `announcements=${session}`);
+    const edition = Math.floor(session / sessionsPerEdition);
+    const html = pathname === "/announcement-cards" ? announcementCardsPage(edition, query.get("class") === "stable") : announcementsPage(edition, Number(query.get("older") ?? 0));
+    send(res, 200, "text/html; charset=utf-8", html);
+  };
+}
 async function startFixtureSite(opts = {}) {
   const tileDelayMs = opts.tileDelayMs ?? 400;
   const apiDelayMs = opts.apiDelayMs ?? 150;
+  const serveAnnouncements = announcementsServer();
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://fixture.local");
     const path = url.pathname;
@@ -1906,6 +1990,7 @@ async function startFixtureSite(opts = {}) {
       else send(res, 404, "text/plain", "not found");
     } else if (path === "/notices") send(res, 200, "text/html; charset=utf-8", noticesPage());
     else if (path === "/filings-feed") send(res, 200, "text/html; charset=utf-8", feedPage(Number(url.searchParams.get("start") ?? 0)));
+    else if (path === "/announcements" || path === "/announcement-cards") serveAnnouncements(req, res);
     else if (path === "/two-row-filings") send(res, 200, "text/html; charset=utf-8", twoRowPage());
     else if (path === "/survey-notices") send(res, 200, "text/html; charset=utf-8", surveyPage(url.searchParams.get("survey") === "1"));
     else if (path === "/search-notices") send(res, 200, "text/html; charset=utf-8", searchPage(url.searchParams));
@@ -2533,6 +2618,7 @@ async function runUnattendedTest(folder, opts = {}) {
     if (!saved) folder.saveWorkflow(compiled.workflow);
     const maxItems = opts.maxItems ?? Math.max(20, 2 * (recording.annotations.list?.count ?? 10));
     summary = await replayAndCompare(compiled.workflow, recording, { ...opts, maxItems, watch: false });
+    dropStaleSelectors(folder, summary);
     summary.warnings = [...compiled.warnings, ...summary.warnings];
     if (!summary.error && !summary.items.length) summary.error = "The Unattended test found no Items.";
     summary.ok = !summary.error;
@@ -2554,6 +2640,7 @@ async function replayRecording(folder, opts = {}) {
     warnings = compiled.warnings;
   }
   const summary = await replayAndCompare(workflow, recording, opts);
+  dropStaleSelectors(folder, summary);
   summary.warnings = [...warnings, ...summary.warnings];
   if (!summary.endReason) return summary;
   folder.saveItems(summary.items);
@@ -2597,7 +2684,33 @@ ${formatIssues(parsed.issues)}`, warnings: draft.warnings };
   return { ok: true, workflow: parsed.workflow, warnings: draft.warnings };
 }
 function failed(error, warnings = []) {
-  return { ok: false, items: [], pages: 0, pageUrls: [], durationMs: 0, endedText: "It did not run.", capped: false, error, warnings };
+  return { ok: false, items: [], pages: 0, pageUrls: [], durationMs: 0, endedText: "It did not run.", capped: false, error, warnings, staleSelectors: [] };
+}
+var hasMarkedItems = ({ comparison }) => !!comparison?.ok && comparison.checked > 0;
+function isStillDraft(folder, version) {
+  const saved = folder.workflow();
+  return !!saved && !folder.isApproved() && hashWorkflow(saved) === hashWorkflow(version);
+}
+function dropStaleSelectors(folder, summary) {
+  const { staleSelectors, workflow } = summary;
+  if (!workflow || !staleSelectors.length) return;
+  if (!hasMarkedItems(summary) || !isStillDraft(folder, workflow)) return;
+  const stale = new Set(staleSelectors.map((selector) => JSON.stringify(selector)));
+  const strategies = workflow.strategies.map((strategy) => ({ ...strategy, steps: withoutSelectors(strategy.steps, stale) }));
+  summary.workflow = folder.saveWorkflow({ ...workflow, strategies });
+}
+function withoutSelectors(steps, stale) {
+  const keepCurrent = (selectors) => {
+    const left = selectors.filter((selector) => !stale.has(JSON.stringify(selector)));
+    return left.length ? left : selectors;
+  };
+  return steps.map((step) => {
+    const kept = { ...step };
+    if ("selectors" in kept && kept.selectors) kept.selectors = keepCurrent(kept.selectors);
+    if ("itemSelectors" in kept) kept.itemSelectors = keepCurrent(kept.itemSelectors);
+    if ("steps" in kept) kept.steps = withoutSelectors(kept.steps, stale);
+    return kept;
+  });
 }
 function executorOptions(opts, progress) {
   const replayOpts = {
@@ -2630,9 +2743,10 @@ function endedText(ended, lastPageWhy, maxItems) {
 }
 function compareWithMarked(summary, workflow, recording) {
   if (!summary.items.length) return;
+  const golden = summary.capped ? recording.golden.slice(0, summary.items.length) : recording.golden;
   summary.comparison = compareWithGolden(workflow, {
     items: summary.items,
-    golden: recording.golden,
+    golden,
     baseUrl: recording.annotations.list?.pageUrl ?? recording.finalUrl
   });
   if (summary.comparison.ok) return;
@@ -2657,6 +2771,7 @@ async function replayAndCompare(workflow, recording, opts) {
     endedText: endedText(result.ended, progress.lastPageWhy, opts.maxItems),
     capped: result.ended === "max-items" || result.ended === "max-pages",
     warnings: result.warnings,
+    staleSelectors: result.staleSelectors,
     workflow
   };
   if (recording) compareWithMarked(summary, workflow, recording);
@@ -4291,7 +4406,7 @@ Workflow file: ${folder.workflowFile}`;
     const { folder, workflow } = this.find(id);
     const opts = { ...replayOptions2(folder, signal), watch: true };
     const replay = await replayRecording(folder, this.opts.headless ? { ...opts, headless: true } : opts);
-    this.watched.set(id, { version: hashWorkflow(workflow), replay });
+    this.watched.set(id, { version: hashWorkflow(replay.workflow ?? workflow), replay });
     return describeResult(folder, replay);
   }
   /** Asks the person, showing them the Items of the Watch replay. The answer holds for this exact version only. */
@@ -4301,6 +4416,9 @@ Workflow file: ${folder.workflowFile}`;
     const version = hashWorkflow(workflow);
     if (watched?.version !== version) throw new Refusal("Run the Watch replay first: the person approves what it collected.");
     if (!watched.replay.items.length) throw new Refusal("The Watch replay collected no Items, so there is nothing to approve.");
+    if (!watched.replay.ok) {
+      throw new Refusal("The Watch replay did not give the marked values, so this Workflow is not ready for approval. Record it again.");
+    }
     const question = { kind: "workflow", recording: folder.recording(), replay: watched.replay };
     if (!await this.opts.person.approves(question, signal)) return false;
     if (hashWorkflow(this.find(id).workflow) !== version) {

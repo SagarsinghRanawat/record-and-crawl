@@ -153,10 +153,17 @@
     return unique(document, sel) ? sel : null;
   }
 
+  /**
+   * What a CSS path may be built on, best first. A website can generate ids or classes anew on every load, and one load
+   * cannot show which: so a path is saved in each form, and a Replay takes the first one that finds something.
+   */
+  const PATH_FORMS = ["ids", "classes", "position"];
+
   /** One step of a CSS path: tag + stable id/classes/attributes, plus :nth-of-type if needed among siblings. */
-  function cssStep(el, preferUniqueIn) {
+  function cssStep(el, preferUniqueIn, form) {
     const tag = tagOf(el).toLowerCase();
-    if (idOf(el) && stableToken(idOf(el)) && unique(document, `#${cssEscape(idOf(el))}`)) return { sel: `#${cssEscape(idOf(el))}`, anchored: true };
+    const byId = form === "ids" && idOf(el) && stableToken(idOf(el)) ? `#${cssEscape(idOf(el))}` : null;
+    if (byId && unique(document, byId)) return { sel: byId, anchored: true };
     const classes = Array.from(classesOf(el)).filter(stableToken).slice(0, 3).map((c) => `.${cssEscape(c)}`).join("");
     let sel = tag + classes;
     const attr = CFG.selectorAttribute && attributeOf(el, CFG.selectorAttribute);
@@ -171,13 +178,25 @@
     return { sel, anchored: false };
   }
 
-  /** Shortest CSS path from `root` (document or an element) that matches only `el`. */
-  function cssPath(el, root) {
+  /** The path of positions from `root` down to `el`: always the whole way, because a short one can match elsewhere on the next load. */
+  function positionPath(el, root) {
+    const parts = [];
+    for (let cur = el; cur && cur !== root && cur !== document.documentElement; cur = parentOf(cur)) {
+      const tag = tagOf(cur).toLowerCase();
+      const sameTag = Array.from(childrenOf(parentOf(cur) || root)).filter((c) => tagOf(c) === tagOf(cur));
+      parts.unshift(sameTag.length > 1 ? `${tag}:nth-of-type(${sameTag.indexOf(cur) + 1})` : tag);
+    }
+    return parts.join(" > ") || null;
+  }
+
+  /** Shortest CSS path from `root` (document or an element) that matches only `el`, built on what `form` allows. */
+  function cssPath(el, root, form = "ids") {
+    if (form === "position") return positionPath(el, root || document);
     const scope = root || document;
     const parts = [];
     let cur = el;
     while (cur && cur !== scope && cur instanceof Element && cur !== document.documentElement) {
-      const step = cssStep(cur, scope);
+      const step = cssStep(cur, scope, form);
       parts.unshift(step.sel);
       const candidate = parts.join(" > ");
       if (step.anchored || unique(scope, candidate)) {
@@ -219,33 +238,49 @@
     push(ariaSelector(el));
     push(textSelector(el));
     push(valueSelector(el));
-    push(cssPath(el, document));
+    PATH_FORMS.forEach((form) => push(cssPath(el, document, form)));
     push(xpath(el));
     return out;
   }
 
-  /** Selectors for `el` relative to `scopeEl`, checked to also find a matching element inside `otherScope` when given. */
-  function relativeSelectors(el, scopeEl, otherScope) {
+  /**
+   * A selector that keeps a table value in its own column. Rows of one table can be marked up differently (a value wrapped
+   * in a <span> in some, bare in others; a second link in another cell), so a tag alone finds nothing or another column.
+   */
+  function columnSelector(el, row, attribute) {
+    const cell = el.closest("td, th");
+    if (!cell || cell.parentElement !== row) return null;
+    const tag = cell.tagName.toLowerCase();
+    const position = Array.from(row.children).filter((c) => c.tagName === cell.tagName).indexOf(cell) + 1;
+    const column = `${tag}:nth-of-type(${position})`;
+    const isWholeCell = el === cell || (!attribute && visibleText(el) === visibleText(cell));
+    return isWholeCell ? column : `${column} ${el.tagName.toLowerCase()}`;
+  }
+
+  /** Selectors for `el` relative to its List entry, checked to also find a matching element inside the other marked entry. */
+  function relativeSelectors(el, { item: scopeEl, other: otherScope }, attribute) {
     if (el === scopeEl) return [];
-    const out = [];
-    const push = (s) => {
-      if (!s || out.some((o) => o[0] === s)) return;
+    const findsOnly = (selector, isWanted) => {
       try {
-        if (scopeEl.querySelectorAll(s).length !== 1 || scopeEl.querySelector(s) !== el) return;
-        if (otherScope && !otherScope.querySelector(s)) return;
+        const found = scopeEl.querySelectorAll(selector);
+        return found.length === 1 && isWanted(found[0]) && (!otherScope || !!otherScope.querySelector(selector));
       } catch {
-        return;
+        return false; // invalid selector
       }
-      out.push([s]);
     };
+    const out = [];
+    const push = (s) => s && !out.some((o) => o[0] === s) && findsOnly(s, (found) => found === el) && out.push([s]);
     const tag = el.tagName.toLowerCase();
     Array.from(el.classList).filter(stableToken).forEach((c) => push(`${tag}.${cssEscape(c)}`));
     Array.from(el.classList).filter(stableToken).forEach((c) => push(`.${cssEscape(c)}`));
+    const column = columnSelector(el, scopeEl, attribute);
+    // Nothing looser may follow it: a row without this value must give no value, not one from another column.
+    if (column && findsOnly(column, (found) => found.contains(el))) return [...out, [column]];
     Array.from(el.attributes)
       .filter((a) => a.name.startsWith("data-") || a.name === "itemprop" || a.name === "datetime")
       .forEach((a) => push(`${tag}[${a.name}]`));
     push(tag);
-    push(cssPath(el, scopeEl));
+    PATH_FORMS.forEach((form) => push(cssPath(el, scopeEl, form)));
     return out;
   }
 
@@ -594,6 +629,91 @@
     return best || sel;
   }
 
+  const xpathElements = (expression) => {
+    const found = document.evaluate(expression, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+    return Array.from({ length: found.snapshotLength }, (_, i) => found.snapshotItem(i));
+  };
+
+  /** The table's column headers as XPath's normalize-space() reads them; none when it has no header row. */
+  function columnHeaders(table) {
+    const headerRow = Array.from(table.rows).find(isHeaderRow);
+    if (!headerRow) return [];
+    const normalizeSpace = (text) => text.replace(/[ \t\r\n]+/g, " ").replace(/^ | $/g, "");
+    const texts = Array.from(headerRow.cells).map((cell) => normalizeSpace(cell.textContent));
+    return texts.filter((t) => t && t.length <= MAX_TEXT && !t.includes('"'));
+  }
+
+  /**
+   * XPath to `table` by its column headers: what the table is about, whatever its ids, classes and place on the page.
+   * Among several tables with the same headers, the order decides. Null when it has no header row.
+   */
+  function tableByHeaders(table) {
+    const headers = columnHeaders(table);
+    if (!headers.length) return null;
+    const hasHeaders = headers.map((text) => `th[normalize-space()="${text}"]`).join(" and ");
+    const sameHeaders = `//table[tr[${hasHeaders}] or */tr[${hasHeaders}]]`;
+    return `(${sameHeaders})[${xpathElements(sameHeaders).indexOf(table) + 1}]`;
+  }
+
+  /** XPath from `table` to the part of it (such as its second <tbody>) that holds the rows. */
+  function sectionPath(table, section) {
+    if (section === table) return "";
+    const sameTag = Array.from(table.children).filter((c) => c.tagName === section.tagName);
+    return `/${section.tagName.toLowerCase()}[${sameTag.indexOf(section) + 1}]`;
+  }
+
+  /** The selector that finds `rows` by their table's column headers. Null when none finds exactly these. */
+  function headerSelector(rows) {
+    const table = rows[0].tagName === "TR" && rows[0].closest("table");
+    const tablePath = table && tableByHeaders(table);
+    if (!tablePath) return null;
+    const findsRows = (expression) => {
+      const found = xpathElements(expression);
+      return found.length === rows.length && found.every((row, i) => row === rows[i]);
+    };
+    const cellCount = rows[0].querySelectorAll(":scope > td").length;
+    const expression = ["tr[td]", `tr[count(td)=${cellCount}]`]
+      .map((row) => `${tablePath}${sectionPath(table, rows[0].parentElement)}/${row}`)
+      .find(findsRows);
+    return expression ? `xpath/${expression}` : null;
+  }
+
+  /** What the two marked entries have in common besides their tag, as selectors: their classes, then each data attribute. */
+  function sharedMarkup(itemA, itemB) {
+    const tag = itemA.tagName.toLowerCase();
+    const classes = Array.from(itemA.classList).filter((c) => itemB.classList.contains(c) && stableToken(c));
+    const attributes = Array.from(itemA.attributes).map((a) => a.name).filter((n) => n.startsWith("data-") && itemB.hasAttribute(n));
+    const byClasses = classes.length ? [`${tag}.${classes.map(cssEscape).join(".")}`] : [];
+    return [...byClasses, ...attributes.map((n) => `${tag}[${n}]`)];
+  }
+
+  /** Selectors that find the whole List the two entries belong to, and nothing outside it, best first. */
+  function listSelectors(itemA, itemB) {
+    const list = itemA.parentElement;
+    const tag = itemA.tagName.toLowerCase();
+    // Never the header row. Not `:has(> td)`: Playwright takes about 75 times longer over it, and a long table then crashes the tab.
+    const anyEntry = tag === "tr" ? "tr:has(td)" : tag;
+    const shared = sharedMarkup(itemA, itemB);
+    const findsList = (selector) => {
+      try {
+        const found = Array.from(document.querySelectorAll(selector));
+        return found.includes(itemA) && found.includes(itemB) && found.every((f) => f.parentElement === list);
+      } catch {
+        return false; // invalid selector
+      }
+    };
+    const usable = (selectors) => Array.from(new Set(selectors.map((s) => refineToSampleShape(s, itemA, itemB)))).filter(findsList);
+    const inContainer = (form) => {
+      const container = cssPath(list, document, form);
+      return container ? [...shared, anyEntry].map((entry) => `${container} > ${entry}`) : [];
+    };
+
+    const best = usable(inContainer(PATH_FORMS[0]));
+    const byHeaders = best.map((s) => headerSelector(Array.from(document.querySelectorAll(s)))).find(Boolean);
+    // Nothing looser after the headers: when no table has them, a position could silently give another table's rows.
+    return byHeaders ? [...best, byHeaders] : usable([...PATH_FORMS.flatMap(inContainer), ...shared]);
+  }
+
   /**
    * Given two marked elements, find the repeated items (rows, list items, cards) they belong to, and selectors that
    * match all items of that list. Cells are lifted to rows; two marks inside the same item use that item and its next
@@ -624,36 +744,10 @@
       note = "Both clicks were in the same row, so that row and the next one were used. ";
     }
     if (!itemA || !itemB) return { error: "Click the same value (e.g. the date) in two different rows of the list." };
-    const lca = itemA.parentElement;
-    const tag = itemA.tagName.toLowerCase();
-    const shared = Array.from(itemA.classList).filter((c) => itemB.classList.contains(c) && stableToken(c));
-    const sharedAttrs = Array.from(itemA.attributes).map((x) => x.name).filter((n) => n.startsWith("data-") && itemB.hasAttribute(n));
-    const container = cssPath(lca, document);
-    const base = tag === "tr" ? "tr:has(> td)" : tag; // never the header row
-    const candidates = [];
-    const add = (sel) => {
-      try {
-        const found = Array.from(document.querySelectorAll(sel));
-        if (found.includes(itemA) && found.includes(itemB) && found.every((f) => f.parentElement === lca) && !candidates.some((c) => c[0] === sel)) {
-          candidates.push([sel]);
-        }
-      } catch {
-        /* invalid selector */
-      }
-    };
-    if (container) {
-      if (shared.length) add(`${container} > ${tag}.${shared.map(cssEscape).join(".")}`);
-      sharedAttrs.forEach((n) => add(`${container} > ${tag}[${n}]`));
-      add(`${container} > ${base}`);
-    }
-    if (shared.length) add(`${tag}.${shared.map(cssEscape).join(".")}`);
-    sharedAttrs.forEach((n) => add(`${tag}[${n}]`));
-    if (!candidates.length) return { error: "Could not find a selector that matches only the list items." };
-    const refined = candidates.map(([sel]) => [refineToSampleShape(sel, itemA, itemB)]);
-    candidates.length = 0;
-    refined.forEach((c) => { if (!candidates.some((x) => x[0] === c[0])) candidates.push(c); });
-    const count = document.querySelectorAll(candidates[0][0]).length;
-    return { itemA, itemB, itemSelectors: candidates, count, note };
+    const selectors = listSelectors(itemA, itemB);
+    if (!selectors.length) return { error: "Could not find a selector that matches only the list items." };
+    const count = document.querySelectorAll(selectors[0]).length;
+    return { itemA, itemB, itemSelectors: selectors.map((s) => [s]), count, note };
   }
 
   function itemFor(el) {
@@ -720,7 +814,7 @@
       at: Date.now(),
     };
     if (inItem) {
-      mark.relativeSelectors = relativeSelectors(el, inItem.item, inItem.other);
+      mark.relativeSelectors = relativeSelectors(el, inItem, attribute);
       if (!mark.relativeSelectors.length && el !== inItem.item) mark.relativeSelectors = [[cssPath(el, inItem.item)]];
       if (el === inItem.item) mark.relativeSelectors = []; // the item element itself
       // Golden value for the other marked item, read through the relative selector.

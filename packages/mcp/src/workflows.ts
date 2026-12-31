@@ -53,7 +53,8 @@ export class Workflows {
     const { folder, workflow } = this.find(id);
     const opts = { ...replayOptions(folder, signal), watch: true };
     const replay = await replayRecording(folder, this.opts.headless ? { ...opts, headless: true } : opts);
-    this.watched.set(id, { version: hashWorkflow(workflow), replay });
+    // The Replay may have dropped selectors that are out of date: the person approves the Workflow it left.
+    this.watched.set(id, { version: hashWorkflow(replay.workflow ?? workflow), replay });
     return describeResult(folder, replay);
   }
 
@@ -64,6 +65,9 @@ export class Workflows {
     const version = hashWorkflow(workflow);
     if (watched?.version !== version) throw new Refusal("Run the Watch replay first: the person approves what it collected.");
     if (!watched.replay.items.length) throw new Refusal("The Watch replay collected no Items, so there is nothing to approve.");
+    if (!watched.replay.ok) {
+      throw new Refusal("The Watch replay did not give the marked values, so this Workflow is not ready for approval. Record it again.");
+    }
     const question = { kind: "workflow" as const, recording: folder.recording(), replay: watched.replay };
     if (!(await this.opts.person.approves(question, signal))) return false;
     if (hashWorkflow(this.find(id).workflow) !== version) {
